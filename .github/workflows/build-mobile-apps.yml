@@ -167,10 +167,10 @@ jobs:
           if [ -f "ios/App/App/Assets.xcassets/AppIcon.appiconset/AppIcon-512@2x.png" ]; then
             sips -z 1024 1024 ios/App/App/Assets.xcassets/AppIcon.appiconset/AppIcon-512@2x.png >/dev/null
           fi
-          if [ -f "ios/App/Podfile" ] && [ ! -d "ios/App/Pods" ]; then
+          if [ -f "ios/App/Podfile" ] && [ ! -f "ios/App/App.xcworkspace/contents.xcworkspacedata" ]; then
             (cd ios/App && pod install)
           fi
-          if [ -d "ios/App/App.xcworkspace" ]; then
+          if [ -f "ios/App/App.xcworkspace/contents.xcworkspacedata" ]; then
             echo "XCODE_TARGET=-workspace App.xcworkspace" >> "$GITHUB_ENV"
           else
             echo "XCODE_TARGET=-project App.xcodeproj" >> "$GITHUB_ENV"

@@ -120,8 +120,111 @@ function patchLaunchScreen() {
   console.log('✓ Updated iOS LaunchScreen.storyboard to dark background (#0b0f19)');
 }
 
+// 5. Ensure a shared Xcode scheme exists for headless CI builds (xcodebuild -scheme App)
+function ensureSharedScheme() {
+  const schemesDir = path.join(iosDir, 'App', 'App.xcodeproj', 'xcshareddata', 'xcschemes');
+  const schemePath = path.join(schemesDir, 'App.xcscheme');
+  if (fs.existsSync(schemePath)) {
+    return;
+  }
+
+  let targetId = '504EC3031FED79650016851F';
+  if (fs.existsSync(pbxprojPath)) {
+    const pbx = fs.readFileSync(pbxprojPath, 'utf8');
+    const match = pbx.match(/([A-F0-9]{24})\s*\/\*\s*App\s*\*\/\s*=\s*\{\s*isa = PBXNativeTarget;/);
+    if (match?.[1]) {
+      targetId = match[1];
+    }
+  }
+
+  fs.mkdirSync(schemesDir, { recursive: true });
+  const schemeXml = `<?xml version="1.0" encoding="UTF-8"?>
+<Scheme
+   LastUpgradeVersion = "1600"
+   version = "1.7">
+   <BuildAction
+      parallelizeBuildables = "YES"
+      buildImplicitDependencies = "YES">
+      <BuildActionEntries>
+         <BuildActionEntry
+            buildForTesting = "YES"
+            buildForRunning = "YES"
+            buildForProfiling = "YES"
+            buildForArchiving = "YES"
+            buildForAnalyzing = "YES">
+            <BuildableReference
+               BuildableIdentifier = "primary"
+               BlueprintIdentifier = "${targetId}"
+               BuildableName = "App.app"
+               BlueprintName = "App"
+               ReferencedContainer = "container:App.xcodeproj">
+            </BuildableReference>
+         </BuildActionEntry>
+      </BuildActionEntries>
+   </BuildAction>
+   <TestAction
+      buildConfiguration = "Debug"
+      selectedDebuggerIdentifier = "Xcode.DebuggerFoundation.Debugger.LLDB"
+      selectedLauncherIdentifier = "Xcode.DebuggerFoundation.Launcher.LLDB"
+      shouldUseLaunchSchemeArgsEnv = "YES">
+      <Testables>
+      </Testables>
+   </TestAction>
+   <LaunchAction
+      buildConfiguration = "Debug"
+      selectedDebuggerIdentifier = "Xcode.DebuggerFoundation.Debugger.LLDB"
+      selectedLauncherIdentifier = "Xcode.DebuggerFoundation.Launcher.LLDB"
+      launchStyle = "0"
+      useCustomWorkingDirectory = "NO"
+      ignoresPersistentStateOnLaunch = "NO"
+      debugDocumentVersioning = "YES"
+      debugServiceExtension = "internal"
+      allowLocationSimulation = "YES">
+      <BuildableProductRunnable
+         runnableDebuggingMode = "0">
+         <BuildableReference
+            BuildableIdentifier = "primary"
+            BlueprintIdentifier = "${targetId}"
+            BuildableName = "App.app"
+            BlueprintName = "App"
+            ReferencedContainer = "container:App.xcodeproj">
+         </BuildableReference>
+      </BuildableProductRunnable>
+   </LaunchAction>
+   <ProfileAction
+      buildConfiguration = "Release"
+      shouldUseLaunchSchemeArgsEnv = "YES"
+      savedToolIdentifier = ""
+      useCustomWorkingDirectory = "NO"
+      debugDocumentVersioning = "YES">
+      <BuildableProductRunnable
+         runnableDebuggingMode = "0">
+         <BuildableReference
+            BuildableIdentifier = "primary"
+            BlueprintIdentifier = "${targetId}"
+            BuildableName = "App.app"
+            BlueprintName = "App"
+            ReferencedContainer = "container:App.xcodeproj">
+         </BuildableReference>
+      </BuildableProductRunnable>
+   </ProfileAction>
+   <AnalyzeAction
+      buildConfiguration = "Debug">
+   </AnalyzeAction>
+   <ArchiveAction
+      buildConfiguration = "Release"
+      revealArchiveInOrganizer = "YES">
+   </ArchiveAction>
+</Scheme>
+`;
+
+  fs.writeFileSync(schemePath, schemeXml, 'utf8');
+  console.log(`✓ Created shared Xcode scheme App.xcscheme (target ${targetId})`);
+}
+
 patchInfoPlist();
 patchXcodeProject();
 copyAppIcon();
 patchLaunchScreen();
+ensureSharedScheme();
 console.log('✓ iOS project configuration complete.');

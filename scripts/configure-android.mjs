@@ -125,22 +125,31 @@ function copyLauncherIcons() {
   console.log(`✓ Installed VIBE launcher icon across ${copied} mipmap assets`);
 }
 
-// 4. Configure dark splash/theme colors in res/values/colors.xml
+// 4. Configure dark splash/theme colors in res/values/colors.xml and ic_launcher_background.xml
+// Note: Capacitor 7 already ships res/values/ic_launcher_background.xml, so defining
+// ic_launcher_background inside colors.xml causes a duplicate resource build error.
 function patchColorsXml() {
   const valuesDir = path.join(resDir, 'values');
   fs.mkdirSync(valuesDir, { recursive: true });
-  const colorsPath = path.join(valuesDir, 'colors.xml');
 
+  const colorsPath = path.join(valuesDir, 'colors.xml');
   const colorsXml = `<?xml version="1.0" encoding="utf-8"?>
 <resources>
     <color name="colorPrimary">#0b0f19</color>
     <color name="colorPrimaryDark">#0b0f19</color>
     <color name="colorAccent">#3b82f6</color>
-    <color name="ic_launcher_background">#0b0f19</color>
 </resources>
 `;
   fs.writeFileSync(colorsPath, colorsXml, 'utf8');
-  console.log('✓ Updated Android values/colors.xml for dark opening screen');
+
+  const launcherBgPath = path.join(valuesDir, 'ic_launcher_background.xml');
+  const launcherBgXml = `<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="ic_launcher_background">#0b0f19</color>
+</resources>
+`;
+  fs.writeFileSync(launcherBgPath, launcherBgXml, 'utf8');
+  console.log('✓ Updated Android values/colors.xml and ic_launcher_background.xml (no duplicates)');
 }
 
 // 5. Patch android/app/build.gradle for CI versioning & optional release signing
