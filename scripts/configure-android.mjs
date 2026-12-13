@@ -60,7 +60,9 @@ function patchManifest() {
   console.log('✓ Patched AndroidManifest.xml permissions & keyboard resize mode');
 }
 
-// 2. Patch MainActivity.java to enable WebRTC camera/mic permissions inside WebView & dark bars
+// 2. Patch MainActivity.java for VIBE dark system bars & dark WebView launch background
+// Note: Capacitor 7's built-in BridgeWebChromeClient already handles WebRTC camera/mic
+// permission prompts and <input type="file"> pickers natively.
 function patchMainActivity() {
   const javaDir = path.join(mainDir, 'java', 'com', 'vibe', 'messaging');
   const mainActivityPath = path.join(javaDir, 'MainActivity.java');
@@ -68,97 +70,31 @@ function patchMainActivity() {
 
   const javaSource = `package com.vibe.messaging;
 
-import android.Manifest;
-import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.os.Bundle;
-import android.webkit.PermissionRequest;
-import android.webkit.WebView;
-import androidx.core.app.ActivityCompat;
-import androidx.core.content.ContextCompat;
 import androidx.core.view.WindowCompat;
 import com.getcapacitor.BridgeActivity;
-import com.getcapacitor.BridgeWebChromeClient;
-import java.util.ArrayList;
-import java.util.List;
 
 public class MainActivity extends BridgeActivity {
-    private static final int MEDIA_PERMISSION_CODE = 1001;
-    private PermissionRequest pendingWebPermissionRequest = null;
-
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
 
-        // Match VIBE dark launch aesthetic for system bars
+        // Match VIBE dark launch aesthetic for system bars & WebView
         getWindow().setStatusBarColor(Color.parseColor("#0b0f19"));
         getWindow().setNavigationBarColor(Color.parseColor("#0b0f19"));
         WindowCompat.getInsetsController(getWindow(), getWindow().getDecorView())
             .setAppearanceLightStatusBars(false);
 
         if (getBridge() != null && getBridge().getWebView() != null) {
-            WebView webView = getBridge().getWebView();
-            webView.setBackgroundColor(Color.parseColor("#0b0f19"));
-            webView.setWebChromeClient(new BridgeWebChromeClient(getBridge()) {
-                @Override
-                public void onPermissionRequest(final PermissionRequest request) {
-                    runOnUiThread(() -> handleWebViewPermissionRequest(request));
-                }
-            });
-        }
-    }
-
-    private void handleWebViewPermissionRequest(PermissionRequest request) {
-        List<String> needed = new ArrayList<>();
-        for (String res : request.getResources()) {
-            if (PermissionRequest.RESOURCE_VIDEO_CAPTURE.equals(res)
-                && ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA)
-                    != PackageManager.PERMISSION_GRANTED) {
-                needed.add(Manifest.permission.CAMERA);
-            }
-            if (PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(res)
-                && ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
-                    != PackageManager.PERMISSION_GRANTED) {
-                needed.add(Manifest.permission.RECORD_AUDIO);
-            }
-        }
-
-        if (needed.isEmpty()) {
-            request.grant(request.getResources());
-        } else {
-            pendingWebPermissionRequest = request;
-            ActivityCompat.requestPermissions(
-                this,
-                needed.toArray(new String[0]),
-                MEDIA_PERMISSION_CODE
-            );
-        }
-    }
-
-    @Override
-    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
-        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
-        if (requestCode == MEDIA_PERMISSION_CODE && pendingWebPermissionRequest != null) {
-            boolean allGranted = grantResults.length > 0;
-            for (int result : grantResults) {
-                if (result != PackageManager.PERMISSION_GRANTED) {
-                    allGranted = false;
-                    break;
-                }
-            }
-            if (allGranted) {
-                pendingWebPermissionRequest.grant(pendingWebPermissionRequest.getResources());
-            } else {
-                pendingWebPermissionRequest.deny();
-            }
-            pendingWebPermissionRequest = null;
+            getBridge().getWebView().setBackgroundColor(Color.parseColor("#0b0f19"));
         }
     }
 }
 `;
 
   fs.writeFileSync(mainActivityPath, javaSource, 'utf8');
-  console.log('✓ Configured MainActivity.java with WebRTC mic/camera permissions & dark theme');
+  console.log('✓ Configured MainActivity.java with dark theme & native Capacitor 7 permissions');
 }
 
 // 3. Copy VIBE icons into Android mipmap launcher directories
