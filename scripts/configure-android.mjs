@@ -170,9 +170,9 @@ function patchBuildGradle() {
   if (!gradle.includes('VIBE_KEYSTORE_FILE')) {
     gradle = gradle.replace(
       /    buildTypes\s*\{\s*release\s*\{/,
-      `    signingConfigs {
-        release {
-            if (System.getenv("VIBE_KEYSTORE_FILE") != null) {
+      `    if (System.getenv("VIBE_KEYSTORE_FILE") != null) {
+        signingConfigs {
+            release {
                 storeFile file(System.getenv("VIBE_KEYSTORE_FILE"))
                 storePassword System.getenv("VIBE_KEYSTORE_PASSWORD")
                 keyAlias System.getenv("VIBE_KEY_ALIAS")
