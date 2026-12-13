@@ -1,0 +1,42 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    function isVerified() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    // User profile avatars (owner write, verified users read, max 5MB image)
+    match /avatars/{userId}/{fileName} {
+      allow read: if isVerified();
+      allow write: if isVerified()
+        && request.auth.uid == userId
+        && request.resource.size < 5 * 1024 * 1024
+        && request.resource.contentType.matches('image/.*');
+    }
+
+    // Conversation media (images, videos, voice notes, files up to 50MB)
+    match /conversations/{conversationId}/{fileName} {
+      allow read: if isVerified();
+      allow write: if isVerified()
+        && request.resource.size < 50 * 1024 * 1024;
+    }
+
+    // Shared memories photos (owner write up to 15MB)
+    match /memories/{userId}/{fileName} {
+      allow read: if isVerified();
+      allow write: if isVerified()
+        && request.auth.uid == userId
+        && request.resource.size < 15 * 1024 * 1024
+        && request.resource.contentType.matches('image/.*');
+    }
+
+    // 24h Daily status media (owner write up to 30MB)
+    match /statuses/{userId}/{fileName} {
+      allow read: if isVerified();
+      allow write: if isVerified()
+        && request.auth.uid == userId
+        && request.resource.size < 30 * 1024 * 1024
+        && (request.resource.contentType.matches('image/.*') || request.resource.contentType.matches('video/.*'));
+    }
+  }
+}

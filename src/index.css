@@ -1,0 +1,301 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  --vibe-app-bg: #f8fafc;
+  --vibe-surface: #ffffff;
+  --vibe-surface-elevated: #f1f5f9;
+  --vibe-chat-bg: #f1f5f9;
+  --vibe-border: rgba(15, 23, 42, 0.08);
+  --vibe-text: #0f172a;
+  --vibe-text-muted: #64748b;
+  --vibe-accent: #2563eb;
+  --vibe-accent-soft: rgba(37, 99, 235, 0.12);
+  --vibe-accent-text: #ffffff;
+  --vibe-bubble-me: #2563eb;
+  --vibe-bubble-me-text: #ffffff;
+  --vibe-bubble-them: #ffffff;
+  --vibe-bubble-them-text: #0f172a;
+  --vibe-font: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+  --vibe-display-font: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+}
+
+.dark {
+  color-scheme: dark;
+  --vibe-app-bg: #0b0f19;
+  --vibe-surface: #111827;
+  --vibe-surface-elevated: #1e293b;
+  --vibe-chat-bg: #0f172a;
+  --vibe-border: rgba(248, 250, 252, 0.09);
+  --vibe-text: #f8fafc;
+  --vibe-text-muted: #94a3b8;
+  --vibe-accent: #3b82f6;
+  --vibe-accent-soft: rgba(59, 130, 246, 0.18);
+  --vibe-accent-text: #ffffff;
+  --vibe-bubble-me: #2563eb;
+  --vibe-bubble-me-text: #ffffff;
+  --vibe-bubble-them: #1e293b;
+  --vibe-bubble-them-text: #f8fafc;
+}
+
+:root {
+  color-scheme: light;
+  --vibe-vh: 100dvh;
+}
+
+html,
+body,
+#root {
+  height: var(--vibe-vh, 100dvh);
+  margin: 0;
+  padding: 0;
+  font-family: var(--vibe-font);
+  background-color: var(--vibe-app-bg);
+  color: var(--vibe-text);
+  overscroll-behavior: none;
+  -webkit-tap-highlight-color: transparent;
+  -webkit-text-size-adjust: 100%;
+  touch-action: manipulation;
+}
+
+/* Prevent iOS Safari automatic zoom when focusing form inputs */
+@media screen and (max-width: 767px) {
+  input,
+  textarea,
+  select {
+    font-size: 16px !important;
+  }
+}
+
+.font-display {
+  font-family: var(--vibe-display-font);
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.h-app-screen {
+  height: var(--vibe-vh, 100dvh);
+}
+
+.pb-safe {
+  padding-bottom: max(env(safe-area-inset-bottom, 0px), 4px);
+}
+
+.pt-safe {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+
+.px-safe {
+  padding-left: env(safe-area-inset-left, 0px);
+  padding-right: env(safe-area-inset-right, 0px);
+}
+
+.touch-scroll {
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-y: contain;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+/* Custom sleek scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.28);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(148, 163, 184, 0.48);
+}
+
+/* Floating hearts animation for Love Mode */
+@keyframes floatHeartUp {
+  0% {
+    transform: translateY(0) translateX(0) scale(0.7) rotate(-8deg);
+    opacity: 0;
+  }
+  15% {
+    opacity: 0.72;
+  }
+  70% {
+    opacity: 0.52;
+  }
+  100% {
+    transform: translateY(-85vh) translateX(24px) scale(1.15) rotate(12deg);
+    opacity: 0;
+  }
+}
+
+.animate-float-heart {
+  animation: floatHeartUp 7s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
+@keyframes heartBurstPop {
+  0% {
+    transform: scale(0.4);
+    opacity: 0;
+  }
+  45% {
+    transform: scale(1.22);
+    opacity: 1;
+  }
+  100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+}
+
+.animate-heart-burst {
+  animation: heartBurstPop 420ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+/* Subtle Theme Homescreen Decorative Animations (Compositor-only) */
+@keyframes vibeFloatSlow {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0);
+  }
+  50% {
+    transform: translate3d(0, -8px, 0);
+  }
+}
+
+.animate-vibe-float {
+  animation: vibeFloatSlow 6s ease-in-out infinite;
+}
+
+@keyframes vibeTwinkle {
+  0%,
+  100% {
+    opacity: 0.25;
+    transform: scale(0.85);
+  }
+  50% {
+    opacity: 0.95;
+    transform: scale(1.15);
+  }
+}
+
+.animate-vibe-twinkle {
+  animation: vibeTwinkle 3.8s ease-in-out infinite;
+}
+
+@keyframes vibeWaveDrift {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0);
+  }
+  50% {
+    transform: translate3d(-12px, 0, 0);
+  }
+}
+
+.animate-vibe-wave {
+  animation: vibeWaveDrift 8s ease-in-out infinite;
+}
+
+@keyframes vibeBubbleRise {
+  0% {
+    transform: translate3d(0, 12px, 0) scale(0.8);
+    opacity: 0;
+  }
+  25% {
+    opacity: 0.55;
+  }
+  80% {
+    opacity: 0.35;
+  }
+  100% {
+    transform: translate3d(6px, -42px, 0) scale(1.08);
+    opacity: 0;
+  }
+}
+
+.animate-vibe-bubble {
+  animation: vibeBubbleRise 7.5s ease-in-out infinite;
+}
+
+@keyframes vibeFirefly {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0);
+    opacity: 0.2;
+  }
+  40% {
+    transform: translate3d(10px, -10px, 0);
+    opacity: 0.85;
+  }
+  75% {
+    transform: translate3d(-6px, -4px, 0);
+    opacity: 0.45;
+  }
+}
+
+.animate-vibe-firefly {
+  animation: vibeFirefly 5.5s ease-in-out infinite;
+}
+
+@keyframes vibeGlowPulse {
+  0%,
+  100% {
+    opacity: 0.45;
+  }
+  50% {
+    opacity: 0.85;
+  }
+}
+
+.animate-vibe-glow {
+  animation: vibeGlowPulse 4.6s ease-in-out infinite;
+}
+
+@keyframes shimmer {
+  0% {
+    background-position: -200% 0;
+  }
+  100% {
+    background-position: 200% 0;
+  }
+}
+
+.skeleton-shimmer {
+  background: linear-gradient(
+    90deg,
+    rgba(148, 163, 184, 0.12) 25%,
+    rgba(148, 163, 184, 0.24) 50%,
+    rgba(148, 163, 184, 0.12) 75%
+  );
+  background-size: 200% 100%;
+  animation: shimmer 1.5s infinite linear;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-float-heart,
+  .animate-heart-burst,
+  .animate-vibe-float,
+  .animate-vibe-twinkle,
+  .animate-vibe-wave,
+  .animate-vibe-bubble,
+  .animate-vibe-firefly,
+  .animate-vibe-glow,
+  .skeleton-shimmer {
+    animation: none !important;
+  }
+}

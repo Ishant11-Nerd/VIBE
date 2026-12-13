@@ -1,0 +1,322 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Public user profile document stored at /users/{userId}. Strictly free of PII.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "username": { "type": "string", "minLength": 3, "maxLength": 24, "pattern": "^[a-z0-9_]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 50 },
+        "photoURL": { "type": "string", "maxLength": 1000 },
+        "bio": { "type": "string", "maxLength": 180 },
+        "isOnline": { "type": "boolean" },
+        "lastSeen": { "type": "string", "format": "date-time" },
+        "showOnlineStatus": { "type": "boolean" },
+        "showLastSeen": { "type": "boolean" },
+        "showReadReceipts": { "type": "boolean" },
+        "whoCanMessage": { "type": "string", "enum": ["everyone", "friends"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "username", "displayName", "photoURL", "bio", "isOnline", "showOnlineStatus", "showLastSeen", "showReadReceipts", "whoCanMessage", "createdAt", "updatedAt"]
+    },
+    "UserPrivateSettings": {
+      "title": "UserPrivateSettings",
+      "description": "PII-isolated private user settings & preferences stored at /users/{userId}/private/settings.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 254 },
+        "activeThemeId": { "type": "string", "maxLength": 40 },
+        "mode": { "type": "string", "enum": ["light", "dark"] },
+        "fontFamily": { "type": "string", "enum": ["jakarta", "dm", "manrope", "fraunces", "jetbrains"] },
+        "customTheme": { "type": "object" },
+        "notificationsEnabled": { "type": "boolean" },
+        "showMessagePreview": { "type": "boolean" },
+        "soundEnabled": { "type": "boolean" },
+        "vibrationEnabled": { "type": "boolean" },
+        "loveSoundEnabled": { "type": "boolean" },
+        "floatingHeartsEnabled": { "type": "boolean" },
+        "fcmToken": { "type": "string", "maxLength": 500 },
+        "blockedUserIds": { "type": "array" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "email", "activeThemeId", "mode", "fontFamily", "notificationsEnabled", "showMessagePreview", "soundEnabled", "vibrationEnabled", "loveSoundEnabled", "floatingHeartsEnabled", "blockedUserIds", "updatedAt"]
+    },
+    "UsernameIndex": {
+      "title": "UsernameIndex",
+      "description": "Unique username lookup mapping stored at /usernames/{username}.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "username": { "type": "string", "minLength": 3, "maxLength": 24, "pattern": "^[a-z0-9_]+$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "username", "createdAt"]
+    },
+    "FriendRequest": {
+      "title": "FriendRequest",
+      "description": "Friend request document between two users.",
+      "type": "object",
+      "properties": {
+        "fromUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "toUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "fromUsername": { "type": "string", "maxLength": 24 },
+        "fromDisplayName": { "type": "string", "maxLength": 50 },
+        "fromPhotoURL": { "type": "string", "maxLength": 1000 },
+        "toUsername": { "type": "string", "maxLength": 24 },
+        "toDisplayName": { "type": "string", "maxLength": 50 },
+        "status": { "type": "string", "enum": ["pending", "accepted", "declined"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["fromUid", "toUid", "fromUsername", "fromDisplayName", "fromPhotoURL", "toUsername", "toDisplayName", "status", "createdAt", "updatedAt"]
+    },
+    "Friendship": {
+      "title": "Friendship",
+      "description": "Confirmed bidirectional friendship record.",
+      "type": "object",
+      "properties": {
+        "uids": { "type": "array" },
+        "userA": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userB": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uids", "userA", "userB", "createdAt"]
+    },
+    "Conversation": {
+      "title": "Conversation",
+      "description": "Direct, group, or Notes-to-Self conversation metadata.",
+      "type": "object",
+      "properties": {
+        "type": { "type": "string", "enum": ["direct", "group", "self"] },
+        "memberIds": { "type": "array" },
+        "adminIds": { "type": "array" },
+        "createdBy": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "maxLength": 80 },
+        "description": { "type": "string", "maxLength": 240 },
+        "avatarURL": { "type": "string", "maxLength": 1000 },
+        "lastMessageText": { "type": "string", "maxLength": 300 },
+        "lastMessageSenderId": { "type": "string", "maxLength": 128 },
+        "lastMessageType": { "type": "string", "enum": ["text", "image", "video", "file", "voice", "love"] },
+        "lastMessageAt": { "type": "string", "format": "date-time" },
+        "disappearingSeconds": { "type": "number" },
+        "themeId": { "type": "string", "maxLength": 40 },
+        "loveMode": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["type", "memberIds", "adminIds", "createdBy", "name", "description", "avatarURL", "lastMessageText", "lastMessageSenderId", "lastMessageType", "lastMessageAt", "disappearingSeconds", "themeId", "createdAt", "updatedAt"]
+    },
+    "ConversationMember": {
+      "title": "ConversationMember",
+      "description": "Per-member state inside a conversation (pin, archive, mute, unread count, typing status).",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "role": { "type": "string", "enum": ["admin", "member"] },
+        "pinned": { "type": "boolean" },
+        "archived": { "type": "boolean" },
+        "muted": { "type": "boolean" },
+        "unreadCount": { "type": "number" },
+        "isTyping": { "type": "boolean" },
+        "typingUpdatedAt": { "type": "string", "format": "date-time" },
+        "lastReadAt": { "type": "string", "format": "date-time" },
+        "joinedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "role", "pinned", "archived", "muted", "unreadCount", "isTyping", "typingUpdatedAt", "lastReadAt", "joinedAt"]
+    },
+    "Message": {
+      "title": "Message",
+      "description": "Real-time message inside /conversations/{conversationId}/messages/{messageId}.",
+      "type": "object",
+      "properties": {
+        "conversationId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderName": { "type": "string", "maxLength": 60 },
+        "type": { "type": "string", "enum": ["text", "image", "video", "file", "voice", "love"] },
+        "text": { "type": "string", "maxLength": 4000 },
+        "mediaURL": { "type": "string", "maxLength": 2000 },
+        "mediaName": { "type": "string", "maxLength": 200 },
+        "mediaSize": { "type": "number" },
+        "mediaMime": { "type": "string", "maxLength": 120 },
+        "mediaDuration": { "type": "number" },
+        "replyTo": { "type": "object" },
+        "forwarded": { "type": "boolean" },
+        "edited": { "type": "boolean" },
+        "deleted": { "type": "boolean" },
+        "reactions": { "type": "object" },
+        "readBy": { "type": "array" },
+        "deliveredTo": { "type": "array" },
+        "effect": { "type": "string", "enum": ["none", "hearts", "confetti", "sparkle", "love_burst"] },
+        "expiresAt": { "type": "string", "format": "date-time" },
+        "scheduledFor": { "type": "string", "format": "date-time" },
+        "status": { "type": "string", "enum": ["sent", "scheduled", "cancelled"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["conversationId", "senderId", "senderName", "type", "text", "mediaURL", "mediaName", "mediaSize", "mediaMime", "mediaDuration", "forwarded", "edited", "deleted", "reactions", "readBy", "deliveredTo", "effect", "status", "createdAt", "updatedAt"]
+    },
+    "StarredMessage": {
+      "title": "StarredMessage",
+      "description": "User's saved/starred message bookmark.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "conversationId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "messageId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderName": { "type": "string", "maxLength": 60 },
+        "text": { "type": "string", "maxLength": 4000 },
+        "type": { "type": "string", "enum": ["text", "image", "video", "file", "voice", "love"] },
+        "mediaURL": { "type": "string", "maxLength": 2000 },
+        "starredAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "conversationId", "messageId", "senderName", "text", "type", "mediaURL", "starredAt"]
+    },
+    "Memory": {
+      "title": "Memory",
+      "description": "Shared memory photo, message, or milestone in Memories / Love Mode.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "sharedWith": { "type": "array" },
+        "conversationId": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "note": { "type": "string", "maxLength": 1000 },
+        "date": { "type": "string", "maxLength": 20 },
+        "mediaURL": { "type": "string", "maxLength": 2000 },
+        "kind": { "type": "string", "enum": ["photo", "message", "milestone"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "sharedWith", "conversationId", "title", "note", "date", "mediaURL", "kind", "createdAt"]
+    },
+    "DailyStatus": {
+      "title": "DailyStatus",
+      "description": "24-hour ephemeral daily status story.",
+      "type": "object",
+      "properties": {
+        "authorId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorName": { "type": "string", "maxLength": 50 },
+        "authorUsername": { "type": "string", "maxLength": 24 },
+        "authorPhotoURL": { "type": "string", "maxLength": 1000 },
+        "type": { "type": "string", "enum": ["text", "image", "video"] },
+        "text": { "type": "string", "maxLength": 500 },
+        "bgColor": { "type": "string", "maxLength": 40 },
+        "mediaURL": { "type": "string", "maxLength": 2000 },
+        "privacy": { "type": "string", "enum": ["everyone", "friends", "only_me"] },
+        "visibleTo": { "type": "array" },
+        "viewedBy": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "expiresAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["authorId", "authorName", "authorUsername", "authorPhotoURL", "type", "text", "bgColor", "mediaURL", "privacy", "visibleTo", "viewedBy", "createdAt", "expiresAt"]
+    },
+    "CallSession": {
+      "title": "CallSession",
+      "description": "WebRTC voice/video call signaling session.",
+      "type": "object",
+      "properties": {
+        "conversationId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "callerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "calleeId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "callerName": { "type": "string", "maxLength": 60 },
+        "callerPhotoURL": { "type": "string", "maxLength": 1000 },
+        "kind": { "type": "string", "enum": ["voice", "video"] },
+        "status": { "type": "string", "enum": ["ringing", "active", "ended", "declined", "missed"] },
+        "offer": { "type": "object" },
+        "answer": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["conversationId", "callerId", "calleeId", "callerName", "callerPhotoURL", "kind", "status", "createdAt", "updatedAt"]
+    },
+    "IceCandidate": {
+      "title": "IceCandidate",
+      "description": "WebRTC ICE candidate for real peer-to-peer connection establishment.",
+      "type": "object",
+      "properties": {
+        "candidate": { "type": "string", "maxLength": 1000 },
+        "sdpMid": { "type": "string", "maxLength": 64 },
+        "sdpMLineIndex": { "type": "number" },
+        "senderId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" }
+      },
+      "required": ["candidate", "senderId"]
+    },
+    "UserReport": {
+      "title": "UserReport",
+      "description": "User safety/abuse report.",
+      "type": "object",
+      "properties": {
+        "reporterId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "reportedUserId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "reason": { "type": "string", "minLength": 3, "maxLength": 500 },
+        "conversationId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["reporterId", "reportedUserId", "reason", "conversationId", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Public user profiles (PII-free)"
+    },
+    "/users/{userId}/private/{docId}": {
+      "schema": { "$ref": "#/entities/UserPrivateSettings" },
+      "description": "Private user settings, email PII, theme preferences, blocked users"
+    },
+    "/users/{userId}/starredMessages/{starId}": {
+      "schema": { "$ref": "#/entities/StarredMessage" },
+      "description": "Saved/starred favorite messages per user"
+    },
+    "/usernames/{username}": {
+      "schema": { "$ref": "#/entities/UsernameIndex" },
+      "description": "Unique lowercase username registry for friend lookup"
+    },
+    "/friendRequests/{requestId}": {
+      "schema": { "$ref": "#/entities/FriendRequest" },
+      "description": "Pending and resolved friend requests"
+    },
+    "/friends/{friendshipId}": {
+      "schema": { "$ref": "#/entities/Friendship" },
+      "description": "Active bidirectional friendships"
+    },
+    "/conversations/{conversationId}": {
+      "schema": { "$ref": "#/entities/Conversation" },
+      "description": "Direct, group, and Notes-to-Self conversations"
+    },
+    "/conversations/{conversationId}/members/{memberId}": {
+      "schema": { "$ref": "#/entities/ConversationMember" },
+      "description": "Per-member conversation state (pin, archive, mute, unread, typing)"
+    },
+    "/conversations/{conversationId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/Message" },
+      "description": "Real-time messages inside a conversation"
+    },
+    "/memories/{memoryId}": {
+      "schema": { "$ref": "#/entities/Memory" },
+      "description": "Shared memories, photos, and relationship milestones"
+    },
+    "/statuses/{statusId}": {
+      "schema": { "$ref": "#/entities/DailyStatus" },
+      "description": "24-hour daily statuses with explicit audience visibility"
+    },
+    "/calls/{callId}": {
+      "schema": { "$ref": "#/entities/CallSession" },
+      "description": "WebRTC voice and video call signaling documents"
+    },
+    "/calls/{callId}/callerCandidates/{candidateId}": {
+      "schema": { "$ref": "#/entities/IceCandidate" },
+      "description": "ICE candidates from caller"
+    },
+    "/calls/{callId}/calleeCandidates/{candidateId}": {
+      "schema": { "$ref": "#/entities/IceCandidate" },
+      "description": "ICE candidates from callee"
+    },
+    "/reports/{reportId}": {
+      "schema": { "$ref": "#/entities/UserReport" },
+      "description": "Abuse and safety reports submitted by users"
+    }
+  }
+}

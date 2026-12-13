@@ -1,0 +1,464 @@
+import React, { useMemo, useState } from 'react';
+import {
+  Archive,
+  BellOff,
+  Bookmark,
+  Heart,
+  Moon,
+  MoreVertical,
+  Pin,
+  Plus,
+  Search,
+  Star,
+  Sun,
+  Trash2,
+  Users,
+} from 'lucide-react';
+import { useVibe } from '../../context/VibeContext';
+import { formatConversationTime } from '../../lib/dateUtils';
+import { VIBE_THEMES } from '../../lib/themes';
+import { deleteConversationForUser, updateMemberPreferences } from '../../lib/vibeService';
+import { Conversation, DailyStatus } from '../../types/vibe';
+import { Avatar } from '../common/Avatar';
+import { VibeMark } from '../common/VibeLogo';
+import { THEME_DECOR_META, ThemeDecorations } from '../themes/ThemeDecorations';
+
+interface ConversationListProps {
+  selectedId: string | null;
+  onSelect: (id: string) => void;
+  onOpenNewGroup: () => void;
+  onOpenStarred: () => void;
+  onOpenStatusCreator: () => void;
+  onViewStatus: (status: DailyStatus) => void;
+}
+
+type FilterMode = 'all' | 'pinned' | 'groups' | 'archived';
+
+export const ConversationList: React.FC<ConversationListProps> = ({
+  selectedId,
+  onSelect,
+  onOpenNewGroup,
+  onOpenStarred,
+  onOpenStatusCreator,
+  onViewStatus,
+}) => {
+  const {
+    profile,
+    settings,
+    conversations,
+    memberStates,
+    profilesCache,
+    statuses,
+    activeThemeId,
+    colorMode,
+    toggleColorMode,
+    notify,
+  } = useVibe();
+
+  const [search, setSearch] = useState('');
+  const [filter, setFilter] = useState<FilterMode>('all');
+  const [actionConv, setActionConv] = useState<Conversation | null>(null);
+
+  const blockedIds = settings?.blockedUserIds || [];
+  const activeThemeMeta = VIBE_THEMES.find((t) => t.id === activeThemeId) || VIBE_THEMES[0];
+  const decorMeta = THEME_DECOR_META[activeThemeId] || THEME_DECOR_META.default;
+  const hour = new Date().getHours();
+  const greeting = hour < 12 ? 'Good morning' : hour < 18 ? 'Good afternoon' : 'Good evening';
+
+  const getConversationDisplay = (conv: Conversation) => {
+    if (conv.type === 'self') {
+      return {
+        title: conv.name || 'Notes to Self',
+        avatar: '',
+        isOnline: false,
+        kind: 'self' as const,
+        otherUid: null,
+      };
+    }
+    if (conv.type === 'group') {
+      return {
+        title: conv.name || 'Group Chat',
+        avatar: conv.avatarURL,
+        isOnline: false,
+        kind: 'group' as const,
+        otherUid: null,
+      };
+    }
+    const otherUid = conv.memberIds.find((m) => m !== profile?.uid) || '';
+    const other = profilesCache[otherUid];
+    const nickname = conv.loveMode?.enabled ? conv.loveMode.partnerNickname : '';
+    return {
+      title: nickname || other?.displayName || conv.name || 'VIBE Friend',
+      avatar: other?.photoURL || '',
+      isOnline: !!(other?.showOnlineStatus && other?.isOnline),
+      kind: 'user' as const,
+      otherUid,
+    };
+  };
+
+  // Group statuses by author (latest first)
+  const latestStatusesByAuthor = useMemo(() => {
+    const map = new Map<string, DailyStatus>();
+    for (const s of statuses) {
+      if (!map.has(s.authorId)) {
+        map.set(s.authorId, s);
+      }
+    }
+    return Array.from(map.values());
+  }, [statuses]);
+
+  const filteredConversations = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return conversations
+      .filter((conv) => {
+        const meta = memberStates[conv.id];
+        const archived = !!meta?.archived;
+        const pinned = !!meta?.pinned;
+        const disp = getConversationDisplay(conv);
+        if (disp.otherUid && blockedIds.includes(disp.otherUid)) return false;
+
+        if (filter === 'archived') {
+          if (!archived) return false;
+        } else {
+          if (archived) return false;
+          if (filter === 'pinned' && !pinned) return false;
+          if (filter === 'groups' && conv.type !== 'group') return false;
+        }
+
+        if (q) {
+          return (
+            disp.title.toLowerCase().includes(q) ||
+            (conv.lastMessageText || '').toLowerCase().includes(q)
+          );
+        }
+        return true;
+      })
+      .sort((a, b) => {
+        const aPin = memberStates[a.id]?.pinned ? 1 : 0;
+        const bPin = memberStates[b.id]?.pinned ? 1 : 0;
+        if (aPin !== bPin) return bPin - aPin;
+        const aTime = a.lastMessageAt?.toMillis?.() || 0;
+        const bTime = b.lastMessageAt?.toMillis?.() || 0;
+        return bTime - aTime;
+      });
+  }, [conversations, memberStates, profilesCache, search, filter, blockedIds]);
+
+  const actionMeta = actionConv ? memberStates[actionConv.id] : undefined;
+
+  return (
+    <div className="h-full flex flex-col bg-[var(--vibe-surface)] border-r border-[var(--vibe-border)]">
+      {/* Theme-Decorated Homescreen Header + Story Strip */}
+      <div className="relative overflow-hidden shrink-0 border-b border-[var(--vibe-border)]/70">
+        <ThemeDecorations
+          themeId={activeThemeId}
+          mode={colorMode}
+          variant="header"
+          floatingHeartsEnabled={settings?.floatingHeartsEnabled !== false}
+        />
+
+        {/* Header (Safe-Area Aware for iOS & Android) */}
+        <div className="relative z-10 pt-safe">
+          <div className="px-4 pt-3 pb-2 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="lg:hidden">
+                <VibeMark size={30} />
+              </div>
+              <div className="min-w-0">
+                <h1 className="text-xl font-extrabold font-display tracking-tight truncate leading-tight">
+                  Chats
+                </h1>
+                <p className="text-[11px] text-[var(--vibe-text-muted)] truncate">
+                  {greeting} · {activeThemeMeta.name}
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center gap-1 shrink-0">
+              <button
+                onClick={() => void toggleColorMode()}
+                className="min-w-[44px] min-h-[44px] rounded-xl active:scale-95 hover:bg-[var(--vibe-surface-elevated)]/80 flex items-center justify-center transition cursor-pointer"
+                title={colorMode === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
+                aria-label={colorMode === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
+              >
+                {colorMode === 'dark' ? (
+                  <Sun className="w-[18px] h-[18px] text-amber-300" />
+                ) : (
+                  <Moon className="w-[18px] h-[18px]" />
+                )}
+              </button>
+              <button
+                onClick={onOpenStarred}
+                className="min-w-[44px] min-h-[44px] rounded-xl active:scale-95 hover:bg-[var(--vibe-surface-elevated)]/80 flex items-center justify-center transition cursor-pointer"
+                title="Starred messages"
+                aria-label="Starred messages"
+              >
+                <Star className="w-[18px] h-[18px]" />
+              </button>
+              <button
+                onClick={onOpenNewGroup}
+                className="min-h-[40px] px-3 rounded-xl text-xs font-semibold flex items-center gap-1.5 active:scale-95 transition hover:opacity-90 cursor-pointer"
+                style={{ backgroundColor: 'var(--vibe-accent-soft)', color: 'var(--vibe-accent)' }}
+                title="Create group chat"
+              >
+                <Users className="w-4 h-4" />
+                <span>Group</span>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {/* Daily Status Strip (24h ephemeral stories with theme-matched rings) */}
+        <div className="relative z-10 px-4 pb-3 pt-1">
+          <div className="flex items-center gap-3 overflow-x-auto pb-0.5 no-scrollbar">
+            <button
+              onClick={onOpenStatusCreator}
+              className="flex flex-col items-center gap-1 shrink-0 active:scale-95 transition cursor-pointer"
+            >
+              <div className="relative">
+                <Avatar src={profile?.photoURL} name={profile?.displayName || 'You'} size="md" />
+                <span
+                  className="absolute -bottom-0.5 -right-0.5 w-5 h-5 rounded-full flex items-center justify-center ring-2 ring-[var(--vibe-surface)]"
+                  style={{ backgroundColor: 'var(--vibe-accent)', color: 'var(--vibe-accent-text)' }}
+                >
+                  <Plus className="w-3 h-3" />
+                </span>
+              </div>
+              <span className="text-[11px] font-medium text-[var(--vibe-text-muted)] max-w-[58px] truncate">
+                Your story
+              </span>
+            </button>
+
+            {latestStatusesByAuthor.map((st) => {
+              const seen = profile ? st.viewedBy?.includes(profile.uid) : false;
+              return (
+                <button
+                  key={st.id}
+                  onClick={() => onViewStatus(st)}
+                  className="flex flex-col items-center gap-1 shrink-0 active:scale-95 transition cursor-pointer"
+                >
+                  <div
+                    className="p-[2px] rounded-full"
+                    style={{
+                      background: seen ? 'var(--vibe-border)' : decorMeta.storyGradient,
+                    }}
+                  >
+                    <div className="p-[2px] rounded-full bg-[var(--vibe-surface)]">
+                      <Avatar src={st.authorPhotoURL} name={st.authorName} size="sm" />
+                    </div>
+                  </div>
+                  <span className="text-[11px] font-medium max-w-[58px] truncate">
+                    {st.authorId === profile?.uid ? 'My update' : st.authorName.split(' ')[0]}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      </div>
+
+      {/* Search & Filter Tabs */}
+      <div className="px-4 pt-3 pb-3 space-y-2.5 shrink-0">
+        <div className="relative">
+          <Search className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-[var(--vibe-text-muted)]" />
+          <input
+            type="text"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Search conversations"
+            className="w-full h-11 pl-10 pr-3 rounded-xl bg-[var(--vibe-surface-elevated)] text-base sm:text-sm placeholder:text-[var(--vibe-text-muted)] focus:outline-none focus:ring-2 focus:ring-[var(--vibe-accent)]"
+          />
+        </div>
+
+        <div className="flex items-center gap-1 p-1 rounded-xl bg-[var(--vibe-surface-elevated)]">
+          {(['all', 'pinned', 'groups', 'archived'] as FilterMode[]).map((tab) => (
+            <button
+              key={tab}
+              onClick={() => setFilter(tab)}
+              className={`flex-1 min-h-[36px] text-xs font-semibold rounded-lg capitalize transition cursor-pointer whitespace-nowrap ${
+                filter === tab
+                  ? 'bg-[var(--vibe-surface)] text-[var(--vibe-text)] shadow-xs'
+                  : 'text-[var(--vibe-text-muted)] hover:text-[var(--vibe-text)]'
+              }`}
+            >
+              {tab}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* Conversations List */}
+      <div className="flex-1 overflow-y-auto touch-scroll px-2 pb-24 lg:pb-4 space-y-0.5">
+        {filteredConversations.length === 0 ? (
+          <div className="px-6 py-12 text-center">
+            <p className="text-sm font-semibold">
+              {filter === 'archived'
+                ? 'No archived chats'
+                : filter === 'pinned'
+                  ? 'No pinned chats'
+                  : 'No conversations found'}
+            </p>
+            <p className="text-xs text-[var(--vibe-text-muted)] mt-1 leading-relaxed">
+              {search
+                ? 'Try a different keyword.'
+                : 'Add friends by @username in the Friends tab to start chatting.'}
+            </p>
+          </div>
+        ) : (
+          filteredConversations.map((conv) => {
+            const disp = getConversationDisplay(conv);
+            const meta = memberStates[conv.id];
+            const isSelected = selectedId === conv.id;
+            const unread = meta?.unreadCount || 0;
+            const isLove = conv.loveMode?.enabled || conv.themeId === 'love';
+
+            return (
+              <div
+                key={conv.id}
+                className={`relative group rounded-2xl transition flex items-center ${
+                  isSelected
+                    ? 'bg-[var(--vibe-accent-soft)]'
+                    : 'hover:bg-[var(--vibe-surface-elevated)] active:bg-[var(--vibe-surface-elevated)]'
+                }`}
+              >
+                <button
+                  onClick={() => onSelect(conv.id)}
+                  className="flex-1 min-w-0 min-h-[68px] p-3 flex items-center gap-3 text-left cursor-pointer"
+                >
+                  <Avatar
+                    src={disp.avatar}
+                    name={disp.title}
+                    size="md"
+                    isOnline={disp.isOnline}
+                    showOnlineDot={disp.kind === 'user'}
+                    kind={disp.kind}
+                  />
+
+                  <div className="flex-1 min-w-0">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <span className="text-sm font-semibold truncate">{disp.title}</span>
+                        {isLove && (
+                          <Heart className="w-3.5 h-3.5 text-rose-500 fill-rose-500 shrink-0" />
+                        )}
+                        {conv.type === 'self' && (
+                          <Bookmark className="w-3 h-3 text-[var(--vibe-text-muted)] shrink-0" />
+                        )}
+                      </div>
+                      <span className="text-[11px] text-[var(--vibe-text-muted)] tabular-nums shrink-0">
+                        {formatConversationTime(conv.lastMessageAt)}
+                      </span>
+                    </div>
+
+                    <div className="flex items-center justify-between gap-2 mt-0.5">
+                      <p className="text-xs text-[var(--vibe-text-muted)] truncate">
+                        {conv.lastMessageSenderId === profile?.uid ? 'You: ' : ''}
+                        {conv.lastMessageText || 'Say hello'}
+                      </p>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {meta?.muted && <BellOff className="w-3 h-3 text-[var(--vibe-text-muted)]" />}
+                        {meta?.pinned && <Pin className="w-3 h-3 text-[var(--vibe-text-muted)]" />}
+                        {unread > 0 && (
+                          <span
+                            className="min-w-[20px] h-5 px-1.5 rounded-full text-[11px] font-bold flex items-center justify-center tabular-nums"
+                            style={{
+                              backgroundColor: 'var(--vibe-accent)',
+                              color: 'var(--vibe-accent-text)',
+                            }}
+                          >
+                            {unread > 99 ? '99+' : unread}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                </button>
+
+                {/* Always-reachable touch button for chat actions (Pin / Mute / Archive / Delete) */}
+                <button
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setActionConv(conv);
+                  }}
+                  className="min-w-[40px] min-h-[44px] mr-1 rounded-xl text-[var(--vibe-text-muted)] hover:text-[var(--vibe-text)] hover:bg-[var(--vibe-surface)]/80 flex items-center justify-center shrink-0 transition cursor-pointer"
+                  aria-label={`Options for ${disp.title}`}
+                >
+                  <MoreVertical className="w-4 h-4" />
+                </button>
+              </div>
+            );
+          })
+        )}
+      </div>
+
+      {/* Touch-Optimized Conversation Action Bottom Sheet */}
+      {actionConv && profile && (
+        <div
+          onClick={() => setActionConv(null)}
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/45 backdrop-blur-xs sm:p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full sm:max-w-xs rounded-t-3xl sm:rounded-3xl bg-[var(--vibe-surface)] border-t sm:border border-[var(--vibe-border)] p-5 pb-safe shadow-2xl space-y-1.5"
+          >
+            <div className="w-10 h-1.5 bg-slate-300 dark:bg-slate-700 rounded-full mx-auto mb-3 sm:hidden" />
+            <p className="text-xs font-semibold text-[var(--vibe-text-muted)] px-3 pb-2 truncate">
+              {getConversationDisplay(actionConv).title}
+            </p>
+            <button
+              onClick={async () => {
+                const target = actionConv;
+                setActionConv(null);
+                await updateMemberPreferences(target.id, profile.uid, {
+                  pinned: !actionMeta?.pinned,
+                });
+              }}
+              className="w-full h-12 px-4 rounded-2xl flex items-center gap-3 text-sm font-semibold hover:bg-[var(--vibe-surface-elevated)] cursor-pointer"
+            >
+              <Pin className="w-4 h-4" />
+              {actionMeta?.pinned ? 'Unpin chat' : 'Pin chat'}
+            </button>
+            <button
+              onClick={async () => {
+                const target = actionConv;
+                setActionConv(null);
+                await updateMemberPreferences(target.id, profile.uid, {
+                  muted: !actionMeta?.muted,
+                });
+              }}
+              className="w-full h-12 px-4 rounded-2xl flex items-center gap-3 text-sm font-semibold hover:bg-[var(--vibe-surface-elevated)] cursor-pointer"
+            >
+              <BellOff className="w-4 h-4" />
+              {actionMeta?.muted ? 'Unmute notifications' : 'Mute notifications'}
+            </button>
+            <button
+              onClick={async () => {
+                const target = actionConv;
+                setActionConv(null);
+                await updateMemberPreferences(target.id, profile.uid, {
+                  archived: !actionMeta?.archived,
+                });
+              }}
+              className="w-full h-12 px-4 rounded-2xl flex items-center gap-3 text-sm font-semibold hover:bg-[var(--vibe-surface-elevated)] cursor-pointer"
+            >
+              <Archive className="w-4 h-4" />
+              {actionMeta?.archived ? 'Unarchive chat' : 'Archive chat'}
+            </button>
+            {actionConv.type !== 'self' && (
+              <button
+                onClick={async () => {
+                  const target = actionConv;
+                  setActionConv(null);
+                  await deleteConversationForUser(target, profile.uid);
+                  notify('Conversation removed');
+                }}
+                className="w-full h-12 px-4 rounded-2xl flex items-center gap-3 text-sm font-semibold text-rose-500 hover:bg-rose-500/10 cursor-pointer"
+              >
+                <Trash2 className="w-4 h-4" />
+                {actionConv.type === 'group' ? 'Leave group' : 'Delete chat'}
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

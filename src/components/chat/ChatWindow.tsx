@@ -1,0 +1,1667 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  collection,
+  documentId,
+  DocumentSnapshot,
+  limit,
+  onSnapshot,
+  orderBy,
+  query,
+} from 'firebase/firestore';
+import {
+  ArrowDown,
+  ArrowLeft,
+  CalendarClock,
+  Check,
+  CheckCheck,
+  Clock,
+  Copy,
+  FileText,
+  Film,
+  Forward,
+  Heart,
+  Image as ImageIcon,
+  Info,
+  Mic,
+  Paperclip,
+  Pencil,
+  Phone,
+  Plus,
+  Reply,
+  Search,
+  Send,
+  Smile,
+  Square,
+  Star,
+  Timer,
+  Trash2,
+  Video,
+  X,
+} from 'lucide-react';
+import { useVibe } from '../../context/VibeContext';
+import {
+  daysBetween,
+  daysUntilNextOccurrence,
+  formatDuration,
+  formatLastSeen,
+  formatMessageTime,
+} from '../../lib/dateUtils';
+import { db, handleFirestoreError, OperationType } from '../../lib/firebase';
+import {
+  compressImage,
+  formatBytes,
+  getBestAudioMimeType,
+  playNotificationChime,
+  triggerHaptic,
+  uploadMediaToStorage,
+} from '../../lib/media';
+import { LITTLE_LOVE_MESSAGES, resolvePalette } from '../../lib/themes';
+import {
+  cancelScheduledMessage,
+  dispatchScheduledMessage,
+  editMessage,
+  loadOlderMessages,
+  markConversationRead,
+  markMessagesReadByUser,
+  sendMessage,
+  setTypingStatus,
+  softDeleteMessage,
+  starMessage,
+  toggleMessageReaction,
+} from '../../lib/vibeService';
+import {
+  Conversation,
+  ConversationMember,
+  Message,
+  MessageEffect,
+  ThemeId,
+} from '../../types/vibe';
+import { Avatar } from '../common/Avatar';
+import { ThemeDecorations } from '../themes/ThemeDecorations';
+import { ChatInfoDrawer } from './ChatInfoDrawer';
+
+interface ChatWindowProps {
+  conversation: Conversation;
+  onBack: () => void;
+  onStartCall: (kind: 'voice' | 'video', targetUid: string, targetName: string) => void;
+}
+
+const QUICK_EMOJIS = ['❤️', '😂', '😍', '🔥', '🥹', '👍', '✨', '🎉', '🫶', '🙏', '🥰', '🌹'];
+const REACTION_BAR = ['❤️', '😂', '😮', '😢', '🔥', '👍'];
+
+export const ChatWindow: React.FC<ChatWindowProps> = ({
+  conversation,
+  onBack,
+  onStartCall,
+}) => {
+  const {
+    profile,
+    settings,
+    conversations,
+    profilesCache,
+    colorMode,
+    setActiveThemeOverride,
+    notify,
+  } = useVibe();
+
+  const [liveMessages, setLiveMessages] = useState<Message[]>([]);
+  const [olderMessages, setOlderMessages] = useState<Message[]>([]);
+  const [oldestLiveDoc, setOldestLiveDoc] = useState<DocumentSnapshot | null>(null);
+  const [oldestPageDoc, setOldestPageDoc] = useState<DocumentSnapshot | null>(null);
+  const [hasMoreOlder, setHasMoreOlder] = useState(true);
+  const [loadingOlder, setLoadingOlder] = useState(false);
+  const [loadingInitial, setLoadingInitial] = useState(true);
+  const [optimisticMessages, setOptimisticMessages] = useState<Message[]>([]);
+  const [membersMap, setMembersMap] = useState<Record<string, ConversationMember>>({});
+
+  // Composer & interactive states
+  const [draft, setDraft] = useState('');
+  const [replyTo, setReplyTo] = useState<Message | null>(null);
+  const [editingMsg, setEditingMsg] = useState<Message | null>(null);
+  const [forwardingMsg, setForwardingMsg] = useState<Message | null>(null);
+  const [showEmojiPicker, setShowEmojiPicker] = useState(false);
+  const [showAttachSheet, setShowAttachSheet] = useState(false);
+  const [showScheduler, setShowScheduler] = useState(false);
+  const [scheduleDateTime, setScheduleDateTime] = useState('');
+  const [selectedEffect, setSelectedEffect] = useState<MessageEffect>('none');
+  const [selectedActionMsg, setSelectedActionMsg] = useState<Message | null>(null);
+  const [uploadProgress, setUploadProgress] = useState<number | null>(null);
+
+  // In-chat search & info drawer
+  const [showSearch, setShowSearch] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [showInfo, setShowInfo] = useState(false);
+  const [showScrollBottom, setShowScrollBottom] = useState(false);
+  const [heartBurstVisible, setHeartBurstVisible] = useState(false);
+
+  // Voice recording state (iOS Safari MP4/AAC + Android WebM/Opus compatible)
+  const [isRecording, setIsRecording] = useState(false);
+  const [recordSeconds, setRecordSeconds] = useState(0);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const recordChunksRef = useRef<Blob[]>([]);
+  const recordTimerRef = useRef<number | null>(null);
+  const recordFormatRef = useRef<{ mimeType: string; extension: string }>({
+    mimeType: 'audio/mp4',
+    extension: 'm4a',
+  });
+
+  // Touch gesture refs (edge swipe back + message swipe-right to reply)
+  const edgeSwipeStartRef = useRef<{ x: number; y: number } | null>(null);
+  const msgSwipeStartRef = useRef<{ id: string; x: number; y: number } | null>(null);
+
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  const typingTimeoutRef = useRef<number | null>(null);
+  const lastTypingEmitRef = useRef<number>(0);
+
+  // Apply per-chat theme dynamically to whole UI while chat is open
+  useEffect(() => {
+    const convTheme = (conversation.themeId || '') as ThemeId | '';
+    if (convTheme) {
+      setActiveThemeOverride(convTheme as ThemeId);
+    } else if (conversation.loveMode?.enabled) {
+      setActiveThemeOverride('love');
+    } else {
+      setActiveThemeOverride(null);
+    }
+    return () => setActiveThemeOverride(null);
+  }, [conversation.id, conversation.themeId, conversation.loveMode?.enabled, setActiveThemeOverride]);
+
+  const effectiveThemeId: ThemeId =
+    (conversation.themeId as ThemeId) ||
+    (conversation.loveMode?.enabled ? 'love' : settings?.activeThemeId || 'default');
+
+  const chatPalette = useMemo(
+    () => resolvePalette(effectiveThemeId, colorMode, settings?.customTheme),
+    [effectiveThemeId, colorMode, settings?.customTheme]
+  );
+
+  const isLoveMode = Boolean(conversation.loveMode?.enabled || effectiveThemeId === 'love');
+
+  const otherUid =
+    conversation.type === 'direct'
+      ? conversation.memberIds.find((id) => id !== profile?.uid) || ''
+      : '';
+  const otherProfile = otherUid ? profilesCache[otherUid] : null;
+
+  const headerTitle =
+    conversation.type === 'self'
+      ? conversation.name || 'Notes to Self'
+      : conversation.type === 'group'
+        ? conversation.name || 'Group Chat'
+        : (conversation.loveMode?.enabled && conversation.loveMode.partnerNickname) ||
+          otherProfile?.displayName ||
+          'VIBE Chat';
+
+  // Live messages listener (latest 40 messages)
+  useEffect(() => {
+    setLoadingInitial(true);
+    setOlderMessages([]);
+    setOldestPageDoc(null);
+    setHasMoreOlder(true);
+    setOptimisticMessages([]);
+
+    const q = query(
+      collection(db, 'conversations', conversation.id, 'messages'),
+      orderBy('createdAt', 'desc'),
+      orderBy(documentId(), 'desc'),
+      limit(40)
+    );
+
+    const unsub = onSnapshot(
+      q,
+      (snap) => {
+        const docs = snap.docs.map((d) => ({
+          id: d.id,
+          ...(d.data() as Omit<Message, 'id'>),
+        }));
+        setLiveMessages(docs.reverse());
+        setOldestLiveDoc(snap.docs.length > 0 ? snap.docs[snap.docs.length - 1] : null);
+        if (snap.docs.length < 40) setHasMoreOlder(false);
+        setOptimisticMessages([]);
+        setLoadingInitial(false);
+      },
+      (err) => {
+        setLoadingInitial(false);
+        handleFirestoreError(err, OperationType.LIST, `conversations/${conversation.id}/messages`, false);
+      }
+    );
+
+    return unsub;
+  }, [conversation.id]);
+
+  // Live members listener (for typing indicators)
+  useEffect(() => {
+    const unsub = onSnapshot(
+      collection(db, 'conversations', conversation.id, 'members'),
+      (snap) => {
+        const map: Record<string, ConversationMember> = {};
+        snap.forEach((d) => {
+          map[d.id] = d.data() as ConversationMember;
+        });
+        setMembersMap(map);
+      },
+      (err) =>
+        handleFirestoreError(err, OperationType.LIST, `conversations/${conversation.id}/members`, false)
+    );
+    return unsub;
+  }, [conversation.id]);
+
+  // Mark conversation read + update delivered/read receipts
+  useEffect(() => {
+    if (!profile) return;
+    void markConversationRead(conversation.id, profile.uid);
+    if (liveMessages.length > 0) {
+      void markMessagesReadByUser(
+        conversation.id,
+        liveMessages,
+        profile.uid,
+        profile.showReadReceipts !== false
+      );
+    }
+  }, [conversation.id, liveMessages.length, profile?.uid, profile?.showReadReceipts]);
+
+  // Auto-dispatch sender's scheduled messages when due
+  useEffect(() => {
+    if (!profile) return;
+    const dueCheck = () => {
+      const now = Date.now();
+      for (const m of liveMessages) {
+        if (
+          m.status === 'scheduled' &&
+          m.senderId === profile.uid &&
+          m.scheduledFor &&
+          m.scheduledFor.toMillis() <= now
+        ) {
+          void dispatchScheduledMessage(conversation, m);
+        }
+      }
+    };
+    dueCheck();
+    const timer = window.setInterval(dueCheck, 15000);
+    return () => window.clearInterval(timer);
+  }, [liveMessages, conversation, profile?.uid]);
+
+  const allVisibleMessages = useMemo(() => {
+    const nowMs = Date.now();
+    const byId = new Map<string, Message>();
+    for (const m of [...olderMessages, ...liveMessages, ...optimisticMessages]) {
+      if (m.status === 'cancelled') continue;
+      if (m.status === 'scheduled' && m.senderId !== profile?.uid) continue;
+      if (m.expiresAt && m.expiresAt.toMillis() <= nowMs) continue;
+      byId.set(m.id, m);
+    }
+    const list = Array.from(byId.values());
+    if (searchQuery.trim()) {
+      const q = searchQuery.trim().toLowerCase();
+      return list.filter(
+        (m) =>
+          m.text.toLowerCase().includes(q) ||
+          m.mediaName.toLowerCase().includes(q) ||
+          m.senderName.toLowerCase().includes(q)
+      );
+    }
+    return list;
+  }, [olderMessages, liveMessages, optimisticMessages, profile?.uid, searchQuery]);
+
+  const scheduledForMe = useMemo(
+    () => allVisibleMessages.filter((m) => m.status === 'scheduled' && m.senderId === profile?.uid),
+    [allVisibleMessages, profile?.uid]
+  );
+
+  const timelineMessages = useMemo(
+    () => allVisibleMessages.filter((m) => m.status === 'sent'),
+    [allVisibleMessages]
+  );
+
+  const scrollToBottom = (smooth = true) => {
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    el.scrollTo({ top: el.scrollHeight, behavior: smooth ? 'smooth' : 'auto' });
+  };
+
+  useEffect(() => {
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    if (distanceFromBottom < 200 || loadingInitial) {
+      scrollToBottom(!loadingInitial);
+    }
+  }, [timelineMessages.length, loadingInitial]);
+
+  const handleScroll = () => {
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    setShowScrollBottom(distanceFromBottom > 280);
+  };
+
+  const handleLoadOlder = async () => {
+    const cursor = oldestPageDoc || oldestLiveDoc;
+    if (!cursor || loadingOlder) return;
+    setLoadingOlder(true);
+    try {
+      const res = await loadOlderMessages(conversation.id, cursor, 35);
+      setOlderMessages((prev) => [...res.messages, ...prev]);
+      if (res.oldestDoc) setOldestPageDoc(res.oldestDoc);
+      setHasMoreOlder(res.hasMore);
+    } catch {
+      notify('Could not load older messages.', 'error');
+    } finally {
+      setLoadingOlder(false);
+    }
+  };
+
+  const handleDraftChange = (value: string) => {
+    setDraft(value);
+    if (!profile || conversation.type === 'self') return;
+    const now = Date.now();
+    if (value.trim() && now - lastTypingEmitRef.current > 1800) {
+      lastTypingEmitRef.current = now;
+      void setTypingStatus(conversation.id, profile.uid, true);
+    }
+    if (typingTimeoutRef.current) window.clearTimeout(typingTimeoutRef.current);
+    typingTimeoutRef.current = window.setTimeout(() => {
+      void setTypingStatus(conversation.id, profile.uid, false);
+    }, 3000);
+  };
+
+  const typingNames = useMemo(() => {
+    const now = Date.now();
+    return Object.values(membersMap)
+      .filter((m) => {
+        if (m.uid === profile?.uid || !m.isTyping) return false;
+        const ts = m.typingUpdatedAt?.toMillis?.() || 0;
+        return now - ts < 10000;
+      })
+      .map((m) => profilesCache[m.uid]?.displayName || 'Someone');
+  }, [membersMap, profile?.uid, profilesCache]);
+
+  const handleSendText = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    if (!profile) return;
+    const text = draft.trim();
+    if (!text) return;
+
+    if (editingMsg) {
+      await editMessage(conversation.id, editingMsg.id, text);
+      setEditingMsg(null);
+      setDraft('');
+      notify('Message updated', 'success');
+      return;
+    }
+
+    const scheduledDate = showScheduler && scheduleDateTime ? new Date(scheduleDateTime) : null;
+    if (scheduledDate && scheduledDate.getTime() <= Date.now()) {
+      notify('Pick a future date and time for a scheduled message.', 'error');
+      return;
+    }
+
+    const tempId = `opt_${Date.now()}`;
+    if (!scheduledDate) {
+      setOptimisticMessages((prev) => [
+        ...prev,
+        {
+          id: tempId,
+          conversationId: conversation.id,
+          senderId: profile.uid,
+          senderName: profile.displayName,
+          type: 'text',
+          text,
+          mediaURL: '',
+          mediaName: '',
+          mediaSize: 0,
+          mediaMime: '',
+          mediaDuration: 0,
+          replyTo: replyTo
+            ? {
+                messageId: replyTo.id,
+                senderName: replyTo.senderName,
+                text: replyTo.text || replyTo.type,
+                type: replyTo.type,
+              }
+            : null,
+          forwarded: false,
+          edited: false,
+          deleted: false,
+          reactions: {},
+          readBy: [profile.uid],
+          deliveredTo: [profile.uid],
+          effect: selectedEffect,
+          status: 'sent',
+          _optimistic: true,
+        },
+      ]);
+    }
+
+    const currentReply = replyTo;
+    const currentEffect = selectedEffect;
+    setDraft('');
+    setReplyTo(null);
+    setSelectedEffect('none');
+    setShowScheduler(false);
+    setScheduleDateTime('');
+    setShowEmojiPicker(false);
+    setShowAttachSheet(false);
+    void setTypingStatus(conversation.id, profile.uid, false);
+
+    try {
+      await sendMessage({
+        conversation,
+        senderId: profile.uid,
+        senderName: profile.displayName,
+        type: 'text',
+        text,
+        replyTo: currentReply
+          ? {
+              messageId: currentReply.id,
+              senderName: currentReply.senderName,
+              text: currentReply.text || currentReply.type,
+              type: currentReply.type,
+            }
+          : null,
+        effect: currentEffect,
+        scheduledFor: scheduledDate,
+      });
+      if (scheduledDate) {
+        notify(`Message scheduled for ${scheduledDate.toLocaleString()}`, 'success');
+      } else {
+        scrollToBottom(true);
+      }
+    } catch {
+      setOptimisticMessages((prev) => prev.filter((m) => m.id !== tempId));
+      notify('Failed to send message.', 'error');
+    }
+  };
+
+  const handleSendLittleLove = async () => {
+    if (!profile) return;
+    setShowAttachSheet(false);
+    const randomLine =
+      LITTLE_LOVE_MESSAGES[Math.floor(Math.random() * LITTLE_LOVE_MESSAGES.length)];
+    setHeartBurstVisible(true);
+    if (settings?.loveSoundEnabled !== false) playNotificationChime('love');
+    if (settings?.vibrationEnabled !== false) triggerHaptic([35, 45, 35]);
+    setTimeout(() => setHeartBurstVisible(false), 1600);
+
+    await sendMessage({
+      conversation,
+      senderId: profile.uid,
+      senderName: profile.displayName,
+      type: 'love',
+      text: randomLine,
+      effect: 'love_burst',
+    });
+    scrollToBottom(true);
+  };
+
+  const handleFileUpload = async (
+    e: React.ChangeEvent<HTMLInputElement>,
+    kind: 'image' | 'video' | 'file'
+  ) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    setShowAttachSheet(false);
+    if (!file || !profile) return;
+    if (file.size > 50 * 1024 * 1024) {
+      notify('Please select a file under 50 MB.', 'error');
+      return;
+    }
+
+    setUploadProgress(5);
+    try {
+      const payloadBlob = kind === 'image' ? await compressImage(file, 1440, 0.82) : file;
+      const mime =
+        kind === 'image' && file.type !== 'image/gif'
+          ? 'image/jpeg'
+          : file.type || 'application/octet-stream';
+      const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_');
+      const url = await uploadMediaToStorage(
+        payloadBlob,
+        `conversations/${conversation.id}/${Date.now()}_${safeName}`,
+        mime,
+        (pct) => setUploadProgress(pct)
+      );
+      await sendMessage({
+        conversation,
+        senderId: profile.uid,
+        senderName: profile.displayName,
+        type: kind,
+        text: '',
+        mediaURL: url,
+        mediaName: file.name,
+        mediaSize: payloadBlob.size,
+        mediaMime: mime,
+      });
+      notify(`${kind === 'image' ? 'Photo' : kind === 'video' ? 'Video' : 'File'} sent`, 'success');
+      scrollToBottom(true);
+    } catch {
+      notify(
+        'Media upload failed. Ensure Firebase Storage rules are published in Firebase Console.',
+        'error'
+      );
+    } finally {
+      setUploadProgress(null);
+    }
+  };
+
+  // Cross-platform iOS Safari (audio/mp4) & Android Chrome (audio/webm) voice recording
+  const startVoiceRecording = async () => {
+    if (typeof MediaRecorder === 'undefined') {
+      notify('Voice recording is not supported in this browser.', 'error');
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const best = getBestAudioMimeType();
+      recordFormatRef.current = best;
+      const recorder = best.mimeType
+        ? new MediaRecorder(stream, { mimeType: best.mimeType })
+        : new MediaRecorder(stream);
+      recordChunksRef.current = [];
+      recorder.ondataavailable = (ev) => {
+        if (ev.data.size > 0) recordChunksRef.current.push(ev.data);
+      };
+      recorder.start();
+      mediaRecorderRef.current = recorder;
+      setIsRecording(true);
+      setRecordSeconds(0);
+      if (settings?.vibrationEnabled !== false) triggerHaptic(25);
+      recordTimerRef.current = window.setInterval(() => {
+        setRecordSeconds((s) => s + 1);
+      }, 1000);
+    } catch {
+      notify('Microphone permission is required to record voice messages.', 'error');
+    }
+  };
+
+  const stopVoiceRecording = async (cancel: boolean) => {
+    const recorder = mediaRecorderRef.current;
+    if (!recorder || !profile) return;
+    if (recordTimerRef.current) window.clearInterval(recordTimerRef.current);
+    const finalDuration = recordSeconds;
+    setIsRecording(false);
+    setRecordSeconds(0);
+
+    recorder.onstop = async () => {
+      recorder.stream.getTracks().forEach((t) => t.stop());
+      if (cancel || recordChunksRef.current.length === 0) return;
+      const resolvedMime =
+        recorder.mimeType || recordFormatRef.current.mimeType || 'audio/mp4';
+      const ext = resolvedMime.includes('mp4') || resolvedMime.includes('aac') ? 'm4a' : 'webm';
+      const audioBlob = new Blob(recordChunksRef.current, { type: resolvedMime });
+      setUploadProgress(10);
+      try {
+        const url = await uploadMediaToStorage(
+          audioBlob,
+          `conversations/${conversation.id}/voice_${Date.now()}.${ext}`,
+          resolvedMime,
+          (pct) => setUploadProgress(pct)
+        );
+        await sendMessage({
+          conversation,
+          senderId: profile.uid,
+          senderName: profile.displayName,
+          type: 'voice',
+          text: '',
+          mediaURL: url,
+          mediaName: 'Voice message',
+          mediaSize: audioBlob.size,
+          mediaMime: resolvedMime,
+          mediaDuration: Math.max(1, finalDuration),
+        });
+        scrollToBottom(true);
+      } catch {
+        notify('Voice upload failed. Check Firebase Storage configuration.', 'error');
+      } finally {
+        setUploadProgress(null);
+      }
+    };
+    recorder.stop();
+  };
+
+  const handleForwardTo = async (targetConv: Conversation) => {
+    if (!profile || !forwardingMsg) return;
+    await sendMessage({
+      conversation: targetConv,
+      senderId: profile.uid,
+      senderName: profile.displayName,
+      type: forwardingMsg.type,
+      text: forwardingMsg.text,
+      mediaURL: forwardingMsg.mediaURL,
+      mediaName: forwardingMsg.mediaName,
+      mediaSize: forwardingMsg.mediaSize,
+      mediaMime: forwardingMsg.mediaMime,
+      mediaDuration: forwardingMsg.mediaDuration,
+      forwarded: true,
+    });
+    setForwardingMsg(null);
+    notify('Message forwarded', 'success');
+  };
+
+  // Edge swipe right from left 28px of screen to return to Chats (iOS native gesture)
+  const handleContainerTouchStart = (e: React.TouchEvent) => {
+    const t = e.touches[0];
+    if (t && t.clientX < 28) {
+      edgeSwipeStartRef.current = { x: t.clientX, y: t.clientY };
+    } else {
+      edgeSwipeStartRef.current = null;
+    }
+  };
+
+  const handleContainerTouchEnd = (e: React.TouchEvent) => {
+    const start = edgeSwipeStartRef.current;
+    edgeSwipeStartRef.current = null;
+    if (!start) return;
+    const t = e.changedTouches[0];
+    if (!t) return;
+    const dx = t.clientX - start.x;
+    const dy = Math.abs(t.clientY - start.y);
+    if (dx > 80 && dy < 60) {
+      onBack();
+    }
+  };
+
+  const daysTogether = conversation.loveMode?.relationshipStartDate
+    ? daysBetween(conversation.loveMode.relationshipStartDate)
+    : 0;
+  const daysToAnniversary = conversation.loveMode?.anniversaryDate
+    ? daysUntilNextOccurrence(conversation.loveMode.anniversaryDate)
+    : null;
+
+  return (
+    <div
+      onTouchStart={handleContainerTouchStart}
+      onTouchEnd={handleContainerTouchEnd}
+      className="relative h-full flex flex-col overflow-hidden bg-[var(--vibe-chat-bg)]"
+    >
+      {/* Chat Wallpaper Layer */}
+      {chatPalette.wallpaper && (
+        <div
+          className="absolute inset-0 pointer-events-none bg-cover bg-center"
+          style={{
+            backgroundImage: `url(${chatPalette.wallpaper})`,
+            opacity: chatPalette.wallpaperOpacity ?? 0.35,
+          }}
+        />
+      )}
+      {chatPalette.gradientBg && (
+        <div
+          className="absolute inset-0 pointer-events-none"
+          style={{ background: chatPalette.gradientBg }}
+        />
+      )}
+      <ThemeDecorations
+        themeId={effectiveThemeId}
+        mode={colorMode}
+        variant="stage"
+        floatingHeartsEnabled={false}
+      />
+
+      {/* Optional Subtle Floating Hearts in Love Mode */}
+      {isLoveMode && settings?.floatingHeartsEnabled !== false && (
+        <div className="absolute inset-0 pointer-events-none overflow-hidden z-0">
+          {[14, 38, 66, 84].map((leftPct, idx) => (
+            <Heart
+              key={leftPct}
+              className="absolute -bottom-8 text-rose-400/25 fill-rose-400/20 animate-float-heart"
+              style={{
+                left: `${leftPct}%`,
+                width: `${14 + idx * 3}px`,
+                height: `${14 + idx * 3}px`,
+                animationDelay: `${idx * 1.9}s`,
+              }}
+            />
+          ))}
+        </div>
+      )}
+
+      {/* Animated Heart Burst Overlay on Send a Little Love */}
+      {heartBurstVisible && (
+        <div className="pointer-events-none absolute inset-0 z-30 flex items-center justify-center">
+          <div className="animate-heart-burst flex flex-col items-center gap-2 bg-rose-500/15 backdrop-blur-md px-7 py-5 rounded-3xl border border-rose-300/30">
+            <Heart className="w-12 h-12 text-rose-500 fill-rose-500" />
+            <span className="text-xs font-semibold text-rose-600 dark:text-rose-200">
+              Sent a little love
+            </span>
+          </div>
+        </div>
+      )}
+
+      {/* Top Chat Header (Safe-Area Aware for iPhone Notch / Dynamic Island) */}
+      <header className="relative z-10 pt-safe bg-[var(--vibe-surface)]/92 backdrop-blur-md border-b border-[var(--vibe-border)] shrink-0">
+        <div className="h-14 sm:h-16 px-2.5 sm:px-5 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5 sm:gap-2.5 min-w-0">
+            <button
+              onClick={onBack}
+              className="lg:hidden min-w-[44px] min-h-[44px] -ml-1 rounded-xl active:scale-95 hover:bg-[var(--vibe-surface-elevated)] flex items-center justify-center shrink-0 cursor-pointer"
+              aria-label="Back to chats"
+            >
+              <ArrowLeft className="w-5 h-5" />
+            </button>
+
+            <button
+              onClick={() => setShowInfo(true)}
+              className="flex items-center gap-2.5 sm:gap-3 min-w-0 text-left py-1 cursor-pointer"
+            >
+              <Avatar
+                src={conversation.type === 'group' ? conversation.avatarURL : otherProfile?.photoURL}
+                name={headerTitle}
+                size="sm"
+                kind={conversation.type === 'self' ? 'self' : conversation.type === 'group' ? 'group' : 'user'}
+                isOnline={!!(otherProfile?.showOnlineStatus && otherProfile?.isOnline)}
+                showOnlineDot={conversation.type === 'direct'}
+              />
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5">
+                  <h2 className="text-sm sm:text-base font-bold truncate font-display">
+                    {headerTitle}
+                  </h2>
+                  {isLoveMode && (
+                    <Heart className="w-3.5 h-3.5 text-rose-500 fill-rose-500 shrink-0" />
+                  )}
+                </div>
+                <p className="text-[11px] sm:text-xs text-[var(--vibe-text-muted)] truncate">
+                  {typingNames.length > 0 ? (
+                    <span style={{ color: 'var(--vibe-accent)' }} className="font-medium">
+                      {typingNames.join(', ')} typing...
+                    </span>
+                  ) : conversation.type === 'self' ? (
+                    'Private space · Only visible to you'
+                  ) : conversation.type === 'group' ? (
+                    `${conversation.memberIds.length} members`
+                  ) : otherProfile?.showOnlineStatus && otherProfile?.isOnline ? (
+                    'Online now'
+                  ) : otherProfile?.showLastSeen && otherProfile?.lastSeen ? (
+                    `Last seen ${formatLastSeen(otherProfile.lastSeen)}`
+                  ) : (
+                    `@${otherProfile?.username || 'friend'}`
+                  )}
+                </p>
+              </div>
+            </button>
+          </div>
+
+          <div className="flex items-center gap-0.5 shrink-0">
+            {conversation.type === 'direct' && otherUid && (
+              <>
+                <button
+                  onClick={() => onStartCall('voice', otherUid, headerTitle)}
+                  className="min-w-[44px] min-h-[44px] rounded-xl active:scale-95 hover:bg-[var(--vibe-surface-elevated)] flex items-center justify-center transition cursor-pointer"
+                  title="Voice call"
+                  aria-label="Start voice call"
+                >
+                  <Phone className="w-[18px] h-[18px]" />
+                </button>
+                <button
+                  onClick={() => onStartCall('video', otherUid, headerTitle)}
+                  className="min-w-[44px] min-h-[44px] rounded-xl active:scale-95 hover:bg-[var(--vibe-surface-elevated)] flex items-center justify-center transition cursor-pointer"
+                  title="Video call"
+                  aria-label="Start video call"
+                >
+                  <Video className="w-[18px] h-[18px]" />
+                </button>
+              </>
+            )}
+            <button
+              onClick={() => {
+                setShowSearch((s) => !s);
+                if (showSearch) setSearchQuery('');
+              }}
+              className="hidden sm:flex min-w-[44px] min-h-[44px] rounded-xl hover:bg-[var(--vibe-surface-elevated)] items-center justify-center transition cursor-pointer"
+              title="Search in conversation"
+              aria-label="Search messages"
+            >
+              <Search className="w-[18px] h-[18px]" />
+            </button>
+            <button
+              onClick={() => setShowInfo(true)}
+              className="min-w-[44px] min-h-[44px] rounded-xl active:scale-95 hover:bg-[var(--vibe-surface-elevated)] flex items-center justify-center transition cursor-pointer"
+              title="Chat details & Love Mode"
+              aria-label="Chat details"
+            >
+              <Info className="w-[18px] h-[18px]" />
+            </button>
+          </div>
+        </div>
+      </header>
+
+      {/* In-chat Search Bar */}
+      {showSearch && (
+        <div className="relative z-10 px-4 py-2 bg-[var(--vibe-surface)]/95 border-b border-[var(--vibe-border)] flex items-center gap-2">
+          <Search className="w-4 h-4 text-[var(--vibe-text-muted)] shrink-0" />
+          <input
+            type="text"
+            autoFocus
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder="Search messages..."
+            className="flex-1 bg-transparent text-base sm:text-sm focus:outline-none"
+          />
+          {searchQuery && (
+            <span className="text-xs text-[var(--vibe-text-muted)] tabular-nums shrink-0">
+              {timelineMessages.length}
+            </span>
+          )}
+          <button
+            onClick={() => {
+              setShowSearch(false);
+              setSearchQuery('');
+            }}
+            className="min-w-[36px] min-h-[36px] rounded-lg hover:bg-[var(--vibe-surface-elevated)] flex items-center justify-center cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
+      {/* Love Mode / Disappearing Strip */}
+      {(isLoveMode && (daysTogether > 0 || daysToAnniversary !== null)) ||
+      conversation.disappearingSeconds > 0 ? (
+        <div className="relative z-10 px-4 py-1.5 bg-[var(--vibe-surface)]/80 backdrop-blur-sm border-b border-[var(--vibe-border)] flex items-center justify-between gap-3 text-xs text-[var(--vibe-text-muted)]">
+          <div className="flex items-center gap-2 truncate">
+            {isLoveMode && daysTogether > 0 && (
+              <span className="text-rose-600 dark:text-rose-300 font-medium tabular-nums">
+                Day {daysTogether} together
+              </span>
+            )}
+            {isLoveMode && daysTogether > 0 && daysToAnniversary !== null && (
+              <span aria-hidden="true">·</span>
+            )}
+            {isLoveMode && daysToAnniversary !== null && (
+              <span className="tabular-nums">
+                {daysToAnniversary === 0
+                  ? 'Happy Anniversary today!'
+                  : `${daysToAnniversary}d to anniversary`}
+              </span>
+            )}
+          </div>
+          {conversation.disappearingSeconds > 0 && (
+            <span className="inline-flex items-center gap-1 shrink-0 tabular-nums">
+              <Timer className="w-3.5 h-3.5" />
+              {conversation.disappearingSeconds === 3600
+                ? '1h'
+                : conversation.disappearingSeconds === 86400
+                  ? '24h'
+                  : '7d'}
+            </span>
+          )}
+        </div>
+      ) : null}
+
+      {/* Scheduled Messages Queue Banner */}
+      {scheduledForMe.length > 0 && (
+        <div className="relative z-10 px-4 py-2 bg-[var(--vibe-surface)]/95 border-b border-[var(--vibe-border)] space-y-1.5">
+          {scheduledForMe.map((sm) => (
+            <div key={sm.id} className="flex items-center justify-between gap-2 text-xs">
+              <div className="flex items-center gap-2 min-w-0">
+                <CalendarClock
+                  className="w-3.5 h-3.5 shrink-0"
+                  style={{ color: 'var(--vibe-accent)' }}
+                />
+                <span className="truncate">
+                  Scheduled (
+                  {sm.scheduledFor?.toDate().toLocaleString([], {
+                    month: 'short',
+                    day: 'numeric',
+                    hour: '2-digit',
+                    minute: '2-digit',
+                  })}
+                  ): &ldquo;{sm.text}&rdquo;
+                </span>
+              </div>
+              <button
+                onClick={async () => {
+                  await cancelScheduledMessage(conversation.id, sm.id);
+                  notify('Scheduled message cancelled');
+                }}
+                className="text-rose-500 font-semibold shrink-0 px-2 py-1 cursor-pointer"
+              >
+                Cancel
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* Message Stream (Smooth iOS Momentum Scroll) */}
+      <div
+        ref={scrollContainerRef}
+        onScroll={handleScroll}
+        className="relative z-10 flex-1 overflow-y-auto touch-scroll px-3 sm:px-6 py-4 space-y-2.5"
+      >
+        {hasMoreOlder && !loadingInitial && !searchQuery && (
+          <div className="text-center pb-2">
+            <button
+              onClick={handleLoadOlder}
+              disabled={loadingOlder}
+              className="px-4 py-2 rounded-full text-xs font-medium bg-[var(--vibe-surface)]/90 border border-[var(--vibe-border)] active:scale-95 transition cursor-pointer"
+            >
+              {loadingOlder ? 'Loading earlier messages...' : 'Load older messages'}
+            </button>
+          </div>
+        )}
+
+        {loadingInitial ? (
+          <div className="space-y-3 py-6">
+            {[1, 2, 3, 4].map((i) => (
+              <div key={i} className={`flex ${i % 2 === 0 ? 'justify-end' : 'justify-start'}`}>
+                <div className="h-11 w-52 rounded-2xl skeleton-shimmer" />
+              </div>
+            ))}
+          </div>
+        ) : timelineMessages.length === 0 ? (
+          <div className="h-full flex flex-col items-center justify-center text-center px-6 py-12">
+            <div
+              className="w-14 h-14 rounded-3xl flex items-center justify-center mb-3 bg-[var(--vibe-surface)]/90 border border-[var(--vibe-border)]"
+              style={{ color: isLoveMode ? '#e11d48' : 'var(--vibe-accent)' }}
+            >
+              {isLoveMode ? (
+                <Heart className="w-7 h-7 fill-rose-500/20" />
+              ) : (
+                <Send className="w-6 h-6" />
+              )}
+            </div>
+            <h3 className="text-base font-bold font-display">
+              {searchQuery ? 'No matching messages' : `Say hello to ${headerTitle}`}
+            </h3>
+            <p className="text-xs text-[var(--vibe-text-muted)] mt-1 max-w-xs leading-relaxed">
+              {searchQuery
+                ? 'Try a different word or clear search.'
+                : 'Tap any message for reactions and actions, or swipe right on a message to reply.'}
+            </p>
+          </div>
+        ) : (
+          timelineMessages.map((msg) => {
+            const isMine = msg.senderId === profile?.uid;
+            const reactionEntries = Object.entries(msg.reactions || {}).filter(
+              ([, users]) => users.length > 0
+            );
+            const otherMembersCount = Math.max(0, conversation.memberIds.length - 1);
+            const readCount = (msg.readBy || []).filter((id) => id !== msg.senderId).length;
+            const deliveredCount = (msg.deliveredTo || []).filter(
+              (id) => id !== msg.senderId
+            ).length;
+
+            return (
+              <div
+                key={msg.id}
+                onTouchStart={(e) => {
+                  const t = e.touches[0];
+                  if (t && !msg.deleted) {
+                    msgSwipeStartRef.current = { id: msg.id, x: t.clientX, y: t.clientY };
+                  }
+                }}
+                onTouchEnd={(e) => {
+                  const start = msgSwipeStartRef.current;
+                  msgSwipeStartRef.current = null;
+                  if (!start || start.id !== msg.id) return;
+                  const t = e.changedTouches[0];
+                  if (!t) return;
+                  const dx = t.clientX - start.x;
+                  const dy = Math.abs(t.clientY - start.y);
+                  if (dx > 64 && dy < 45) {
+                    setReplyTo(msg);
+                    if (settings?.vibrationEnabled !== false) triggerHaptic(20);
+                    inputRef.current?.focus();
+                  }
+                }}
+                className={`flex flex-col ${isMine ? 'items-end' : 'items-start'} group`}
+              >
+                {conversation.type === 'group' && !isMine && (
+                  <span className="text-[11px] font-medium text-[var(--vibe-text-muted)] ml-2 mb-0.5">
+                    {msg.senderName}
+                  </span>
+                )}
+
+                <div
+                  className={`relative max-w-[85%] sm:max-w-[70%] flex items-end gap-1.5 ${
+                    isMine ? 'flex-row-reverse' : 'flex-row'
+                  }`}
+                >
+                  <div
+                    onClick={() => !msg.deleted && setSelectedActionMsg(msg)}
+                    className={`rounded-2xl px-3.5 py-2.5 shadow-xs active:scale-[0.985] transition cursor-pointer ${
+                      isMine ? 'rounded-br-md' : 'rounded-bl-md'
+                    } ${msg.type === 'love' ? 'ring-1 ring-rose-300/60' : ''} ${
+                      msg._optimistic ? 'opacity-70' : ''
+                    }`}
+                    style={{
+                      backgroundColor:
+                        msg.type === 'love'
+                          ? isMine
+                            ? '#e11d48'
+                            : 'var(--vibe-bubble-them)'
+                          : isMine
+                            ? 'var(--vibe-bubble-me)'
+                            : 'var(--vibe-bubble-them)',
+                      color:
+                        msg.type === 'love' && isMine
+                          ? '#ffffff'
+                          : isMine
+                            ? 'var(--vibe-bubble-me-text)'
+                            : 'var(--vibe-bubble-them-text)',
+                    }}
+                  >
+                    {msg.forwarded && !msg.deleted && (
+                      <div className="flex items-center gap-1 text-[10px] opacity-75 mb-1 italic">
+                        <Forward className="w-3 h-3" />
+                        Forwarded
+                      </div>
+                    )}
+
+                    {msg.replyTo && !msg.deleted && (
+                      <div className="mb-2 px-2.5 py-1.5 rounded-xl bg-black/10 dark:bg-white/10 text-xs">
+                        <p className="font-semibold opacity-90 truncate">{msg.replyTo.senderName}</p>
+                        <p className="opacity-75 truncate">{msg.replyTo.text}</p>
+                      </div>
+                    )}
+
+                    {msg.deleted ? (
+                      <p className="text-xs italic opacity-70">This message was deleted</p>
+                    ) : (
+                      <>
+                        {msg.type === 'love' && (
+                          <div className="flex items-center gap-2 mb-1">
+                            <Heart className="w-4 h-4 fill-current animate-heart-burst" />
+                            <span className="text-[11px] font-semibold opacity-90">
+                              A little love
+                            </span>
+                          </div>
+                        )}
+
+                        {msg.type === 'image' && msg.mediaURL && (
+                          <a
+                            href={msg.mediaURL}
+                            target="_blank"
+                            rel="noreferrer"
+                            onClick={(e) => e.stopPropagation()}
+                            className="block mb-1.5"
+                          >
+                            <img
+                              src={msg.mediaURL}
+                              alt={msg.mediaName || 'Shared photo'}
+                              referrerPolicy="no-referrer"
+                              loading="lazy"
+                              className="max-h-72 rounded-xl object-cover"
+                            />
+                          </a>
+                        )}
+
+                        {msg.type === 'video' && msg.mediaURL && (
+                          <video
+                            src={msg.mediaURL}
+                            controls
+                            playsInline
+                            onClick={(e) => e.stopPropagation()}
+                            className="max-h-72 rounded-xl mb-1.5 w-full"
+                          />
+                        )}
+
+                        {msg.type === 'voice' && msg.mediaURL && (
+                          <div
+                            onClick={(e) => e.stopPropagation()}
+                            className="flex items-center gap-2 min-w-[205px]"
+                          >
+                            <audio src={msg.mediaURL} controls className="h-9 max-w-[220px]" />
+                            <span className="text-[11px] opacity-75 tabular-nums shrink-0">
+                              {formatDuration(msg.mediaDuration)}
+                            </span>
+                          </div>
+                        )}
+
+                        {msg.type === 'file' && msg.mediaURL && (
+                          <a
+                            href={msg.mediaURL}
+                            target="_blank"
+                            rel="noreferrer"
+                            onClick={(e) => e.stopPropagation()}
+                            className="flex items-center gap-2.5 p-2 rounded-xl bg-black/10 dark:bg-white/10 hover:opacity-90 transition"
+                          >
+                            <FileText className="w-5 h-5 shrink-0" />
+                            <div className="min-w-0">
+                              <p className="text-xs font-semibold truncate">{msg.mediaName}</p>
+                              <p className="text-[10px] opacity-75">{formatBytes(msg.mediaSize)}</p>
+                            </div>
+                          </a>
+                        )}
+
+                        {msg.text && (
+                          <p className="text-[15px] leading-relaxed whitespace-pre-wrap break-words">
+                            {msg.text}
+                          </p>
+                        )}
+                      </>
+                    )}
+
+                    {/* Message footer */}
+                    <div className="mt-1 flex items-center justify-end gap-1 text-[10px] opacity-70 tabular-nums">
+                      {msg.edited && !msg.deleted && <span>Edited ·</span>}
+                      <span>{formatMessageTime(msg.createdAt)}</span>
+                      {isMine && !msg.deleted && (
+                        <span className="ml-0.5 inline-flex items-center">
+                          {msg._optimistic ? (
+                            <Clock className="w-3 h-3" />
+                          ) : otherMembersCount > 0 && readCount > 0 ? (
+                            <CheckCheck className="w-3.5 h-3.5 text-sky-300" />
+                          ) : otherMembersCount > 0 && deliveredCount > 0 ? (
+                            <CheckCheck className="w-3.5 h-3.5" />
+                          ) : (
+                            <Check className="w-3.5 h-3.5" />
+                          )}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Reaction chips */}
+                {reactionEntries.length > 0 && (
+                  <div
+                    className={`flex flex-wrap gap-1 mt-1 ${
+                      isMine ? 'justify-end' : 'justify-start'
+                    }`}
+                  >
+                    {reactionEntries.map(([emoji, users]) => {
+                      const reactedByMe = profile ? users.includes(profile.uid) : false;
+                      return (
+                        <button
+                          key={emoji}
+                          onClick={() =>
+                            profile && toggleMessageReaction(conversation.id, msg, emoji, profile.uid)
+                          }
+                          className={`px-2.5 py-1 rounded-full text-xs flex items-center gap-1 border active:scale-95 transition cursor-pointer ${
+                            reactedByMe
+                              ? 'bg-[var(--vibe-accent-soft)] border-[var(--vibe-accent)]'
+                              : 'bg-[var(--vibe-surface)] border-[var(--vibe-border)]'
+                          }`}
+                        >
+                          <span>{emoji}</span>
+                          {users.length > 1 && (
+                            <span className="text-[10px] font-semibold tabular-nums">
+                              {users.length}
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            );
+          })
+        )}
+      </div>
+
+      {/* Jump to latest button */}
+      {showScrollBottom && (
+        <button
+          onClick={() => scrollToBottom(true)}
+          className="absolute right-4 bottom-24 z-20 w-11 h-11 rounded-full bg-[var(--vibe-surface)] border border-[var(--vibe-border)] shadow-md flex items-center justify-center active:scale-95 transition cursor-pointer"
+          aria-label="Scroll to latest message"
+        >
+          <ArrowDown className="w-4 h-4" />
+        </button>
+      )}
+
+      {/* Upload progress bar */}
+      {uploadProgress !== null && (
+        <div className="relative z-10 px-4 py-1.5 bg-[var(--vibe-surface)] border-t border-[var(--vibe-border)] flex items-center gap-3 text-xs">
+          <span className="font-medium">Uploading...</span>
+          <div className="flex-1 h-1.5 rounded-full bg-[var(--vibe-surface-elevated)] overflow-hidden">
+            <div
+              className="h-full transition-all"
+              style={{ width: `${uploadProgress}%`, backgroundColor: 'var(--vibe-accent)' }}
+            />
+          </div>
+          <span className="tabular-nums font-semibold">{uploadProgress}%</span>
+        </div>
+      )}
+
+      {/* Composer Area (Mobile-Optimized Thumb Zone + Safe Area) */}
+      <div className="relative z-10 bg-[var(--vibe-surface)]/95 backdrop-blur-md border-t border-[var(--vibe-border)] px-2.5 sm:px-4 pt-2 pb-safe shrink-0">
+        {/* Reply / Edit Banner */}
+        {(replyTo || editingMsg) && (
+          <div className="mb-2 px-3 py-2 rounded-2xl bg-[var(--vibe-surface-elevated)] flex items-center justify-between gap-2 text-xs">
+            <div className="min-w-0">
+              <p className="font-semibold" style={{ color: 'var(--vibe-accent)' }}>
+                {editingMsg ? 'Editing message' : `Replying to ${replyTo?.senderName}`}
+              </p>
+              <p className="text-[var(--vibe-text-muted)] truncate">
+                {editingMsg ? editingMsg.text : replyTo?.text || replyTo?.type}
+              </p>
+            </div>
+            <button
+              onClick={() => {
+                setReplyTo(null);
+                setEditingMsg(null);
+                if (editingMsg) setDraft('');
+              }}
+              className="min-w-[36px] min-h-[36px] rounded-xl hover:bg-[var(--vibe-surface)] flex items-center justify-center cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        )}
+
+        {/* Schedule Picker Bar */}
+        {showScheduler && (
+          <div className="mb-2 px-3 py-2 rounded-2xl bg-[var(--vibe-surface-elevated)] flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex items-center gap-2 flex-1 min-w-0">
+              <CalendarClock
+                className="w-4 h-4 shrink-0"
+                style={{ color: 'var(--vibe-accent)' }}
+              />
+              <input
+                type="datetime-local"
+                value={scheduleDateTime}
+                onChange={(e) => setScheduleDateTime(e.target.value)}
+                className="flex-1 min-w-0 px-2.5 py-1.5 rounded-xl bg-[var(--vibe-surface)] border border-[var(--vibe-border)] text-base sm:text-xs"
+              />
+            </div>
+            <button
+              onClick={() => {
+                setShowScheduler(false);
+                setScheduleDateTime('');
+              }}
+              className="px-2 py-1 text-xs font-semibold text-[var(--vibe-text-muted)] cursor-pointer"
+            >
+              Clear
+            </button>
+          </div>
+        )}
+
+        {/* Emoji Picker Tray */}
+        {showEmojiPicker && (
+          <div className="mb-2 p-2.5 rounded-2xl bg-[var(--vibe-surface-elevated)] grid grid-cols-6 sm:flex sm:flex-wrap gap-1.5">
+            {QUICK_EMOJIS.map((em) => (
+              <button
+                key={em}
+                type="button"
+                onClick={() => setDraft((d) => d + em)}
+                className="min-h-[42px] sm:w-9 sm:h-9 rounded-xl hover:bg-[var(--vibe-surface)] active:scale-90 text-xl sm:text-lg flex items-center justify-center transition cursor-pointer"
+              >
+                {em}
+              </button>
+            ))}
+          </div>
+        )}
+
+        {/* Voice Recording Active Bar */}
+        {isRecording ? (
+          <div className="flex items-center justify-between gap-3 h-12 px-3.5 rounded-2xl bg-rose-500/12 text-rose-600 dark:text-rose-400">
+            <div className="flex items-center gap-2.5">
+              <span className="w-2.5 h-2.5 rounded-full bg-rose-500 animate-pulse" />
+              <span className="text-sm font-semibold tabular-nums">
+                Recording · {formatDuration(recordSeconds)}
+              </span>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                onClick={() => void stopVoiceRecording(true)}
+                className="px-3 py-2 rounded-xl text-xs font-semibold hover:bg-rose-500/15 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                onClick={() => void stopVoiceRecording(false)}
+                className="px-4 py-2 rounded-xl text-xs font-semibold bg-rose-600 text-white flex items-center gap-1.5 active:scale-95 cursor-pointer"
+              >
+                <Square className="w-3 h-3 fill-current" />
+                Send
+              </button>
+            </div>
+          </div>
+        ) : (
+          <form onSubmit={handleSendText} className="flex items-center gap-1.5 pb-1">
+            {/* Unified + Attachment Trigger (Accessible on both iOS & Android!) */}
+            <button
+              type="button"
+              onClick={() => {
+                setShowAttachSheet(true);
+                setShowEmojiPicker(false);
+              }}
+              className="min-w-[44px] min-h-[44px] rounded-2xl bg-[var(--vibe-surface-elevated)] active:scale-95 flex items-center justify-center shrink-0 transition cursor-pointer"
+              title="Attach media, schedule, or search"
+              aria-label="Open attachments"
+            >
+              <Plus className="w-5 h-5" />
+            </button>
+
+            <div className="flex-1 min-w-0 relative flex items-center">
+              <input
+                ref={inputRef}
+                type="text"
+                value={draft}
+                onChange={(e) => handleDraftChange(e.target.value)}
+                onFocus={() => setShowEmojiPicker(false)}
+                placeholder={isLoveMode ? 'Write something sweet...' : 'Message...'}
+                maxLength={4000}
+                className="w-full h-11 pl-4 pr-11 rounded-2xl bg-[var(--vibe-surface-elevated)] text-base sm:text-sm focus:outline-none focus:ring-2 focus:ring-[var(--vibe-accent)]"
+              />
+              <button
+                type="button"
+                onClick={() => setShowEmojiPicker((s) => !s)}
+                className="absolute right-1 min-w-[40px] min-h-[40px] rounded-xl flex items-center justify-center cursor-pointer"
+                title="Emoji"
+                aria-label="Toggle emoji tray"
+              >
+                <Smile className="w-5 h-5 text-[var(--vibe-text-muted)]" />
+              </button>
+            </div>
+
+            {/* Special "Send a Little Love" button in Love Mode */}
+            {isLoveMode && !draft.trim() && (
+              <button
+                type="button"
+                onClick={handleSendLittleLove}
+                className="min-w-[44px] h-11 px-3 rounded-2xl bg-rose-500/15 text-rose-600 dark:text-rose-300 active:scale-95 hover:bg-rose-500/25 flex items-center justify-center gap-1.5 text-xs font-semibold shrink-0 transition cursor-pointer"
+                title="Send a Little Love"
+                aria-label="Send a Little Love"
+              >
+                <Heart className="w-4 h-4 fill-current" />
+                <span className="hidden md:inline">Send a Little Love</span>
+              </button>
+            )}
+
+            {draft.trim() ? (
+              <button
+                type="submit"
+                className="min-w-[44px] min-h-[44px] rounded-2xl flex items-center justify-center shrink-0 active:scale-95 transition hover:opacity-90 cursor-pointer"
+                style={{ backgroundColor: 'var(--vibe-accent)', color: 'var(--vibe-accent-text)' }}
+                aria-label="Send message"
+              >
+                <Send className="w-4 h-4" />
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={startVoiceRecording}
+                className="min-w-[44px] min-h-[44px] rounded-2xl bg-[var(--vibe-surface-elevated)] active:scale-95 flex items-center justify-center shrink-0 transition cursor-pointer"
+                title="Record voice message"
+                aria-label="Record voice message"
+              >
+                <Mic className="w-5 h-5" />
+              </button>
+            )}
+          </form>
+        )}
+      </div>
+
+      {/* Mobile & Desktop Attachment Bottom Sheet */}
+      {showAttachSheet && (
+        <div
+          onClick={() => setShowAttachSheet(false)}
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/45 backdrop-blur-xs sm:p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full sm:max-w-sm rounded-t-3xl sm:rounded-3xl bg-[var(--vibe-surface)] border-t sm:border border-[var(--vibe-border)] p-5 pb-safe shadow-2xl"
+          >
+            <div className="w-10 h-1.5 bg-slate-300 dark:bg-slate-700 rounded-full mx-auto mb-4 sm:hidden" />
+            <div className="flex items-center justify-between mb-4">
+              <h3 className="text-base font-bold font-display">Share & Tools</h3>
+              <button
+                onClick={() => setShowAttachSheet(false)}
+                className="min-w-[36px] min-h-[36px] rounded-xl hover:bg-[var(--vibe-surface-elevated)] flex items-center justify-center cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-3 gap-3 pb-2">
+              <label className="flex flex-col items-center gap-2 p-3.5 rounded-2xl bg-[var(--vibe-surface-elevated)] active:scale-95 transition cursor-pointer">
+                <div className="w-11 h-11 rounded-2xl bg-blue-500/15 text-blue-600 dark:text-blue-400 flex items-center justify-center">
+                  <ImageIcon className="w-5 h-5" />
+                </div>
+                <span className="text-xs font-semibold">Photo</span>
+                <input
+                  type="file"
+                  accept="image/*"
+                  className="hidden"
+                  onChange={(e) => void handleFileUpload(e, 'image')}
+                />
+              </label>
+
+              <label className="flex flex-col items-center gap-2 p-3.5 rounded-2xl bg-[var(--vibe-surface-elevated)] active:scale-95 transition cursor-pointer">
+                <div className="w-11 h-11 rounded-2xl bg-violet-500/15 text-violet-600 dark:text-violet-400 flex items-center justify-center">
+                  <Film className="w-5 h-5" />
+                </div>
+                <span className="text-xs font-semibold">Video</span>
+                <input
+                  type="file"
+                  accept="video/*"
+                  className="hidden"
+                  onChange={(e) => void handleFileUpload(e, 'video')}
+                />
+              </label>
+
+              <label className="flex flex-col items-center gap-2 p-3.5 rounded-2xl bg-[var(--vibe-surface-elevated)] active:scale-95 transition cursor-pointer">
+                <div className="w-11 h-11 rounded-2xl bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 flex items-center justify-center">
+                  <Paperclip className="w-5 h-5" />
+                </div>
+                <span className="text-xs font-semibold">File</span>
+                <input
+                  type="file"
+                  className="hidden"
+                  onChange={(e) => void handleFileUpload(e, 'file')}
+                />
+              </label>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setShowAttachSheet(false);
+                  setShowScheduler(true);
+                }}
+                className="flex flex-col items-center gap-2 p-3.5 rounded-2xl bg-[var(--vibe-surface-elevated)] active:scale-95 transition cursor-pointer"
+              >
+                <div className="w-11 h-11 rounded-2xl bg-amber-500/15 text-amber-600 dark:text-amber-400 flex items-center justify-center">
+                  <CalendarClock className="w-5 h-5" />
+                </div>
+                <span className="text-xs font-semibold">Schedule</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setShowAttachSheet(false);
+                  setShowSearch(true);
+                }}
+                className="flex flex-col items-center gap-2 p-3.5 rounded-2xl bg-[var(--vibe-surface-elevated)] active:scale-95 transition cursor-pointer"
+              >
+                <div className="w-11 h-11 rounded-2xl bg-slate-500/15 text-[var(--vibe-text)] flex items-center justify-center">
+                  <Search className="w-5 h-5" />
+                </div>
+                <span className="text-xs font-semibold">Search</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handleSendLittleLove}
+                className="flex flex-col items-center gap-2 p-3.5 rounded-2xl bg-rose-500/12 active:scale-95 transition cursor-pointer"
+              >
+                <div className="w-11 h-11 rounded-2xl bg-rose-500/20 text-rose-600 dark:text-rose-400 flex items-center justify-center">
+                  <Heart className="w-5 h-5 fill-current" />
+                </div>
+                <span className="text-xs font-semibold text-rose-600 dark:text-rose-300">
+                  Little Love
+                </span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Native Touch Bottom Sheet for Message Reactions & Actions */}
+      {selectedActionMsg && profile && (
+        <div
+          onClick={() => setSelectedActionMsg(null)}
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/45 backdrop-blur-xs sm:p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full sm:max-w-sm rounded-t-3xl sm:rounded-3xl bg-[var(--vibe-surface)] border-t sm:border border-[var(--vibe-border)] p-5 pb-safe shadow-2xl space-y-4"
+          >
+            <div className="w-10 h-1.5 bg-slate-300 dark:bg-slate-700 rounded-full mx-auto sm:hidden" />
+
+            {/* Message preview */}
+            <p className="text-xs text-[var(--vibe-text-muted)] truncate px-1">
+              {selectedActionMsg.text || `[${selectedActionMsg.type}]`}
+            </p>
+
+            {/* Quick Reaction Row (44px touch targets) */}
+            <div className="grid grid-cols-6 gap-1.5 p-2 rounded-2xl bg-[var(--vibe-surface-elevated)]">
+              {REACTION_BAR.map((emoji) => (
+                <button
+                  key={emoji}
+                  onClick={async () => {
+                    const target = selectedActionMsg;
+                    setSelectedActionMsg(null);
+                    await toggleMessageReaction(conversation.id, target, emoji, profile.uid);
+                  }}
+                  className="min-h-[44px] rounded-xl hover:bg-[var(--vibe-surface)] active:scale-90 text-xl flex items-center justify-center transition cursor-pointer"
+                >
+                  {emoji}
+                </button>
+              ))}
+            </div>
+
+            {/* Action List */}
+            <div className="space-y-1">
+              <button
+                onClick={() => {
+                  setReplyTo(selectedActionMsg);
+                  setSelectedActionMsg(null);
+                  inputRef.current?.focus();
+                }}
+                className="w-full h-12 px-4 rounded-2xl hover:bg-[var(--vibe-surface-elevated)] flex items-center gap-3 text-sm font-semibold cursor-pointer"
+              >
+                <Reply className="w-4 h-4" />
+                Reply
+              </button>
+              <button
+                onClick={() => {
+                  setForwardingMsg(selectedActionMsg);
+                  setSelectedActionMsg(null);
+                }}
+                className="w-full h-12 px-4 rounded-2xl hover:bg-[var(--vibe-surface-elevated)] flex items-center gap-3 text-sm font-semibold cursor-pointer"
+              >
+                <Forward className="w-4 h-4" />
+                Forward
+              </button>
+              {selectedActionMsg.text && (
+                <button
+                  onClick={async () => {
+                    await navigator.clipboard.writeText(selectedActionMsg.text);
+                    setSelectedActionMsg(null);
+                    notify('Copied to clipboard');
+                  }}
+                  className="w-full h-12 px-4 rounded-2xl hover:bg-[var(--vibe-surface-elevated)] flex items-center gap-3 text-sm font-semibold cursor-pointer"
+                >
+                  <Copy className="w-4 h-4" />
+                  Copy text
+                </button>
+              )}
+              <button
+                onClick={async () => {
+                  const target = selectedActionMsg;
+                  setSelectedActionMsg(null);
+                  await starMessage(profile.uid, target);
+                  notify('Saved to Starred Messages', 'success');
+                }}
+                className="w-full h-12 px-4 rounded-2xl hover:bg-[var(--vibe-surface-elevated)] flex items-center gap-3 text-sm font-semibold cursor-pointer"
+              >
+                <Star className="w-4 h-4" />
+                Star message
+              </button>
+              {selectedActionMsg.senderId === profile.uid && selectedActionMsg.type === 'text' && (
+                <button
+                  onClick={() => {
+                    setEditingMsg(selectedActionMsg);
+                    setDraft(selectedActionMsg.text);
+                    setSelectedActionMsg(null);
+                    inputRef.current?.focus();
+                  }}
+                  className="w-full h-12 px-4 rounded-2xl hover:bg-[var(--vibe-surface-elevated)] flex items-center gap-3 text-sm font-semibold cursor-pointer"
+                >
+                  <Pencil className="w-4 h-4" />
+                  Edit message
+                </button>
+              )}
+              {selectedActionMsg.senderId === profile.uid && (
+                <button
+                  onClick={async () => {
+                    const target = selectedActionMsg;
+                    setSelectedActionMsg(null);
+                    await softDeleteMessage(conversation.id, target.id);
+                    notify('Message deleted');
+                  }}
+                  className="w-full h-12 px-4 rounded-2xl text-rose-500 hover:bg-rose-500/10 flex items-center gap-3 text-sm font-semibold cursor-pointer"
+                >
+                  <Trash2 className="w-4 h-4" />
+                  Delete message
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Forward Message Bottom Sheet / Modal */}
+      {forwardingMsg && (
+        <div
+          onClick={() => setForwardingMsg(null)}
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/50 backdrop-blur-xs sm:p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full sm:max-w-sm rounded-t-3xl sm:rounded-3xl bg-[var(--vibe-surface)] border-t sm:border border-[var(--vibe-border)] p-5 pb-safe shadow-xl"
+          >
+            <div className="w-10 h-1.5 bg-slate-300 dark:bg-slate-700 rounded-full mx-auto mb-3 sm:hidden" />
+            <div className="flex items-center justify-between mb-3">
+              <h3 className="text-base font-bold font-display">Forward message</h3>
+              <button
+                onClick={() => setForwardingMsg(null)}
+                className="min-w-[36px] min-h-[36px] rounded-full hover:bg-[var(--vibe-surface-elevated)] flex items-center justify-center cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="max-h-72 overflow-y-auto touch-scroll space-y-1">
+              {conversations.map((c) => {
+                const otherId = c.memberIds.find((id) => id !== profile?.uid) || '';
+                const label =
+                  c.type === 'self'
+                    ? 'Notes to Self'
+                    : c.type === 'group'
+                      ? c.name
+                      : profilesCache[otherId]?.displayName || 'Chat';
+                return (
+                  <button
+                    key={c.id}
+                    onClick={() => void handleForwardTo(c)}
+                    className="w-full min-h-[48px] px-3.5 rounded-2xl hover:bg-[var(--vibe-surface-elevated)] flex items-center justify-between text-sm font-medium cursor-pointer"
+                  >
+                    <span className="truncate">{label}</span>
+                    <Forward className="w-4 h-4 text-[var(--vibe-text-muted)]" />
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Slide-Over Chat Info, Group Management & Love Mode Drawer */}
+      {showInfo && (
+        <ChatInfoDrawer
+          conversation={conversation}
+          otherProfile={otherProfile}
+          onClose={() => setShowInfo(false)}
+          onDeleted={onBack}
+        />
+      )}
+    </div>
+  );
+};

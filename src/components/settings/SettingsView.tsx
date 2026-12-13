@@ -1,0 +1,428 @@
+import React, { useState } from 'react';
+import { arrayRemove } from 'firebase/firestore';
+import {
+  Ban,
+  Bell,
+  Camera,
+  HardDrive,
+  Info,
+  LogOut,
+  Shield,
+  User as UserIcon,
+  Volume2,
+} from 'lucide-react';
+import { useVibe } from '../../context/VibeContext';
+import { firebaseProjectConfig } from '../../lib/firebase';
+import { compressImage, playNotificationChime, uploadMediaToStorage } from '../../lib/media';
+import { updatePrivateSettings, updateUserProfileFields } from '../../lib/vibeService';
+import { Avatar } from '../common/Avatar';
+import { PWAInstallButton } from '../common/PWAInstallButton';
+
+export const SettingsView: React.FC = () => {
+  const { profile, settings, profilesCache, logout, notify } = useVibe();
+
+  const [displayName, setDisplayName] = useState(profile?.displayName || '');
+  const [bio, setBio] = useState(profile?.bio || '');
+  const [savingProfile, setSavingProfile] = useState(false);
+  const [uploadingAvatar, setUploadingAvatar] = useState(false);
+  const [notifPerm, setNotifPerm] = useState<string>(
+    typeof Notification !== 'undefined' ? Notification.permission : 'unsupported'
+  );
+
+  if (!profile) return null;
+
+  const handleSaveProfile = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingProfile(true);
+    try {
+      await updateUserProfileFields(profile.uid, {
+        displayName: displayName.trim() || profile.username,
+        bio: bio.trim(),
+      });
+      notify('Profile updated', 'success');
+    } catch {
+      notify('Could not update profile.', 'error');
+    } finally {
+      setSavingProfile(false);
+    }
+  };
+
+  const handleAvatarChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setUploadingAvatar(true);
+    try {
+      const compressed = await compressImage(file, 512, 0.85);
+      const url = await uploadMediaToStorage(
+        compressed,
+        `avatars/${profile.uid}/avatar_${Date.now()}.jpg`,
+        'image/jpeg'
+      );
+      await updateUserProfileFields(profile.uid, { photoURL: url });
+      notify('Profile photo updated', 'success');
+    } catch {
+      notify('Photo upload requires Firebase Storage rules enabled.', 'error');
+    } finally {
+      setUploadingAvatar(false);
+    }
+  };
+
+  const requestNotificationPermission = async () => {
+    if (typeof Notification === 'undefined') {
+      notify('Browser notifications are not supported on this device.', 'error');
+      return;
+    }
+    const perm = await Notification.requestPermission();
+    setNotifPerm(perm);
+    if (perm === 'granted') {
+      await updatePrivateSettings(profile.uid, { notificationsEnabled: true });
+      notify('Notifications enabled!', 'success');
+      new Notification('VIBE Notifications Active', {
+        body: 'You will receive alerts for new messages.',
+        icon: '/pwa-192x192.png',
+      });
+    } else {
+      notify('Notification permission was not granted.', 'error');
+    }
+  };
+
+  const handleClearCache = async () => {
+    try {
+      if ('caches' in window) {
+        const keys = await caches.keys();
+        await Promise.all(keys.map((k) => caches.delete(k)));
+      }
+      notify('Local offline cache cleared', 'success');
+    } catch {
+      notify('Could not clear cache.', 'error');
+    }
+  };
+
+  const blockedIds = settings?.blockedUserIds || [];
+
+  return (
+    <div className="h-full overflow-y-auto px-4 sm:px-8 py-6 max-w-4xl mx-auto space-y-6 pb-24 lg:pb-8">
+      <div>
+        <h1 className="text-2xl font-bold font-display tracking-tight">Settings</h1>
+        <p className="text-sm text-[var(--vibe-text-muted)] mt-1">
+          Account, privacy, notifications, storage, and installation preferences.
+        </p>
+      </div>
+
+      {/* PWA Install Card */}
+      <PWAInstallButton variant="card" />
+
+      {/* Profile Customization */}
+      <section className="rounded-3xl p-5 sm:p-6 bg-[var(--vibe-surface)] border border-[var(--vibe-border)] space-y-5">
+        <div className="flex items-center gap-2 text-sm font-bold">
+          <UserIcon className="w-4 h-4" style={{ color: 'var(--vibe-accent)' }} />
+          <span>Profile & Account</span>
+        </div>
+
+        <div className="flex items-center gap-4">
+          <div className="relative">
+            <Avatar src={profile.photoURL} name={profile.displayName} size="xl" />
+            <label
+              className="absolute bottom-0 right-0 w-8 h-8 rounded-full flex items-center justify-center shadow cursor-pointer"
+              style={{ backgroundColor: 'var(--vibe-accent)', color: 'var(--vibe-accent-text)' }}
+              title="Change profile picture"
+            >
+              <Camera className="w-4 h-4" />
+              <input
+                type="file"
+                accept="image/*"
+                className="hidden"
+                onChange={handleAvatarChange}
+                disabled={uploadingAvatar}
+              />
+            </label>
+          </div>
+          <div className="min-w-0">
+            <p className="text-base font-bold truncate">{profile.displayName}</p>
+            <p className="text-xs text-[var(--vibe-text-muted)]">@{profile.username}</p>
+            {settings?.email && (
+              <p className="text-xs text-[var(--vibe-text-muted)] mt-0.5 truncate">
+                {settings.email}
+              </p>
+            )}
+          </div>
+        </div>
+
+        <form onSubmit={handleSaveProfile} className="space-y-3">
+          <div className="grid sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-semibold mb-1">Display name</label>
+              <input
+                type="text"
+                value={displayName}
+                onChange={(e) => setDisplayName(e.target.value)}
+                maxLength={50}
+                className="w-full h-11 px-3.5 rounded-xl bg-[var(--vibe-app-bg)] border border-[var(--vibe-border)] text-sm"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold mb-1">Bio / Status message</label>
+              <input
+                type="text"
+                value={bio}
+                onChange={(e) => setBio(e.target.value)}
+                placeholder="Say something about yourself"
+                maxLength={180}
+                className="w-full h-11 px-3.5 rounded-xl bg-[var(--vibe-app-bg)] border border-[var(--vibe-border)] text-sm"
+              />
+            </div>
+          </div>
+          <button
+            type="submit"
+            disabled={savingProfile}
+            className="h-10 px-5 rounded-xl text-xs font-semibold cursor-pointer"
+            style={{ backgroundColor: 'var(--vibe-accent)', color: 'var(--vibe-accent-text)' }}
+          >
+            {savingProfile ? 'Saving...' : 'Save Profile'}
+          </button>
+        </form>
+      </section>
+
+      {/* Privacy Settings */}
+      <section className="rounded-3xl p-5 sm:p-6 bg-[var(--vibe-surface)] border border-[var(--vibe-border)] space-y-4">
+        <div className="flex items-center gap-2 text-sm font-bold">
+          <Shield className="w-4 h-4" style={{ color: 'var(--vibe-accent)' }} />
+          <span>Privacy & Safety</span>
+        </div>
+
+        <div className="divide-y divide-[var(--vibe-border)]">
+          {[
+            {
+              label: 'Show online status',
+              desc: 'Let friends see when you are currently active on VIBE',
+              checked: profile.showOnlineStatus,
+              onToggle: () =>
+                updateUserProfileFields(profile.uid, {
+                  showOnlineStatus: !profile.showOnlineStatus,
+                }),
+            },
+            {
+              label: 'Show last seen',
+              desc: 'Display when you were last active',
+              checked: profile.showLastSeen,
+              onToggle: () =>
+                updateUserProfileFields(profile.uid, { showLastSeen: !profile.showLastSeen }),
+            },
+            {
+              label: 'Read receipts',
+              desc: 'Send double-check read indicators when you open messages',
+              checked: profile.showReadReceipts,
+              onToggle: () =>
+                updateUserProfileFields(profile.uid, {
+                  showReadReceipts: !profile.showReadReceipts,
+                }),
+            },
+          ].map((item) => (
+            <div key={item.label} className="py-3 flex items-center justify-between gap-4">
+              <div>
+                <p className="text-sm font-semibold">{item.label}</p>
+                <p className="text-xs text-[var(--vibe-text-muted)]">{item.desc}</p>
+              </div>
+              <button
+                onClick={() => void item.onToggle()}
+                className={`w-11 h-6 rounded-full transition relative shrink-0 cursor-pointer ${
+                  item.checked ? '' : 'bg-slate-300 dark:bg-slate-700'
+                }`}
+                style={item.checked ? { backgroundColor: 'var(--vibe-accent)' } : undefined}
+                aria-label={item.label}
+              >
+                <span
+                  className={`absolute top-0.5 w-5 h-5 rounded-full bg-white shadow transition-transform ${
+                    item.checked ? 'left-[22px]' : 'left-0.5'
+                  }`}
+                />
+              </button>
+            </div>
+          ))}
+
+          <div className="pt-3 flex items-center justify-between gap-4">
+            <div>
+              <p className="text-sm font-semibold">Who can message me</p>
+              <p className="text-xs text-[var(--vibe-text-muted)]">
+                Limit new direct chats to accepted friends only
+              </p>
+            </div>
+            <select
+              value={profile.whoCanMessage}
+              onChange={(e) =>
+                updateUserProfileFields(profile.uid, {
+                  whoCanMessage: e.target.value as 'everyone' | 'friends',
+                })
+              }
+              className="h-9 px-3 rounded-xl bg-[var(--vibe-app-bg)] border border-[var(--vibe-border)] text-xs font-semibold"
+            >
+              <option value="everyone">Everyone</option>
+              <option value="friends">Friends only</option>
+            </select>
+          </div>
+        </div>
+      </section>
+
+      {/* Notifications */}
+      <section className="rounded-3xl p-5 sm:p-6 bg-[var(--vibe-surface)] border border-[var(--vibe-border)] space-y-4">
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2 text-sm font-bold">
+            <Bell className="w-4 h-4" style={{ color: 'var(--vibe-accent)' }} />
+            <span>Notifications & Sounds</span>
+          </div>
+          <button
+            onClick={requestNotificationPermission}
+            className="px-3.5 py-1.5 rounded-xl text-xs font-semibold cursor-pointer"
+            style={{ backgroundColor: 'var(--vibe-accent-soft)', color: 'var(--vibe-accent)' }}
+          >
+            {notifPerm === 'granted' ? 'Browser Alerts Active' : 'Enable Push Alerts'}
+          </button>
+        </div>
+
+        <div className="divide-y divide-[var(--vibe-border)]">
+          {[
+            {
+              label: 'Message previews',
+              desc: 'Show message text inside notifications',
+              checked: settings?.showMessagePreview !== false,
+              key: 'showMessagePreview',
+            },
+            {
+              label: 'Notification sounds',
+              desc: 'Play a soft chime when messages arrive',
+              checked: settings?.soundEnabled !== false,
+              key: 'soundEnabled',
+            },
+            {
+              label: 'Vibration feedback',
+              desc: 'Gentle haptic tap on supported Android phones',
+              checked: settings?.vibrationEnabled !== false,
+              key: 'vibrationEnabled',
+            },
+          ].map((item) => (
+            <div key={item.key} className="py-3 flex items-center justify-between gap-4">
+              <div>
+                <p className="text-sm font-semibold">{item.label}</p>
+                <p className="text-xs text-[var(--vibe-text-muted)]">{item.desc}</p>
+              </div>
+              <button
+                onClick={() =>
+                  updatePrivateSettings(profile.uid, { [item.key]: !item.checked })
+                }
+                className={`w-11 h-6 rounded-full transition relative shrink-0 cursor-pointer ${
+                  item.checked ? '' : 'bg-slate-300 dark:bg-slate-700'
+                }`}
+                style={item.checked ? { backgroundColor: 'var(--vibe-accent)' } : undefined}
+              >
+                <span
+                  className={`absolute top-0.5 w-5 h-5 rounded-full bg-white shadow transition-transform ${
+                    item.checked ? 'left-[22px]' : 'left-0.5'
+                  }`}
+                />
+              </button>
+            </div>
+          ))}
+        </div>
+
+        <div className="flex items-center gap-2 pt-1">
+          <button
+            onClick={() => playNotificationChime('message')}
+            className="px-3 py-1.5 rounded-xl border border-[var(--vibe-border)] text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+          >
+            <Volume2 className="w-3.5 h-3.5" />
+            Test Message Tone
+          </button>
+          <button
+            onClick={() => playNotificationChime('love')}
+            className="px-3 py-1.5 rounded-xl border border-[var(--vibe-border)] text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+          >
+            <Volume2 className="w-3.5 h-3.5 text-rose-500" />
+            Test Love Chime
+          </button>
+        </div>
+      </section>
+
+      {/* Blocked Users */}
+      <section className="rounded-3xl p-5 sm:p-6 bg-[var(--vibe-surface)] border border-[var(--vibe-border)] space-y-3">
+        <div className="flex items-center gap-2 text-sm font-bold">
+          <Ban className="w-4 h-4 text-rose-500" />
+          <span>Blocked Users ({blockedIds.length})</span>
+        </div>
+        {blockedIds.length === 0 ? (
+          <p className="text-xs text-[var(--vibe-text-muted)]">You have not blocked anyone.</p>
+        ) : (
+          <div className="space-y-2">
+            {blockedIds.map((bUid) => {
+              const p = profilesCache[bUid];
+              return (
+                <div
+                  key={bUid}
+                  className="flex items-center justify-between p-3 rounded-2xl bg-[var(--vibe-app-bg)]"
+                >
+                  <span className="text-xs font-semibold">
+                    {p ? `${p.displayName} (@${p.username})` : bUid}
+                  </span>
+                  <button
+                    onClick={async () => {
+                      await updatePrivateSettings(profile.uid, {
+                        blockedUserIds: arrayRemove(bUid) as unknown as string[],
+                      });
+                      notify('User unblocked');
+                    }}
+                    className="text-xs font-semibold hover:underline cursor-pointer"
+                    style={{ color: 'var(--vibe-accent)' }}
+                  >
+                    Unblock
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </section>
+
+      {/* Storage & About */}
+      <div className="grid sm:grid-cols-2 gap-4">
+        <section className="rounded-3xl p-5 bg-[var(--vibe-surface)] border border-[var(--vibe-border)] space-y-3">
+          <div className="flex items-center gap-2 text-sm font-bold">
+            <HardDrive className="w-4 h-4" style={{ color: 'var(--vibe-accent)' }} />
+            <span>Storage & Offline Cache</span>
+          </div>
+          <p className="text-xs text-[var(--vibe-text-muted)] leading-relaxed">
+            VIBE compresses images before upload and caches app assets locally for fast startup on
+            mobile networks.
+          </p>
+          <button
+            onClick={handleClearCache}
+            className="h-10 px-4 rounded-xl border border-[var(--vibe-border)] hover:bg-[var(--vibe-surface-elevated)] text-xs font-semibold cursor-pointer"
+          >
+            Clear Offline Cache
+          </button>
+        </section>
+
+        <section className="rounded-3xl p-5 bg-[var(--vibe-surface)] border border-[var(--vibe-border)] space-y-2">
+          <div className="flex items-center gap-2 text-sm font-bold">
+            <Info className="w-4 h-4" style={{ color: 'var(--vibe-accent)' }} />
+            <span>About VIBE</span>
+          </div>
+          <p className="text-xs text-[var(--vibe-text-muted)] leading-relaxed">
+            Personal real-time messaging built on Cloud Firestore, Firebase Auth, Firebase Storage,
+            WebRTC P2P calling, and Progressive Web App standards.
+          </p>
+          <p className="text-[11px] font-mono text-[var(--vibe-text-muted)]">
+            Project: {firebaseProjectConfig.projectId}
+          </p>
+        </section>
+      </div>
+
+      {/* Sign Out */}
+      <button
+        onClick={logout}
+        className="w-full h-12 rounded-2xl bg-rose-500/10 hover:bg-rose-500/15 text-rose-600 dark:text-rose-400 text-sm font-semibold flex items-center justify-center gap-2 transition cursor-pointer"
+      >
+        <LogOut className="w-4 h-4" />
+        Sign Out of VIBE
+      </button>
+    </div>
+  );
+};
