@@ -5,6 +5,7 @@
   "backgroundColor": "#0b0f19",
   "server": {
     "androidScheme": "https",
+    "iosScheme": "capacitor",
     "hostname": "localhost",
     "cleartext": false
   },
@@ -12,6 +13,13 @@
     "allowMixedContent": false,
     "captureInput": true,
     "webContentsDebuggingEnabled": false,
+    "backgroundColor": "#0b0f19"
+  },
+  "ios": {
+    "contentInset": "automatic",
+    "preferredContentMode": "mobile",
+    "allowsLinkPreview": false,
+    "scrollEnabled": true,
     "backgroundColor": "#0b0f19"
   }
 }
