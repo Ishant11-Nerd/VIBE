@@ -286,6 +286,23 @@ body,
   animation: shimmer 1.5s infinite linear;
 }
 
+@keyframes vibeTypingDot {
+  0%,
+  60%,
+  100% {
+    transform: translate3d(0, 0, 0) scale(0.85);
+    opacity: 0.42;
+  }
+  30% {
+    transform: translate3d(0, -4.5px, 0) scale(1.1);
+    opacity: 1;
+  }
+}
+
+.animate-vibe-typing-dot {
+  animation: vibeTypingDot 1.25s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .animate-float-heart,
   .animate-heart-burst,
@@ -295,6 +312,7 @@ body,
   .animate-vibe-bubble,
   .animate-vibe-firefly,
   .animate-vibe-glow,
+  .animate-vibe-typing-dot,
   .skeleton-shimmer {
     animation: none !important;
   }

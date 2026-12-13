@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { motion } from 'motion/react';
 import {
+  Bell,
   Bookmark,
   Heart,
   MessageCircle,
@@ -16,6 +17,15 @@ import { useVibe } from './context/VibeContext';
 import { useMobileViewport } from './hooks/useMobileViewport';
 import { ApkGoogleAuthBridge, AuthOnboarding } from './components/auth/AuthOnboarding';
 import { isApkAuthBridgeMode } from './lib/nativeAuth';
+import {
+  AppNotificationStatus,
+  getNotificationStatus,
+  isNotificationPromptDismissed,
+  markNotificationPromptDismissed,
+  requestAppNotificationPermission,
+  sendAppNotification,
+} from './lib/notifications';
+import { updatePrivateSettings } from './lib/vibeService';
 import {
   ActiveCallConfig,
   ActiveCallModal,
@@ -64,6 +74,8 @@ export default function App() {
     activeThemeId,
     colorMode,
     toggleColorMode,
+    setActiveConversationId,
+    notify,
     toasts,
     dismissToast,
     inviteUsername,
@@ -91,10 +103,28 @@ export default function App() {
   const [showStatusCreator, setShowStatusCreator] = useState(false);
   const [viewingStatus, setViewingStatus] = useState<DailyStatus | null>(null);
   const [activeCall, setActiveCall] = useState<ActiveCallConfig | null>(null);
+  const [notifStatus, setNotifStatus] = useState<AppNotificationStatus>(() => getNotificationStatus());
+  const [notifDismissed, setNotifDismissed] = useState<boolean>(() => isNotificationPromptDismissed());
 
   useEffect(() => {
     const timer = window.setTimeout(() => setSplashDone(true), 600);
     return () => window.clearTimeout(timer);
+  }, []);
+
+  // Keep VibeContext informed of which chat is actively visible so notifications trigger accurately
+  useEffect(() => {
+    setActiveConversationId(activeTab === 'chats' ? selectedChatId : null);
+    return () => setActiveConversationId(null);
+  }, [activeTab, selectedChatId, setActiveConversationId]);
+
+  useEffect(() => {
+    const syncNotif = () => setNotifStatus(getNotificationStatus());
+    window.addEventListener('vibe-notif-perm', syncNotif);
+    window.addEventListener('focus', syncNotif);
+    return () => {
+      window.removeEventListener('vibe-notif-perm', syncNotif);
+      window.removeEventListener('focus', syncNotif);
+    };
   }, []);
 
   // Automatically navigate to Friends tab if user opened an ?invite=username link
@@ -103,6 +133,26 @@ export default function App() {
       setActiveTab('friends');
     }
   }, [profile, inviteUsername]);
+
+  const handleAllowNotifications = async () => {
+    const result = await requestAppNotificationPermission();
+    setNotifStatus(result);
+    if (result === 'granted') {
+      if (profile) {
+        await updatePrivateSettings(profile.uid, { notificationsEnabled: true });
+      }
+      notify('Notifications enabled for messages & updates', 'success');
+      sendAppNotification({
+        title: 'VIBE Notifications Enabled',
+        body: 'You will be notified for new messages and updates from friends.',
+        kind: 'message',
+      });
+    } else if (result === 'denied') {
+      markNotificationPromptDismissed();
+      setNotifDismissed(true);
+      notify('Notifications blocked — you can enable them in phone settings anytime.', 'info');
+    }
+  };
 
   const totalUnread = useMemo(
     () =>
@@ -253,7 +303,55 @@ export default function App() {
       </aside>
 
       {/* Main Content Area */}
-      <main className="flex-1 min-w-0 h-full overflow-hidden">
+      <main className="flex-1 min-w-0 h-full overflow-hidden flex flex-col">
+        {notifStatus === 'default' && !notifDismissed && !selectedConversation && (
+          <div className="shrink-0 z-30 pt-safe bg-[var(--vibe-surface)] border-b border-[var(--vibe-border)]">
+            <div className="px-3.5 sm:px-5 py-2.5 flex items-center justify-between gap-2.5">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div
+                  className="w-8 h-8 rounded-xl flex items-center justify-center shrink-0"
+                  style={{
+                    backgroundColor: 'var(--vibe-accent-soft)',
+                    color: 'var(--vibe-accent)',
+                  }}
+                >
+                  <Bell className="w-4 h-4" />
+                </div>
+                <div className="min-w-0">
+                  <p className="text-xs font-bold leading-tight truncate">
+                    Allow VIBE notifications
+                  </p>
+                  <p className="text-[11px] text-[var(--vibe-text-muted)] leading-tight truncate">
+                    Get instant alerts for new messages &amp; friend updates
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  onClick={() => void handleAllowNotifications()}
+                  className="h-8 px-3 rounded-xl text-xs font-semibold cursor-pointer active:scale-95 transition"
+                  style={{
+                    backgroundColor: 'var(--vibe-accent)',
+                    color: 'var(--vibe-accent-text)',
+                  }}
+                >
+                  Allow
+                </button>
+                <button
+                  onClick={() => {
+                    markNotificationPromptDismissed();
+                    setNotifDismissed(true);
+                  }}
+                  className="w-8 h-8 rounded-xl text-[var(--vibe-text-muted)] hover:text-[var(--vibe-text)] hover:bg-[var(--vibe-surface-elevated)] flex items-center justify-center cursor-pointer"
+                  aria-label="Dismiss notification prompt"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+        <div className="flex-1 min-h-0 min-w-0 overflow-hidden">
         {activeTab === 'chats' && (
           <div className="h-full flex">
             {/* Left Conversation Panel */}
@@ -415,6 +513,7 @@ export default function App() {
             <SettingsView />
           </div>
         )}
+        </div>
       </main>
 
       {/* Mobile Bottom Navigation Bar (iOS Home Indicator & Android Gesture Bar Safe) */}

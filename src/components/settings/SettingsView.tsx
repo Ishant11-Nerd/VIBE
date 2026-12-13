@@ -1,22 +1,31 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { arrayRemove } from 'firebase/firestore';
 import {
   Ban,
   Bell,
   Camera,
+  Check,
   HardDrive,
   Info,
   LogOut,
   Shield,
+  Sparkles,
   User as UserIcon,
   Volume2,
 } from 'lucide-react';
 import { useVibe } from '../../context/VibeContext';
 import { firebaseProjectConfig } from '../../lib/firebase';
 import { compressImage, playNotificationChime, uploadMediaToStorage } from '../../lib/media';
+import {
+  AppNotificationStatus,
+  getNotificationStatus,
+  requestAppNotificationPermission,
+  sendAppNotification,
+} from '../../lib/notifications';
 import { updatePrivateSettings, updateUserProfileFields } from '../../lib/vibeService';
 import { Avatar } from '../common/Avatar';
 import { PWAInstallButton } from '../common/PWAInstallButton';
+import { useVibeLogoId, VIBE_LOGOS, VibeLogoId, VibeMark } from '../common/VibeLogo';
 
 export const SettingsView: React.FC = () => {
   const { profile, settings, profilesCache, logout, notify } = useVibe();
@@ -25,9 +34,18 @@ export const SettingsView: React.FC = () => {
   const [bio, setBio] = useState(profile?.bio || '');
   const [savingProfile, setSavingProfile] = useState(false);
   const [uploadingAvatar, setUploadingAvatar] = useState(false);
-  const [notifPerm, setNotifPerm] = useState<string>(
-    typeof Notification !== 'undefined' ? Notification.permission : 'unsupported'
-  );
+  const [notifPerm, setNotifPerm] = useState<AppNotificationStatus>(() => getNotificationStatus());
+  const [activeLogoId, setActiveLogoId] = useVibeLogoId();
+
+  useEffect(() => {
+    const syncPerm = () => setNotifPerm(getNotificationStatus());
+    window.addEventListener('vibe-notif-perm', syncPerm);
+    window.addEventListener('focus', syncPerm);
+    return () => {
+      window.removeEventListener('vibe-notif-perm', syncPerm);
+      window.removeEventListener('focus', syncPerm);
+    };
+  }, []);
 
   if (!profile) return null;
 
@@ -72,22 +90,26 @@ export const SettingsView: React.FC = () => {
   };
 
   const requestNotificationPermission = async () => {
-    if (typeof Notification === 'undefined') {
-      notify('Browser notifications are not supported on this device.', 'error');
-      return;
-    }
-    const perm = await Notification.requestPermission();
+    const perm = await requestAppNotificationPermission();
     setNotifPerm(perm);
     if (perm === 'granted') {
       await updatePrivateSettings(profile.uid, { notificationsEnabled: true });
       notify('Notifications enabled!', 'success');
-      new Notification('VIBE Notifications Active', {
-        body: 'You will receive alerts for new messages.',
-        icon: '/pwa-192x192.png',
+      sendAppNotification({
+        title: 'VIBE Notifications Active',
+        body: 'You will get alerts for new messages and updates from friends.',
+        kind: 'message',
       });
+    } else if (perm === 'unsupported') {
+      notify('Notifications are not supported on this device.', 'error');
     } else {
-      notify('Notification permission was not granted.', 'error');
+      notify('Notification permission was denied. Enable it in device settings.', 'error');
     }
+  };
+
+  const handleSelectLogo = (id: VibeLogoId, name: string) => {
+    setActiveLogoId(id);
+    notify(`App logo switched to ${name}`, 'success');
   };
 
   const handleClearCache = async () => {
@@ -105,11 +127,11 @@ export const SettingsView: React.FC = () => {
   const blockedIds = settings?.blockedUserIds || [];
 
   return (
-    <div className="h-full overflow-y-auto px-4 sm:px-8 py-6 max-w-4xl mx-auto space-y-6 pb-24 lg:pb-8">
+    <div className="h-full w-full overflow-y-auto overflow-x-hidden px-3.5 sm:px-8 py-5 sm:py-6 max-w-4xl mx-auto space-y-6 pb-24 lg:pb-8">
       <div>
         <h1 className="text-2xl font-bold font-display tracking-tight">Settings</h1>
         <p className="text-sm text-[var(--vibe-text-muted)] mt-1">
-          Account, privacy, notifications, storage, and installation preferences.
+          Account, app logo, privacy, notifications, and storage preferences.
         </p>
       </div>
 
@@ -185,6 +207,57 @@ export const SettingsView: React.FC = () => {
             {savingProfile ? 'Saving...' : 'Save Profile'}
           </button>
         </form>
+      </section>
+
+      {/* Minimalist App Logo Picker (15 Designs) */}
+      <section className="rounded-3xl p-4 sm:p-6 bg-[var(--vibe-surface)] border border-[var(--vibe-border)] space-y-4">
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2 text-sm font-bold">
+            <Sparkles className="w-4 h-4 shrink-0" style={{ color: 'var(--vibe-accent)' }} />
+            <span>App Logo Style</span>
+          </div>
+          <span className="text-xs font-medium text-[var(--vibe-text-muted)]">
+            {VIBE_LOGOS.length} minimalist designs
+          </span>
+        </div>
+        <p className="text-xs text-[var(--vibe-text-muted)] leading-relaxed">
+          Pick a minimalist VIBE mark to personalize headers, splash screen, and chat navigation.
+        </p>
+
+        <div className="grid grid-cols-3 sm:grid-cols-5 gap-2.5">
+          {VIBE_LOGOS.map((logo) => {
+            const selected = activeLogoId === logo.id;
+            return (
+              <button
+                key={logo.id}
+                type="button"
+                onClick={() => handleSelectLogo(logo.id, logo.name)}
+                className={`relative p-3 rounded-2xl border flex flex-col items-center gap-2 transition active:scale-95 cursor-pointer ${
+                  selected
+                    ? 'border-[var(--vibe-accent)] bg-[var(--vibe-accent-soft)]'
+                    : 'border-[var(--vibe-border)] bg-[var(--vibe-app-bg)]/60 hover:bg-[var(--vibe-surface-elevated)]'
+                }`}
+                title={`${logo.name} — ${logo.tagline}`}
+              >
+                {selected && (
+                  <span
+                    className="absolute top-1.5 right-1.5 w-4 h-4 rounded-full flex items-center justify-center"
+                    style={{
+                      backgroundColor: 'var(--vibe-accent)',
+                      color: 'var(--vibe-accent-text)',
+                    }}
+                  >
+                    <Check className="w-2.5 h-2.5" />
+                  </span>
+                )}
+                <VibeMark size={40} logoId={logo.id} className="rounded-xl shadow-xs" />
+                <span className="text-[11px] font-semibold truncate w-full text-center">
+                  {logo.name}
+                </span>
+              </button>
+            );
+          })}
+        </div>
       </section>
 
       {/* Privacy Settings */}
@@ -268,32 +341,45 @@ export const SettingsView: React.FC = () => {
       </section>
 
       {/* Notifications */}
-      <section className="rounded-3xl p-5 sm:p-6 bg-[var(--vibe-surface)] border border-[var(--vibe-border)] space-y-4">
-        <div className="flex items-center justify-between gap-3">
+      <section className="rounded-3xl p-4 sm:p-6 bg-[var(--vibe-surface)] border border-[var(--vibe-border)] space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2.5">
           <div className="flex items-center gap-2 text-sm font-bold">
-            <Bell className="w-4 h-4" style={{ color: 'var(--vibe-accent)' }} />
+            <Bell className="w-4 h-4 shrink-0" style={{ color: 'var(--vibe-accent)' }} />
             <span>Notifications & Sounds</span>
           </div>
           <button
             onClick={requestNotificationPermission}
-            className="px-3.5 py-1.5 rounded-xl text-xs font-semibold cursor-pointer"
-            style={{ backgroundColor: 'var(--vibe-accent-soft)', color: 'var(--vibe-accent)' }}
+            className="px-3.5 py-1.5 rounded-xl text-xs font-semibold cursor-pointer shrink-0"
+            style={{
+              backgroundColor: notifPerm === 'granted' ? 'var(--vibe-accent-soft)' : 'var(--vibe-accent)',
+              color: notifPerm === 'granted' ? 'var(--vibe-accent)' : 'var(--vibe-accent-text)',
+            }}
           >
-            {notifPerm === 'granted' ? 'Browser Alerts Active' : 'Enable Push Alerts'}
+            {notifPerm === 'granted'
+              ? 'Alerts Allowed'
+              : notifPerm === 'denied'
+                ? 'Notifications Blocked'
+                : 'Allow Notifications'}
           </button>
         </div>
 
         <div className="divide-y divide-[var(--vibe-border)]">
           {[
             {
+              label: 'Messages & friend updates',
+              desc: 'Receive notifications for incoming messages and daily updates from friends',
+              checked: settings?.notificationsEnabled !== false,
+              key: 'notificationsEnabled',
+            },
+            {
               label: 'Message previews',
-              desc: 'Show message text inside notifications',
+              desc: 'Show message or update text inside notifications',
               checked: settings?.showMessagePreview !== false,
               key: 'showMessagePreview',
             },
             {
               label: 'Notification sounds',
-              desc: 'Play a soft chime when messages arrive',
+              desc: 'Play a soft chime when messages or updates arrive',
               checked: settings?.soundEnabled !== false,
               key: 'soundEnabled',
             },
@@ -305,7 +391,7 @@ export const SettingsView: React.FC = () => {
             },
           ].map((item) => (
             <div key={item.key} className="py-3 flex items-center justify-between gap-4">
-              <div>
+              <div className="min-w-0">
                 <p className="text-sm font-semibold">{item.label}</p>
                 <p className="text-xs text-[var(--vibe-text-muted)]">{item.desc}</p>
               </div>
@@ -328,7 +414,25 @@ export const SettingsView: React.FC = () => {
           ))}
         </div>
 
-        <div className="flex items-center gap-2 pt-1">
+        <div className="flex flex-wrap items-center gap-2 pt-1">
+          <button
+            onClick={() => {
+              const sent = sendAppNotification({
+                title: 'VIBE Test Alert',
+                body: 'Notifications for messages and friend updates are working.',
+                kind: 'message',
+              });
+              if (!sent) {
+                notify('Allow notifications above first to test device alerts.', 'info');
+              } else {
+                notify('Test notification sent', 'success');
+              }
+            }}
+            className="px-3 py-1.5 rounded-xl border border-[var(--vibe-border)] text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+          >
+            <Bell className="w-3.5 h-3.5" style={{ color: 'var(--vibe-accent)' }} />
+            Test Alert
+          </button>
           <button
             onClick={() => playNotificationChime('message')}
             className="px-3 py-1.5 rounded-xl border border-[var(--vibe-border)] text-xs font-semibold flex items-center gap-1.5 cursor-pointer"

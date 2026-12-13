@@ -1,4 +1,7 @@
 import { Timestamp } from 'firebase/firestore';
+import { UserProfile } from '../types/vibe';
+
+export const ONLINE_FRESHNESS_MS = 75_000;
 
 export function toDateSafe(ts?: Timestamp | Date | null): Date | null {
   if (!ts) return null;
@@ -7,6 +10,18 @@ export function toDateSafe(ts?: Timestamp | Date | null): Date | null {
     return ts.toDate();
   }
   return null;
+}
+
+export function isUserActuallyOnline(
+  user: Pick<UserProfile, 'isOnline' | 'showOnlineStatus' | 'lastSeen'> | null | undefined,
+  nowMs: number = Date.now()
+): boolean {
+  if (!user || !user.showOnlineStatus || !user.isOnline) return false;
+  const lastSeenDate = toDateSafe(user.lastSeen);
+  if (!lastSeenDate) return false;
+  const age = nowMs - lastSeenDate.getTime();
+  // Allow slight client/server clock skew (-60s) up to ONLINE_FRESHNESS_MS
+  return age >= -60_000 && age <= ONLINE_FRESHNESS_MS;
 }
 
 export function formatMessageTime(ts?: Timestamp | Date | null): string {

@@ -72,7 +72,7 @@ function patchManifest() {
   console.log('✓ Patched AndroidManifest.xml permissions, keyboard resize & auth deep-link');
 }
 
-// 2. Patch MainActivity.java for VIBE dark bars, Chrome Custom Tab Google Auth bridge & deep-link callback
+// 2. Patch MainActivity.java for VIBE dark bars, Google Auth bridge & native Android notifications
 // Note: Capacitor 7's built-in BridgeWebChromeClient already handles WebRTC camera/mic
 // permission prompts and <input type="file"> pickers natively.
 function patchMainActivity() {
@@ -82,16 +82,28 @@ function patchMainActivity() {
 
   const javaSource = `package com.vibe.messaging;
 
+import android.Manifest;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
 import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebView;
+import androidx.core.app.ActivityCompat;
+import androidx.core.app.NotificationCompat;
+import androidx.core.app.NotificationManagerCompat;
+import androidx.core.content.ContextCompat;
 import androidx.core.view.WindowCompat;
 import com.getcapacitor.BridgeActivity;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.util.concurrent.atomic.AtomicInteger;
 
 public class MainActivity extends BridgeActivity {
     private static final String PRE_AUTH_ORIGIN =
@@ -99,8 +111,15 @@ public class MainActivity extends BridgeActivity {
     private static final String DEV_AUTH_ORIGIN =
         "https://ais-dev-tuqr5hqnvom5i6pxbuqhyc-729027538399.asia-southeast1.run.app";
 
+    private static final int REQ_POST_NOTIFICATIONS = 9001;
+    private static final String PREFS_NAME = "vibe_android_prefs";
+    private static final String KEY_NOTIF_ASKED = "notif_permission_asked";
+    private static final String CHANNEL_MESSAGES = "vibe_messages";
+    private static final String CHANNEL_UPDATES = "vibe_updates";
+
     private final Object authLock = new Object();
     private String pendingAuthFragment = null;
+    private final AtomicInteger notificationIdSeq = new AtomicInteger(1000);
 
     private final class VibeAndroidBridge {
         @JavascriptInterface
@@ -129,6 +148,138 @@ public class MainActivity extends BridgeActivity {
                 return value != null ? value : "";
             }
         }
+
+        @JavascriptInterface
+        public String getNotificationPermissionStatus() {
+            return resolveNotificationPermissionStatus();
+        }
+
+        @JavascriptInterface
+        public void requestNotificationPermission() {
+            runOnUiThread(() -> {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    if (ContextCompat.checkSelfPermission(
+                            MainActivity.this,
+                            Manifest.permission.POST_NOTIFICATIONS
+                        ) == PackageManager.PERMISSION_GRANTED) {
+                        dispatchNotificationPermissionEvent("granted");
+                        return;
+                    }
+                    SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+                    prefs.edit().putBoolean(KEY_NOTIF_ASKED, true).apply();
+                    ActivityCompat.requestPermissions(
+                        MainActivity.this,
+                        new String[] { Manifest.permission.POST_NOTIFICATIONS },
+                        REQ_POST_NOTIFICATIONS
+                    );
+                } else {
+                    boolean enabled = NotificationManagerCompat.from(MainActivity.this).areNotificationsEnabled();
+                    dispatchNotificationPermissionEvent(enabled ? "granted" : "denied");
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void showLocalNotification(final String title, final String body, final String channelType) {
+            runOnUiThread(() -> postNativeNotification(title, body, channelType));
+        }
+    }
+
+    private String resolveNotificationPermissionStatus() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (ContextCompat.checkSelfPermission(
+                    this,
+                    Manifest.permission.POST_NOTIFICATIONS
+                ) == PackageManager.PERMISSION_GRANTED) {
+                return "granted";
+            }
+            SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+            boolean askedBefore = prefs.getBoolean(KEY_NOTIF_ASKED, false);
+            if (askedBefore && !ActivityCompat.shouldShowRequestPermissionRationale(
+                    this,
+                    Manifest.permission.POST_NOTIFICATIONS
+                )) {
+                return "denied";
+            }
+            return "default";
+        }
+        return NotificationManagerCompat.from(this).areNotificationsEnabled() ? "granted" : "denied";
+    }
+
+    private void ensureNotificationChannels() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+            return;
+        }
+        NotificationManager manager = getSystemService(NotificationManager.class);
+        if (manager == null) {
+            return;
+        }
+
+        NotificationChannel msgChannel = new NotificationChannel(
+            CHANNEL_MESSAGES,
+            "Messages",
+            NotificationManager.IMPORTANCE_HIGH
+        );
+        msgChannel.setDescription("New chat messages and friend requests on VIBE");
+        msgChannel.enableVibration(true);
+        manager.createNotificationChannel(msgChannel);
+
+        NotificationChannel updateChannel = new NotificationChannel(
+            CHANNEL_UPDATES,
+            "Friend Updates",
+            NotificationManager.IMPORTANCE_HIGH
+        );
+        updateChannel.setDescription("Daily updates and stories shared by friends");
+        updateChannel.enableVibration(true);
+        manager.createNotificationChannel(updateChannel);
+    }
+
+    private void postNativeNotification(final String title, final String body, final String channelType) {
+        if (!"granted".equals(resolveNotificationPermissionStatus())) {
+            return;
+        }
+        ensureNotificationChannels();
+
+        final String safeTitle = (title != null && !title.trim().isEmpty()) ? title.trim() : "VIBE";
+        final String safeBody = (body != null && !body.trim().isEmpty()) ? body.trim() : "New activity on VIBE";
+        final String channelId = "update".equals(channelType) ? CHANNEL_UPDATES : CHANNEL_MESSAGES;
+
+        Intent launchIntent = new Intent(this, MainActivity.class);
+        launchIntent.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        int pendingFlags = PendingIntent.FLAG_UPDATE_CURRENT;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            pendingFlags |= PendingIntent.FLAG_IMMUTABLE;
+        }
+        PendingIntent contentIntent = PendingIntent.getActivity(this, 0, launchIntent, pendingFlags);
+
+        NotificationCompat.Builder builder = new NotificationCompat.Builder(this, channelId)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle(safeTitle)
+            .setContentText(safeBody)
+            .setStyle(new NotificationCompat.BigTextStyle().bigText(safeBody))
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setDefaults(NotificationCompat.DEFAULT_ALL)
+            .setAutoCancel(true)
+            .setContentIntent(contentIntent);
+
+        try {
+            NotificationManagerCompat.from(this).notify(notificationIdSeq.incrementAndGet(), builder.build());
+        } catch (SecurityException ignored) {
+            // Permission revoked concurrently
+        }
+    }
+
+    private void dispatchNotificationPermissionEvent(final String status) {
+        if (getBridge() == null || getBridge().getWebView() == null) {
+            return;
+        }
+        final String safeStatus = "granted".equals(status) ? "granted" : "denied";
+        final String js = "window.dispatchEvent(new CustomEvent('vibe-notif-perm', { detail: '" + safeStatus + "' }));";
+        runOnUiThread(() -> {
+            if (getBridge() != null && getBridge().getWebView() != null) {
+                getBridge().getWebView().evaluateJavascript(js, null);
+            }
+        });
     }
 
     private String resolveLiveAuthOrigin(final String preferredOrigin) {
@@ -186,6 +337,8 @@ public class MainActivity extends BridgeActivity {
         WindowCompat.getInsetsController(getWindow(), getWindow().getDecorView())
             .setAppearanceLightStatusBars(false);
 
+        ensureNotificationChannels();
+
         if (getBridge() != null && getBridge().getWebView() != null) {
             WebView webView = getBridge().getWebView();
             webView.setBackgroundColor(Color.parseColor("#0b0f19"));
@@ -193,6 +346,15 @@ public class MainActivity extends BridgeActivity {
         }
 
         captureAuthIntent(getIntent());
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == REQ_POST_NOTIFICATIONS) {
+            boolean granted = grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED;
+            dispatchNotificationPermissionEvent(granted ? "granted" : "denied");
+        }
     }
 
     @Override
@@ -251,7 +413,7 @@ public class MainActivity extends BridgeActivity {
 `;
 
   fs.writeFileSync(mainActivityPath, javaSource, 'utf8');
-  console.log('✓ Configured MainActivity.java with authorized-domain Google Auth bridge & dark theme');
+  console.log('✓ Configured MainActivity.java with Google Auth bridge, native notifications & dark theme');
 }
 
 // 3. Copy VIBE icons into Android mipmap launcher directories

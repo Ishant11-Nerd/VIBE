@@ -257,15 +257,17 @@ export const StatusViewerModal: React.FC<{
           />
         )}
 
-        <div className="relative z-10 p-4 bg-gradient-to-b from-black/65 to-transparent flex items-center justify-between text-white">
-          <div className="flex items-center gap-2.5 min-w-0">
+        <div className="relative z-10 p-4 bg-gradient-to-b from-black/65 to-transparent flex items-center justify-between gap-2 text-white">
+          <div className="flex items-center gap-2.5 min-w-0 flex-1">
             <Avatar src={status.authorPhotoURL} name={status.authorName} size="sm" />
-            <div className="min-w-0">
-              <p className="text-sm font-bold truncate">{status.authorName}</p>
+            <div className="min-w-0 flex-1">
+              <p className="text-sm font-bold leading-tight break-words line-clamp-2">
+                {status.authorName}
+              </p>
               <p className="text-[11px] text-white/75">{formatLastSeen(status.createdAt)}</p>
             </div>
           </div>
-          <div className="flex items-center gap-1">
+          <div className="flex items-center gap-1 shrink-0">
             {status.authorId === profile?.uid && (
               <button
                 onClick={async () => {

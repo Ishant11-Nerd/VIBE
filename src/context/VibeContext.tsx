@@ -12,6 +12,7 @@ import {
 import { auth, db, handleFirestoreError, OperationType } from '../lib/firebase';
 import { applyThemeToDocument, DEFAULT_CUSTOM_THEME, ThemePalette } from '../lib/themes';
 import { playNotificationChime, triggerHaptic } from '../lib/media';
+import { sendAppNotification } from '../lib/notifications';
 import { fetchUserProfilesBatch, updatePresence, updatePrivateSettings } from '../lib/vibeService';
 import {
   CallSession,
@@ -45,6 +46,9 @@ interface VibeContextValue {
   conversations: Conversation[];
   memberStates: Record<string, ConversationMember>;
   profilesCache: Record<string, UserProfile>;
+  presenceNow: number;
+  activeConversationId: string | null;
+  setActiveConversationId: (id: string | null) => void;
   friends: Friendship[];
   incomingRequests: FriendRequest[];
   outgoingRequests: FriendRequest[];
@@ -79,6 +83,8 @@ export const VibeProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [memberStates, setMemberStates] = useState<Record<string, ConversationMember>>({});
   const [profilesCache, setProfilesCache] = useState<Record<string, UserProfile>>({});
+  const [presenceNow, setPresenceNow] = useState<number>(() => Date.now());
+  const [activeConversationId, setActiveConversationId] = useState<string | null>(null);
   const [friends, setFriends] = useState<Friendship[]>([]);
   const [incomingRequests, setIncomingRequests] = useState<FriendRequest[]>([]);
   const [outgoingRequests, setOutgoingRequests] = useState<FriendRequest[]>([]);
@@ -103,7 +109,13 @@ export const VibeProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const profilesCacheRef = useRef<Record<string, UserProfile>>({});
   profilesCacheRef.current = profilesCache;
+  const memberStatesRef = useRef<Record<string, ConversationMember>>({});
+  memberStatesRef.current = memberStates;
+  const activeConversationIdRef = useRef<string | null>(null);
+  activeConversationIdRef.current = activeConversationId;
   const lastConvTimestampRef = useRef<Record<string, number>>({});
+  const seenStatusIdsRef = useRef<Set<string> | null>(null);
+  const seenRequestIdsRef = useRef<Set<string> | null>(null);
 
   const notify = useCallback((message: string, tone: ToastItem['tone'] = 'info') => {
     const id = `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
@@ -211,23 +223,61 @@ export const VibeProvider: React.FC<{ children: React.ReactNode }> = ({ children
     };
   }, [authReady, uid, isVerified]);
 
-  // Presence lifecycle
+  // Tick every 15s so stale online indicators expire promptly on screen
+  useEffect(() => {
+    const timer = window.setInterval(() => setPresenceNow(Date.now()), 15_000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  // Presence lifecycle with 30s foreground heartbeat + reliable offline transitions
   useEffect(() => {
     if (!uid || !profile) return;
-    void updatePresence(uid, true);
+
+    const pushPresence = (online: boolean) => {
+      void updatePresence(uid, online);
+    };
+
+    pushPresence(document.visibilityState === 'visible' && navigator.onLine);
+
+    const heartbeat = window.setInterval(() => {
+      if (document.visibilityState === 'visible' && navigator.onLine) {
+        pushPresence(true);
+      }
+    }, 30_000);
 
     const handleVisibility = () => {
-      void updatePresence(uid, document.visibilityState === 'visible');
+      pushPresence(document.visibilityState === 'visible' && navigator.onLine);
     };
-    const handleUnload = () => {
-      void updatePresence(uid, false);
+    const handleOffline = () => {
+      pushPresence(false);
+    };
+    const handleOnline = () => {
+      if (document.visibilityState === 'visible') {
+        pushPresence(true);
+      }
+    };
+    const handlePageShow = () => {
+      if (document.visibilityState === 'visible' && navigator.onLine) {
+        pushPresence(true);
+      }
     };
 
     document.addEventListener('visibilitychange', handleVisibility);
-    window.addEventListener('beforeunload', handleUnload);
+    window.addEventListener('pagehide', handleOffline);
+    window.addEventListener('beforeunload', handleOffline);
+    window.addEventListener('offline', handleOffline);
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('pageshow', handlePageShow);
+
     return () => {
+      window.clearInterval(heartbeat);
       document.removeEventListener('visibilitychange', handleVisibility);
-      window.removeEventListener('beforeunload', handleUnload);
+      window.removeEventListener('pagehide', handleOffline);
+      window.removeEventListener('beforeunload', handleOffline);
+      window.removeEventListener('offline', handleOffline);
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('pageshow', handlePageShow);
+      pushPresence(false);
     };
   }, [uid, !!profile]);
 
@@ -283,31 +333,56 @@ export const VibeProvider: React.FC<{ children: React.ReactNode }> = ({ children
           list.push(conv);
           conv.memberIds.forEach((m) => allMemberUids.push(m));
 
-          // Sound/browser notification for newly received messages
+          // Sound, haptic & native/browser notification for newly received messages
           const msgMs = conv.lastMessageAt?.toMillis?.() || 0;
           const prevMs = lastConvTimestampRef.current[conv.id];
           if (prevMs !== undefined && msgMs > prevMs && conv.lastMessageSenderId !== uid) {
-            const memberState = memberStates[conv.id];
+            const memberState = memberStatesRef.current[conv.id];
             if (!memberState?.muted && settings?.notificationsEnabled !== false) {
-              const isLove = conv.themeId === 'love' || conv.loveMode?.enabled || conv.lastMessageType === 'love';
+              const isLove =
+                conv.themeId === 'love' ||
+                conv.loveMode?.enabled ||
+                conv.lastMessageType === 'love';
               if (settings?.soundEnabled !== false) {
-                playNotificationChime(isLove && settings?.loveSoundEnabled !== false ? 'love' : 'message');
+                playNotificationChime(
+                  isLove && settings?.loveSoundEnabled !== false ? 'love' : 'message'
+                );
               }
               if (settings?.vibrationEnabled !== false) {
                 triggerHaptic(isLove ? [40, 50, 40] : 30);
               }
-              if (
-                document.visibilityState === 'hidden' &&
-                'Notification' in window &&
-                Notification.permission === 'granted'
-              ) {
+              const isViewingThisChat =
+                document.visibilityState === 'visible' &&
+                activeConversationIdRef.current === conv.id;
+              if (!isViewingThisChat) {
+                const senderProfile = profilesCacheRef.current[conv.lastMessageSenderId];
+                const title =
+                  conv.type === 'group'
+                    ? conv.name || 'Group Chat'
+                    : (conv.loveMode?.enabled && conv.loveMode.partnerNickname) ||
+                      senderProfile?.displayName ||
+                      conv.name ||
+                      'New message on VIBE';
+                const previewText =
+                  conv.lastMessageText ||
+                  (conv.lastMessageType === 'image'
+                    ? 'Sent a photo'
+                    : conv.lastMessageType === 'video'
+                      ? 'Sent a video'
+                      : conv.lastMessageType === 'voice'
+                        ? 'Sent a voice message'
+                        : 'Sent a message');
                 const body =
                   settings?.showMessagePreview !== false
-                    ? conv.lastMessageText
+                    ? conv.type === 'group' && senderProfile?.displayName
+                      ? `${senderProfile.displayName}: ${previewText}`
+                      : previewText
                     : 'New message on VIBE';
-                new Notification(conv.name || 'New message on VIBE', {
+                sendAppNotification({
+                  title,
                   body,
-                  icon: '/pwa-192x192.png',
+                  kind: 'message',
+                  tag: `msg_${conv.id}`,
                 });
               }
             }
@@ -323,6 +398,41 @@ export const VibeProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     return unsub;
   }, [authReady, uid, !!profile, ensureProfilesLoaded, settings?.notificationsEnabled, settings?.soundEnabled, settings?.vibrationEnabled, settings?.loveSoundEnabled, settings?.showMessagePreview]);
+
+  // Real-time per-document presence listeners for active friends & direct chat peers (respects users get-only rules)
+  const watchedPeerKey = useMemo(() => {
+    if (!uid) return '';
+    const peerSet = new Set<string>();
+    for (const conv of conversations) {
+      if (conv.type === 'direct') {
+        const other = conv.memberIds.find((m) => m !== uid);
+        if (other) peerSet.add(other);
+      }
+    }
+    for (const f of friends) {
+      const other = f.userA === uid ? f.userB : f.userA;
+      if (other) peerSet.add(other);
+    }
+    return Array.from(peerSet).sort().slice(0, 20).join(',');
+  }, [uid, conversations, friends]);
+
+  useEffect(() => {
+    if (!uid || !watchedPeerKey) return;
+    const peerUids = watchedPeerKey.split(',').filter(Boolean);
+    const unsubs = peerUids.map((peerUid) =>
+      onSnapshot(
+        doc(db, 'users', peerUid),
+        (snap) => {
+          if (snap.exists()) {
+            const peerData = snap.data() as UserProfile;
+            setProfilesCache((prev) => ({ ...prev, [peerUid]: peerData }));
+          }
+        },
+        (err) => handleFirestoreError(err, OperationType.GET, `users/${peerUid}`, false)
+      )
+    );
+    return () => unsubs.forEach((u) => u());
+  }, [uid, watchedPeerKey]);
 
   // Subscribe to current user's member state for each conversation (pinned/archived/muted/unread)
   useEffect(() => {
@@ -373,9 +483,27 @@ export const VibeProvider: React.FC<{ children: React.ReactNode }> = ({ children
         limit(30)
       ),
       (snap) => {
-        setIncomingRequests(
-          snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<FriendRequest, 'id'>) }))
-        );
+        const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<FriendRequest, 'id'>) }));
+        if (seenRequestIdsRef.current === null) {
+          seenRequestIdsRef.current = new Set(list.map((r) => r.id));
+        } else {
+          for (const req of list) {
+            if (!seenRequestIdsRef.current.has(req.id)) {
+              seenRequestIdsRef.current.add(req.id);
+              if (settings?.notificationsEnabled !== false) {
+                if (settings?.soundEnabled !== false) playNotificationChime('message');
+                if (settings?.vibrationEnabled !== false) triggerHaptic(30);
+                sendAppNotification({
+                  title: 'New Friend Request',
+                  body: `${req.fromDisplayName} (@${req.fromUsername}) wants to connect`,
+                  kind: 'friend',
+                  tag: `req_${req.id}`,
+                });
+              }
+            }
+          }
+        }
+        setIncomingRequests(list);
       },
       (err) => handleFirestoreError(err, OperationType.LIST, 'friendRequests', false)
     );
@@ -436,6 +564,36 @@ export const VibeProvider: React.FC<{ children: React.ReactNode }> = ({ children
         const active = snap.docs
           .map((d) => ({ id: d.id, ...(d.data() as Omit<DailyStatus, 'id'>) }))
           .filter((s) => !s.expiresAt || s.expiresAt.toMillis() > nowMs);
+
+        if (seenStatusIdsRef.current === null) {
+          seenStatusIdsRef.current = new Set(active.map((s) => s.id));
+        } else {
+          for (const st of active) {
+            if (!seenStatusIdsRef.current.has(st.id)) {
+              seenStatusIdsRef.current.add(st.id);
+              if (st.authorId !== uid && settings?.notificationsEnabled !== false) {
+                if (settings?.soundEnabled !== false) playNotificationChime('message');
+                if (settings?.vibrationEnabled !== false) triggerHaptic(25);
+                const updateBody =
+                  st.text?.trim()
+                    ? st.text.trim()
+                    : st.type === 'video'
+                      ? 'Shared a new video update'
+                      : st.type === 'image'
+                        ? 'Shared a new photo update'
+                        : 'Shared a new daily update';
+                notify(`${st.authorName} posted an update`, 'info');
+                sendAppNotification({
+                  title: `${st.authorName} posted an update`,
+                  body: settings?.showMessagePreview !== false ? updateBody : 'Tap to view on VIBE',
+                  kind: 'update',
+                  tag: `status_${st.id}`,
+                });
+              }
+            }
+          }
+        }
+
         setStatuses(active);
       },
       (err) => handleFirestoreError(err, OperationType.LIST, 'statuses', false)
@@ -457,6 +615,14 @@ export const VibeProvider: React.FC<{ children: React.ReactNode }> = ({ children
           setIncomingCall(call);
           if (settings?.soundEnabled !== false) playNotificationChime('call');
           if (settings?.vibrationEnabled !== false) triggerHaptic([120, 80, 120]);
+          if (document.visibilityState === 'hidden' && settings?.notificationsEnabled !== false) {
+            sendAppNotification({
+              title: `Incoming ${call.kind} call`,
+              body: `${call.callerName} is calling you on VIBE`,
+              kind: 'message',
+              tag: `call_${call.id}`,
+            });
+          }
         }
       },
       (err) => handleFirestoreError(err, OperationType.LIST, 'calls', false)
@@ -471,7 +637,7 @@ export const VibeProvider: React.FC<{ children: React.ReactNode }> = ({ children
       unsubStatuses();
       unsubCalls();
     };
-  }, [authReady, uid, !!profile, ensureProfilesLoaded, settings?.soundEnabled, settings?.vibrationEnabled]);
+  }, [authReady, uid, !!profile, ensureProfilesLoaded, notify, settings?.notificationsEnabled, settings?.soundEnabled, settings?.vibrationEnabled, settings?.showMessagePreview]);
 
   const logout = useCallback(async () => {
     if (uid) {
@@ -492,6 +658,9 @@ export const VibeProvider: React.FC<{ children: React.ReactNode }> = ({ children
         conversations,
         memberStates,
         profilesCache,
+        presenceNow,
+        activeConversationId,
+        setActiveConversationId,
         friends,
         incomingRequests,
         outgoingRequests,

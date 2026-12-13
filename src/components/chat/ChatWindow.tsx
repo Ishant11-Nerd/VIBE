@@ -45,6 +45,7 @@ import {
   formatDuration,
   formatLastSeen,
   formatMessageTime,
+  isUserActuallyOnline,
 } from '../../lib/dateUtils';
 import { db, handleFirestoreError, OperationType } from '../../lib/firebase';
 import {
@@ -185,6 +186,7 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
     settings,
     conversations,
     profilesCache,
+    presenceNow,
     colorMode,
     setActiveThemeOverride,
     notify,
@@ -199,6 +201,7 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
   const [loadingInitial, setLoadingInitial] = useState(true);
   const [optimisticMessages, setOptimisticMessages] = useState<Message[]>([]);
   const [membersMap, setMembersMap] = useState<Record<string, ConversationMember>>({});
+  const [typingTick, setTypingTick] = useState(0);
 
   // Composer & interactive states
   const [draft, setDraft] = useState('');
@@ -441,27 +444,91 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
   const handleDraftChange = (value: string) => {
     setDraft(value);
     if (!profile || conversation.type === 'self') return;
+    if (!value.trim()) {
+      if (typingTimeoutRef.current) window.clearTimeout(typingTimeoutRef.current);
+      lastTypingEmitRef.current = 0;
+      void setTypingStatus(conversation.id, profile.uid, false);
+      return;
+    }
     const now = Date.now();
-    if (value.trim() && now - lastTypingEmitRef.current > 1800) {
+    if (now - lastTypingEmitRef.current > 1800) {
       lastTypingEmitRef.current = now;
       void setTypingStatus(conversation.id, profile.uid, true);
     }
     if (typingTimeoutRef.current) window.clearTimeout(typingTimeoutRef.current);
     typingTimeoutRef.current = window.setTimeout(() => {
+      lastTypingEmitRef.current = 0;
       void setTypingStatus(conversation.id, profile.uid, false);
     }, 3000);
   };
 
-  const typingNames = useMemo(() => {
+  // Clear own typing state on conversation change or unmount
+  useEffect(() => {
+    return () => {
+      if (typingTimeoutRef.current) window.clearTimeout(typingTimeoutRef.current);
+      if (profile && conversation.type !== 'self') {
+        void setTypingStatus(conversation.id, profile.uid, false);
+      }
+    };
+  }, [conversation.id, conversation.type, profile?.uid]);
+
+  const hasAnyRemoteTyping = useMemo(
+    () => Object.values(membersMap).some((m) => m.uid !== profile?.uid && m.isTyping),
+    [membersMap, profile?.uid]
+  );
+
+  // Periodically expire stale remote typing flags after 8.5s
+  useEffect(() => {
+    if (!hasAnyRemoteTyping) return;
+    const timer = window.setInterval(() => setTypingTick((t) => t + 1), 2000);
+    return () => window.clearInterval(timer);
+  }, [hasAnyRemoteTyping]);
+
+  const typingMembers = useMemo(() => {
     const now = Date.now();
     return Object.values(membersMap)
       .filter((m) => {
         if (m.uid === profile?.uid || !m.isTyping) return false;
         const ts = m.typingUpdatedAt?.toMillis?.() || 0;
-        return now - ts < 10000;
+        return now - ts < 8500;
       })
-      .map((m) => profilesCache[m.uid]?.displayName || 'Someone');
-  }, [membersMap, profile?.uid, profilesCache]);
+      .map((m) => {
+        const p = profilesCache[m.uid];
+        return {
+          uid: m.uid,
+          name:
+            (conversation.type === 'direct' &&
+              conversation.loveMode?.enabled &&
+              conversation.loveMode.partnerNickname) ||
+            p?.displayName ||
+            'Someone',
+          photoURL: p?.photoURL || '',
+        };
+      });
+  }, [
+    membersMap,
+    profile?.uid,
+    profilesCache,
+    typingTick,
+    conversation.type,
+    conversation.loveMode?.enabled,
+    conversation.loveMode?.partnerNickname,
+  ]);
+
+  const typingNames = useMemo(() => typingMembers.map((m) => m.name), [typingMembers]);
+
+  // Smoothly scroll typing bubble into view when user is already near the bottom
+  useEffect(() => {
+    if (typingMembers.length === 0) return;
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    if (distanceFromBottom < 220) {
+      scrollToBottom(true);
+    }
+  }, [typingMembers.length]);
+
+  const isOtherOnline = isUserActuallyOnline(otherProfile, presenceNow);
 
   const handleSendText = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
@@ -844,7 +911,7 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
                 name={headerTitle}
                 size="sm"
                 kind={conversation.type === 'self' ? 'self' : conversation.type === 'group' ? 'group' : 'user'}
-                isOnline={!!(otherProfile?.showOnlineStatus && otherProfile?.isOnline)}
+                isOnline={isOtherOnline}
                 showOnlineDot={conversation.type === 'direct'}
               />
               <div className="min-w-0">
@@ -858,14 +925,35 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
                 </div>
                 <p className="text-[11px] sm:text-xs text-[var(--vibe-text-muted)] truncate">
                   {typingNames.length > 0 ? (
-                    <span style={{ color: 'var(--vibe-accent)' }} className="font-medium">
-                      {typingNames.join(', ')} typing...
+                    <span
+                      style={{ color: 'var(--vibe-accent)' }}
+                      className="font-medium inline-flex items-center gap-1.5"
+                    >
+                      <span className="truncate">
+                        {conversation.type === 'direct'
+                          ? 'typing'
+                          : `${typingNames.join(', ')} typing`}
+                      </span>
+                      <span className="inline-flex items-center gap-0.5 shrink-0" aria-hidden="true">
+                        <span
+                          className="w-1 h-1 rounded-full animate-vibe-typing-dot"
+                          style={{ backgroundColor: 'var(--vibe-accent)', animationDelay: '0ms' }}
+                        />
+                        <span
+                          className="w-1 h-1 rounded-full animate-vibe-typing-dot"
+                          style={{ backgroundColor: 'var(--vibe-accent)', animationDelay: '160ms' }}
+                        />
+                        <span
+                          className="w-1 h-1 rounded-full animate-vibe-typing-dot"
+                          style={{ backgroundColor: 'var(--vibe-accent)', animationDelay: '320ms' }}
+                        />
+                      </span>
                     </span>
                   ) : conversation.type === 'self' ? (
                     'Private space · Only visible to you'
                   ) : conversation.type === 'group' ? (
                     `${conversation.memberIds.length} members`
-                  ) : otherProfile?.showOnlineStatus && otherProfile?.isOnline ? (
+                  ) : isOtherOnline ? (
                     'Online now'
                   ) : otherProfile?.showLastSeen && otherProfile?.lastSeen ? (
                     `Last seen ${formatLastSeen(otherProfile.lastSeen)}`
@@ -1235,6 +1323,46 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
               </div>
             );
           })
+        )}
+
+        {/* Animated Typing Bubble */}
+        {typingMembers.length > 0 && !searchQuery && (
+          <div className="flex flex-col items-start pt-1">
+            {conversation.type === 'group' && (
+              <span className="text-[11px] font-medium text-[var(--vibe-text-muted)] ml-10 mb-0.5">
+                {typingNames.join(', ')}
+              </span>
+            )}
+            <div className="flex items-end gap-2">
+              <Avatar
+                src={typingMembers[0].photoURL}
+                name={typingMembers[0].name}
+                size="xs"
+              />
+              <div
+                className="rounded-2xl rounded-bl-md px-4 py-3 shadow-xs inline-flex items-center gap-1.5"
+                style={{
+                  backgroundColor: 'var(--vibe-bubble-them)',
+                  color: 'var(--vibe-bubble-them-text)',
+                }}
+                role="status"
+                aria-label={`${typingNames.join(', ')} is typing`}
+              >
+                <span
+                  className="w-2 h-2 rounded-full animate-vibe-typing-dot"
+                  style={{ backgroundColor: 'currentColor', animationDelay: '0ms' }}
+                />
+                <span
+                  className="w-2 h-2 rounded-full animate-vibe-typing-dot"
+                  style={{ backgroundColor: 'currentColor', animationDelay: '160ms' }}
+                />
+                <span
+                  className="w-2 h-2 rounded-full animate-vibe-typing-dot"
+                  style={{ backgroundColor: 'currentColor', animationDelay: '320ms' }}
+                />
+              </div>
+            </div>
+          </div>
         )}
       </div>
 

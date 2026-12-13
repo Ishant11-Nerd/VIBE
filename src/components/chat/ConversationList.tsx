@@ -15,7 +15,7 @@ import {
   Users,
 } from 'lucide-react';
 import { useVibe } from '../../context/VibeContext';
-import { formatConversationTime } from '../../lib/dateUtils';
+import { formatConversationTime, isUserActuallyOnline } from '../../lib/dateUtils';
 import { VIBE_THEMES } from '../../lib/themes';
 import { deleteConversationForUser, updateMemberPreferences } from '../../lib/vibeService';
 import { Conversation, DailyStatus } from '../../types/vibe';
@@ -48,6 +48,7 @@ export const ConversationList: React.FC<ConversationListProps> = ({
     conversations,
     memberStates,
     profilesCache,
+    presenceNow,
     statuses,
     activeThemeId,
     colorMode,
@@ -90,7 +91,7 @@ export const ConversationList: React.FC<ConversationListProps> = ({
     return {
       title: nickname || other?.displayName || conv.name || 'VIBE Friend',
       avatar: other?.photoURL || '',
-      isOnline: !!(other?.showOnlineStatus && other?.isOnline),
+      isOnline: isUserActuallyOnline(other, presenceNow),
       kind: 'user' as const,
       otherUid,
     };
@@ -208,32 +209,34 @@ export const ConversationList: React.FC<ConversationListProps> = ({
 
         {/* Daily Status Strip (24h ephemeral stories with theme-matched rings) */}
         <div className="relative z-10 px-4 pb-3 pt-1">
-          <div className="flex items-center gap-3 overflow-x-auto pb-0.5 no-scrollbar">
+          <div className="flex items-start gap-2.5 overflow-x-auto pb-0.5 no-scrollbar">
             <button
               onClick={onOpenStatusCreator}
-              className="flex flex-col items-center gap-1 shrink-0 active:scale-95 transition cursor-pointer"
+              className="flex flex-col items-center gap-1.5 w-[76px] shrink-0 active:scale-95 transition cursor-pointer"
             >
-              <div className="relative">
+              <div className="relative p-[4px]">
                 <Avatar src={profile?.photoURL} name={profile?.displayName || 'You'} size="md" />
                 <span
-                  className="absolute -bottom-0.5 -right-0.5 w-5 h-5 rounded-full flex items-center justify-center ring-2 ring-[var(--vibe-surface)]"
+                  className="absolute bottom-0.5 right-0.5 w-5 h-5 rounded-full flex items-center justify-center ring-2 ring-[var(--vibe-surface)]"
                   style={{ backgroundColor: 'var(--vibe-accent)', color: 'var(--vibe-accent-text)' }}
                 >
                   <Plus className="w-3 h-3" />
                 </span>
               </div>
-              <span className="text-[11px] font-medium text-[var(--vibe-text-muted)] max-w-[58px] truncate">
+              <span className="w-full text-[11px] font-medium leading-[1.2] text-center text-[var(--vibe-text-muted)] line-clamp-2 break-words">
                 Your story
               </span>
             </button>
 
             {latestStatusesByAuthor.map((st) => {
               const seen = profile ? st.viewedBy?.includes(profile.uid) : false;
+              const authorLabel = st.authorId === profile?.uid ? 'My update' : st.authorName;
               return (
                 <button
                   key={st.id}
                   onClick={() => onViewStatus(st)}
-                  className="flex flex-col items-center gap-1 shrink-0 active:scale-95 transition cursor-pointer"
+                  className="flex flex-col items-center gap-1.5 w-[76px] shrink-0 active:scale-95 transition cursor-pointer"
+                  title={authorLabel}
                 >
                   <div
                     className="p-[2px] rounded-full"
@@ -242,11 +245,11 @@ export const ConversationList: React.FC<ConversationListProps> = ({
                     }}
                   >
                     <div className="p-[2px] rounded-full bg-[var(--vibe-surface)]">
-                      <Avatar src={st.authorPhotoURL} name={st.authorName} size="sm" />
+                      <Avatar src={st.authorPhotoURL} name={st.authorName} size="md" />
                     </div>
                   </div>
-                  <span className="text-[11px] font-medium max-w-[58px] truncate">
-                    {st.authorId === profile?.uid ? 'My update' : st.authorName.split(' ')[0]}
+                  <span className="w-full text-[11px] font-medium leading-[1.2] text-center line-clamp-2 break-words">
+                    {authorLabel}
                   </span>
                 </button>
               );
