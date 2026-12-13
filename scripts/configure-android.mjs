@@ -83,57 +83,39 @@ function patchMainActivity() {
   const javaSource = `package com.vibe.messaging;
 
 import android.content.Intent;
-import android.content.res.AssetManager;
 import android.graphics.Color;
 import android.net.Uri;
 import android.os.Bundle;
-import android.os.Handler;
-import android.os.Looper;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebView;
 import androidx.core.view.WindowCompat;
 import com.getcapacitor.BridgeActivity;
-import java.io.BufferedInputStream;
-import java.io.ByteArrayOutputStream;
-import java.io.IOException;
-import java.io.InputStream;
-import java.io.OutputStream;
-import java.net.ServerSocket;
-import java.net.Socket;
-import java.net.URLDecoder;
-import java.nio.charset.StandardCharsets;
-import java.util.Locale;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-import org.json.JSONObject;
+import java.net.HttpURLConnection;
+import java.net.URL;
 
 public class MainActivity extends BridgeActivity {
+    private static final String PRE_AUTH_ORIGIN =
+        "https://ais-pre-tuqr5hqnvom5i6pxbuqhyc-729027538399.asia-southeast1.run.app";
+    private static final String DEV_AUTH_ORIGIN =
+        "https://ais-dev-tuqr5hqnvom5i6pxbuqhyc-729027538399.asia-southeast1.run.app";
+
     private final Object authLock = new Object();
-    private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private String pendingAuthFragment = null;
-    private LocalAuthServer localAuthServer = null;
 
     private final class VibeAndroidBridge {
         @JavascriptInterface
-        public void startGoogleAuth(final String state) {
+        public void startGoogleAuth(final String state, final String preferredOrigin) {
             final String safeState = state != null ? state.replaceAll("[^a-zA-Z0-9_-]", "") : "";
-            runOnUiThread(() -> {
-                stopLocalAuthServer();
-                try {
-                    LocalAuthServer server = new LocalAuthServer(getAssets());
-                    int port = server.start();
-                    localAuthServer = server;
-                    String authUrl = "http://localhost:" + port + "/?vibe_apk_auth=1&state=" + Uri.encode(safeState);
-                    openExternalBrowser(authUrl);
-                } catch (Exception ignored) {
-                    // Fallback if loopback socket cannot bind
-                }
-            });
+            new Thread(() -> {
+                String origin = resolveLiveAuthOrigin(preferredOrigin);
+                String authUrl = origin + "/?vibe_apk_auth=1&state=" + Uri.encode(safeState);
+                runOnUiThread(() -> openExternalBrowser(authUrl));
+            }, "VibeAuthOriginProbe").start();
         }
 
         @JavascriptInterface
         public void openAuthUrl(final String url) {
-            if (url == null || (!url.startsWith("https://") && !url.startsWith("http://localhost:"))) {
+            if (url == null || !url.startsWith("https://")) {
                 return;
             }
             runOnUiThread(() -> openExternalBrowser(url));
@@ -141,15 +123,44 @@ public class MainActivity extends BridgeActivity {
 
         @JavascriptInterface
         public String consumePendingAuthFragment() {
-            String value;
             synchronized (authLock) {
-                value = pendingAuthFragment;
+                String value = pendingAuthFragment;
                 pendingAuthFragment = null;
+                return value != null ? value : "";
             }
-            if (value != null && !value.isEmpty()) {
-                mainHandler.postDelayed(MainActivity.this::stopLocalAuthServer, 1500);
+        }
+    }
+
+    private String resolveLiveAuthOrigin(final String preferredOrigin) {
+        if (preferredOrigin != null && preferredOrigin.startsWith("https://")) {
+            String trimmed = preferredOrigin.replaceAll("/+$", "");
+            if (isOriginReachable(trimmed)) {
+                return trimmed;
             }
-            return value != null ? value : "";
+        }
+        if (isOriginReachable(PRE_AUTH_ORIGIN)) {
+            return PRE_AUTH_ORIGIN;
+        }
+        return DEV_AUTH_ORIGIN;
+    }
+
+    private boolean isOriginReachable(final String origin) {
+        HttpURLConnection conn = null;
+        try {
+            URL url = new URL(origin + "/");
+            conn = (HttpURLConnection) url.openConnection();
+            conn.setRequestMethod("HEAD");
+            conn.setInstanceFollowRedirects(false);
+            conn.setConnectTimeout(2500);
+            conn.setReadTimeout(2500);
+            int code = conn.getResponseCode();
+            return code >= 200 && code < 400;
+        } catch (Exception ignored) {
+            return false;
+        } finally {
+            if (conn != null) {
+                conn.disconnect();
+            }
         }
     }
 
@@ -201,30 +212,9 @@ public class MainActivity extends BridgeActivity {
         }
     }
 
-    @Override
-    public void onDestroy() {
-        stopLocalAuthServer();
-        super.onDestroy();
-    }
-
-    private void stopLocalAuthServer() {
-        LocalAuthServer server = localAuthServer;
-        localAuthServer = null;
-        if (server != null) {
-            server.stop();
-        }
-    }
-
     private boolean hasPendingAuthFragment() {
         synchronized (authLock) {
             return pendingAuthFragment != null && !pendingAuthFragment.isEmpty();
-        }
-    }
-
-    private void storePendingAuthFragment(String fragment) {
-        if (fragment == null || fragment.isEmpty()) return;
-        synchronized (authLock) {
-            pendingAuthFragment = fragment;
         }
     }
 
@@ -236,7 +226,9 @@ public class MainActivity extends BridgeActivity {
             && "auth-callback".equals(data.getHost())) {
             String fragment = data.getEncodedFragment();
             if (fragment != null && !fragment.isEmpty()) {
-                storePendingAuthFragment(fragment);
+                synchronized (authLock) {
+                    pendingAuthFragment = fragment;
+                }
                 setIntent(new Intent());
                 return true;
             }
@@ -255,248 +247,11 @@ public class MainActivity extends BridgeActivity {
             }
         });
     }
-
-    private final class LocalAuthServer {
-        private final AssetManager assets;
-        private ServerSocket serverSocket;
-        private ExecutorService workers;
-        private volatile boolean running = false;
-
-        LocalAuthServer(AssetManager assets) {
-            this.assets = assets;
-        }
-
-        int start() throws IOException {
-            serverSocket = new ServerSocket(0);
-            running = true;
-            workers = Executors.newCachedThreadPool();
-            final int port = serverSocket.getLocalPort();
-
-            Thread acceptThread = new Thread(() -> {
-                while (running && serverSocket != null && !serverSocket.isClosed()) {
-                    try {
-                        Socket client = serverSocket.accept();
-                        if (client.getInetAddress() == null || !client.getInetAddress().isLoopbackAddress()) {
-                            client.close();
-                            continue;
-                        }
-                        if (workers != null && !workers.isShutdown()) {
-                            workers.execute(() -> handleClient(client));
-                        } else {
-                            client.close();
-                        }
-                    } catch (IOException ignored) {
-                        if (!running) break;
-                    }
-                }
-            }, "VibeLoopbackAuthServer");
-            acceptThread.setDaemon(true);
-            acceptThread.start();
-
-            // Auto-shutdown safety timer after 5 minutes
-            mainHandler.postDelayed(this::stop, 300000);
-            return port;
-        }
-
-        void stop() {
-            running = false;
-            try {
-                if (serverSocket != null && !serverSocket.isClosed()) {
-                    serverSocket.close();
-                }
-            } catch (IOException ignored) {
-                // ignore
-            }
-            if (workers != null) {
-                workers.shutdownNow();
-            }
-        }
-
-        private void handleClient(Socket client) {
-            try (Socket socket = client) {
-                socket.setSoTimeout(15000);
-                BufferedInputStream in = new BufferedInputStream(socket.getInputStream());
-                OutputStream out = socket.getOutputStream();
-
-                ByteArrayOutputStream headerBuf = new ByteArrayOutputStream();
-                int prev3 = -1, prev2 = -1, prev1 = -1, cur;
-                while ((cur = in.read()) != -1) {
-                    headerBuf.write(cur);
-                    if (headerBuf.size() > 16384) {
-                        sendResponse(out, "431 Request Header Fields Too Large", "text/plain", new byte[0]);
-                        return;
-                    }
-                    if (prev3 == '\\r' && prev2 == '\\n' && prev1 == '\\r' && cur == '\\n') {
-                        break;
-                    }
-                    prev3 = prev2;
-                    prev2 = prev1;
-                    prev1 = cur;
-                }
-
-                String headerText = new String(headerBuf.toByteArray(), StandardCharsets.US_ASCII);
-                String[] lines = headerText.split("\\r\\n");
-                if (lines.length == 0 || lines[0].isEmpty()) return;
-
-                String[] reqParts = lines[0].split(" ");
-                if (reqParts.length < 2) return;
-                String method = reqParts[0].toUpperCase(Locale.US);
-                String rawTarget = reqParts[1];
-
-                int contentLength = 0;
-                for (int i = 1; i < lines.length; i++) {
-                    String lower = lines[i].toLowerCase(Locale.US);
-                    if (lower.startsWith("content-length:")) {
-                        try {
-                            contentLength = Integer.parseInt(lines[i].substring(15).trim());
-                        } catch (NumberFormatException ignored) {
-                            contentLength = 0;
-                        }
-                    }
-                }
-
-                String pathOnly = rawTarget;
-                int qIdx = pathOnly.indexOf('?');
-                if (qIdx >= 0) {
-                    pathOnly = pathOnly.substring(0, qIdx);
-                }
-
-                if ("OPTIONS".equals(method) && "/__vibe_auth_done".equals(pathOnly)) {
-                    sendResponse(out, "204 No Content", "text/plain", new byte[0]);
-                    return;
-                }
-
-                if ("POST".equals(method) && "/__vibe_auth_done".equals(pathOnly)) {
-                    if (contentLength <= 0 || contentLength > 32768) {
-                        sendResponse(out, "400 Bad Request", "application/json", "{\\"ok\\":false}".getBytes(StandardCharsets.UTF_8));
-                        return;
-                    }
-                    byte[] bodyBytes = new byte[contentLength];
-                    int offset = 0;
-                    while (offset < contentLength) {
-                        int read = in.read(bodyBytes, offset, contentLength - offset);
-                        if (read == -1) break;
-                        offset += read;
-                    }
-                    String bodyStr = new String(bodyBytes, 0, offset, StandardCharsets.UTF_8);
-                    try {
-                        JSONObject json = new JSONObject(bodyStr);
-                        String idToken = json.optString("idToken", "");
-                        String accessToken = json.optString("accessToken", "");
-                        String stateVal = json.optString("state", "");
-                        StringBuilder fragment = new StringBuilder();
-                        if (!idToken.isEmpty()) {
-                            fragment.append("idToken=").append(Uri.encode(idToken));
-                        }
-                        if (!accessToken.isEmpty()) {
-                            if (fragment.length() > 0) fragment.append("&");
-                            fragment.append("accessToken=").append(Uri.encode(accessToken));
-                        }
-                        if (!stateVal.isEmpty()) {
-                            if (fragment.length() > 0) fragment.append("&");
-                            fragment.append("state=").append(Uri.encode(stateVal));
-                        }
-                        storePendingAuthFragment(fragment.toString());
-                        notifyWebViewOfPendingAuth();
-                        sendResponse(out, "200 OK", "application/json", "{\\"ok\\":true}".getBytes(StandardCharsets.UTF_8));
-                        mainHandler.postDelayed(MainActivity.this::stopLocalAuthServer, 4000);
-                    } catch (Exception e) {
-                        sendResponse(out, "400 Bad Request", "application/json", "{\\"ok\\":false}".getBytes(StandardCharsets.UTF_8));
-                    }
-                    return;
-                }
-
-                if (!"GET".equals(method) && !"HEAD".equals(method)) {
-                    sendResponse(out, "405 Method Not Allowed", "text/plain", new byte[0]);
-                    return;
-                }
-
-                String decodedPath = URLDecoder.decode(pathOnly, "UTF-8");
-                while (decodedPath.startsWith("/")) {
-                    decodedPath = decodedPath.substring(1);
-                }
-                if (decodedPath.isEmpty()) {
-                    decodedPath = "index.html";
-                }
-                if (decodedPath.contains("..") || decodedPath.contains("\\\\") || decodedPath.indexOf('\\0') >= 0) {
-                    sendResponse(out, "403 Forbidden", "text/plain", new byte[0]);
-                    return;
-                }
-
-                byte[] fileBytes = readAssetBytes("public/" + decodedPath);
-                String contentType = guessContentType(decodedPath);
-                if (fileBytes == null) {
-                    fileBytes = readAssetBytes("public/index.html");
-                    contentType = "text/html; charset=utf-8";
-                }
-                if (fileBytes == null) {
-                    sendResponse(out, "404 Not Found", "text/plain", "Not Found".getBytes(StandardCharsets.UTF_8));
-                    return;
-                }
-
-                if ("HEAD".equals(method)) {
-                    sendHeadersOnly(out, "200 OK", contentType, fileBytes.length);
-                } else {
-                    sendResponse(out, "200 OK", contentType, fileBytes);
-                }
-            } catch (Exception ignored) {
-                // ignore broken client sockets
-            }
-        }
-
-        private byte[] readAssetBytes(String assetPath) {
-            try (InputStream is = assets.open(assetPath);
-                 ByteArrayOutputStream bos = new ByteArrayOutputStream()) {
-                byte[] buffer = new byte[8192];
-                int n;
-                while ((n = is.read(buffer)) != -1) {
-                    bos.write(buffer, 0, n);
-                }
-                return bos.toByteArray();
-            } catch (IOException e) {
-                return null;
-            }
-        }
-
-        private String guessContentType(String path) {
-            String lower = path.toLowerCase(Locale.US);
-            if (lower.endsWith(".html")) return "text/html; charset=utf-8";
-            if (lower.endsWith(".js") || lower.endsWith(".mjs")) return "application/javascript; charset=utf-8";
-            if (lower.endsWith(".css")) return "text/css; charset=utf-8";
-            if (lower.endsWith(".json") || lower.endsWith(".webmanifest")) return "application/json; charset=utf-8";
-            if (lower.endsWith(".svg")) return "image/svg+xml";
-            if (lower.endsWith(".png")) return "image/png";
-            if (lower.endsWith(".jpg") || lower.endsWith(".jpeg")) return "image/jpeg";
-            if (lower.endsWith(".webp")) return "image/webp";
-            if (lower.endsWith(".ico")) return "image/x-icon";
-            if (lower.endsWith(".woff2")) return "font/woff2";
-            if (lower.endsWith(".woff")) return "font/woff";
-            return "application/octet-stream";
-        }
-
-        private void sendHeadersOnly(OutputStream out, String status, String contentType, int length) throws IOException {
-            String headers = "HTTP/1.1 " + status + "\\r\\n"
-                + "Content-Type: " + contentType + "\\r\\n"
-                + "Content-Length: " + length + "\\r\\n"
-                + "Cache-Control: no-store\\r\\n"
-                + "Connection: close\\r\\n\\r\\n";
-            out.write(headers.getBytes(StandardCharsets.US_ASCII));
-            out.flush();
-        }
-
-        private void sendResponse(OutputStream out, String status, String contentType, byte[] body) throws IOException {
-            sendHeadersOnly(out, status, contentType, body.length);
-            if (body.length > 0) {
-                out.write(body);
-                out.flush();
-            }
-        }
-    }
 }
 `;
 
   fs.writeFileSync(mainActivityPath, javaSource, 'utf8');
-  console.log('✓ Configured MainActivity.java with loopback localhost Google Auth server & dark theme');
+  console.log('✓ Configured MainActivity.java with authorized-domain Google Auth bridge & dark theme');
 }
 
 // 3. Copy VIBE icons into Android mipmap launcher directories

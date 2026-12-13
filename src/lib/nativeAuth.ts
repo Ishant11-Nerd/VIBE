@@ -3,11 +3,13 @@ import { auth } from './firebase';
 
 const APK_CALLBACK_SCHEME = 'com.vibe.messaging://auth-callback';
 const STATE_STORAGE_KEY = 'vibe_native_auth_state';
+const DEV_AUTH_ORIGIN =
+  'https://ais-dev-tuqr5hqnvom5i6pxbuqhyc-729027538399.asia-southeast1.run.app';
 
 let memoryAuthState = '';
 
 interface VibeAndroidBridgeApi {
-  startGoogleAuth?: (state: string) => void;
+  startGoogleAuth?: (state: string, preferredOrigin: string) => void;
   openAuthUrl?: (url: string) => void;
   consumePendingAuthFragment?: () => string;
 }
@@ -69,22 +71,25 @@ export function startNativeGoogleSignIn(): boolean {
     // ignore storage restriction
   }
 
+  const configured = (import.meta.env.VITE_WEB_AUTH_URL as string | undefined)?.trim() || '';
+
   if (
     window.VibeAndroidBridge &&
     typeof window.VibeAndroidBridge.startGoogleAuth === 'function'
   ) {
-    window.VibeAndroidBridge.startGoogleAuth(state);
+    window.VibeAndroidBridge.startGoogleAuth(state, configured);
     return true;
   }
 
-  const configured = (import.meta.env.VITE_WEB_AUTH_URL as string | undefined)?.trim();
   if (
-    configured &&
-    configured.startsWith('https://') &&
     window.VibeAndroidBridge &&
     typeof window.VibeAndroidBridge.openAuthUrl === 'function'
   ) {
-    const url = `${configured.replace(/\/+$/, '')}/?vibe_apk_auth=1&state=${encodeURIComponent(state)}`;
+    const origin =
+      configured && configured.startsWith('https://')
+        ? configured.replace(/\/+$/, '')
+        : DEV_AUTH_ORIGIN;
+    const url = `${origin}/?vibe_apk_auth=1&state=${encodeURIComponent(state)}`;
     window.VibeAndroidBridge.openAuthUrl(url);
     return true;
   }
@@ -119,27 +124,6 @@ export function buildApkAuthCallbackUrl(
   if (accessToken) fragment.set('accessToken', accessToken);
   if (state) fragment.set('state', state);
   return `${APK_CALLBACK_SCHEME}#${fragment.toString()}`;
-}
-
-export async function postLoopbackAuthTokens(
-  idToken: string,
-  accessToken: string,
-  state: string
-): Promise<boolean> {
-  if (typeof window === 'undefined') return false;
-  if (window.location.hostname !== 'localhost' && window.location.hostname !== '127.0.0.1') {
-    return false;
-  }
-  try {
-    const res = await fetch('/__vibe_auth_done', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ idToken, accessToken, state }),
-    });
-    return res.ok;
-  } catch {
-    return false;
-  }
 }
 
 export async function completeNativeGoogleSignIn(rawHash: string): Promise<boolean> {

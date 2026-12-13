@@ -28,7 +28,6 @@ import {
   completeNativeGoogleSignIn,
   consumePendingNativeAuthHash,
   isNativeAndroidApp,
-  postLoopbackAuthTokens,
   startNativeGoogleSignIn,
 } from '../../lib/nativeAuth';
 import {
@@ -46,12 +45,11 @@ export const ApkGoogleAuthBridge: React.FC<{ state: string }> = ({ state }) => {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [callbackUrl, setCallbackUrl] = useState<string | null>(null);
 
-  const finishWithTokens = async (idToken: string, accessToken: string) => {
+  const finishWithTokens = (idToken: string, accessToken: string) => {
     if (!idToken && !accessToken) {
       setErrorMsg('Google did not return a sign-in token. Please try again.');
       return;
     }
-    await postLoopbackAuthTokens(idToken, accessToken, state);
     const deepLink = buildApkAuthCallbackUrl(idToken, accessToken, state);
     setCallbackUrl(deepLink);
     window.location.href = deepLink;
@@ -64,7 +62,7 @@ export const ApkGoogleAuthBridge: React.FC<{ state: string }> = ({ state }) => {
         const redirectResult = await getRedirectResult(auth);
         if (!active || !redirectResult) return;
         const cred = GoogleAuthProvider.credentialFromResult(redirectResult);
-        await finishWithTokens(cred?.idToken || '', cred?.accessToken || '');
+        finishWithTokens(cred?.idToken || '', cred?.accessToken || '');
       } catch (err) {
         if (!active) return;
         const msg = err instanceof Error ? err.message : 'Google sign-in failed.';
@@ -84,7 +82,7 @@ export const ApkGoogleAuthBridge: React.FC<{ state: string }> = ({ state }) => {
     try {
       const result = await signInWithPopup(auth, provider);
       const cred = GoogleAuthProvider.credentialFromResult(result);
-      await finishWithTokens(cred?.idToken || '', cred?.accessToken || '');
+      finishWithTokens(cred?.idToken || '', cred?.accessToken || '');
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Google sign-in failed.';
       if (
