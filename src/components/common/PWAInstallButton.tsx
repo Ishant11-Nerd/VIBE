@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Download, MoreVertical, PlusSquare, Share, Smartphone, WifiOff, X } from 'lucide-react';
 import { useOnlineStatus, usePWAInstall } from '../../hooks/usePWAInstall';
 
@@ -58,11 +59,13 @@ export const PWAInstallButton: React.FC<{ variant?: 'compact' | 'card' }> = ({
         </button>
       )}
 
-      {showGuide && (
-        <div
-          onClick={() => setShowGuide(false)}
-          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/50 backdrop-blur-sm sm:p-4"
-        >
+      {showGuide &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            onClick={() => setShowGuide(false)}
+            className="fixed inset-0 z-[9999] flex items-end sm:items-center justify-center bg-black/60 backdrop-blur-sm sm:p-4"
+          >
           <div
             onClick={(e) => e.stopPropagation()}
             className="w-full sm:max-w-sm rounded-t-3xl sm:rounded-3xl bg-[var(--vibe-surface)] border-t sm:border border-[var(--vibe-border)] p-6 pb-safe shadow-2xl"
@@ -170,8 +173,9 @@ export const PWAInstallButton: React.FC<{ variant?: 'compact' | 'card' }> = ({
               Done
             </button>
           </div>
-        </div>
-      )}
+          </div>,
+          document.body
+        )}
     </>
   );
 };

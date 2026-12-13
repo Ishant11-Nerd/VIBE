@@ -14,7 +14,8 @@ import {
 } from 'lucide-react';
 import { useVibe } from './context/VibeContext';
 import { useMobileViewport } from './hooks/useMobileViewport';
-import { AuthOnboarding } from './components/auth/AuthOnboarding';
+import { ApkGoogleAuthBridge, AuthOnboarding } from './components/auth/AuthOnboarding';
+import { isApkAuthBridgeMode } from './lib/nativeAuth';
 import {
   ActiveCallConfig,
   ActiveCallModal,
@@ -24,7 +25,7 @@ import { ChatWindow } from './components/chat/ChatWindow';
 import { ConversationList } from './components/chat/ConversationList';
 import { NewGroupModal } from './components/chat/NewGroupModal';
 import { Avatar } from './components/common/Avatar';
-import { OfflineIndicator, PWAInstallButton } from './components/common/PWAInstallButton';
+import { OfflineIndicator } from './components/common/PWAInstallButton';
 import { SplashScreen, VibeMark } from './components/common/VibeLogo';
 import { FriendsView } from './components/friends/FriendsView';
 import { MemoriesView } from './components/memories/MemoriesView';
@@ -134,6 +135,17 @@ export default function App() {
     });
   };
 
+  const apkAuthBridge = useMemo(() => isApkAuthBridgeMode(), []);
+
+  if (apkAuthBridge.active) {
+    return (
+      <>
+        <OfflineIndicator />
+        <ApkGoogleAuthBridge state={apkAuthBridge.state} />
+      </>
+    );
+  }
+
   if (!authReady || !splashDone || (firebaseUser && !profileLoaded)) {
     return <SplashScreen />;
   }
@@ -204,9 +216,6 @@ export default function App() {
         </div>
 
         <div className="space-y-2">
-          <div className="hidden xl:flex justify-center">
-            <PWAInstallButton />
-          </div>
           <button
             onClick={() => void toggleColorMode()}
             className="w-full h-10 px-3 rounded-2xl border border-[var(--vibe-border)] bg-[var(--vibe-app-bg)]/70 hover:bg-[var(--vibe-surface-elevated)] flex items-center justify-center xl:justify-start gap-2.5 text-xs font-semibold transition cursor-pointer"

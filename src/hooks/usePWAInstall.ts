@@ -1,20 +1,30 @@
 import { useEffect, useState } from 'react';
+import { isNativeAndroidApp } from '../lib/nativeAuth';
 
 interface BeforeInstallPromptEvent extends Event {
   prompt: () => Promise<void>;
   userChoice: Promise<{ outcome: 'accepted' | 'dismissed'; platform: string }>;
 }
 
+function detectInstalledApp(): boolean {
+  if (typeof window === 'undefined') return false;
+  if (isNativeAndroidApp()) return true;
+  if (window.Capacitor?.isNativePlatform?.()) return true;
+  const ua = window.navigator.userAgent || '';
+  if (/\bwv\b/i.test(ua) && /android/i.test(ua)) return true;
+  return (
+    window.matchMedia('(display-mode: standalone)').matches ||
+    (window.navigator as unknown as { standalone?: boolean }).standalone === true
+  );
+}
+
 export function usePWAInstall() {
   const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(null);
-  const [isInstalled, setIsInstalled] = useState(false);
+  const [isInstalled, setIsInstalled] = useState<boolean>(() => detectInstalledApp());
   const [isIOS, setIsIOS] = useState(false);
 
   useEffect(() => {
-    const isStandalone =
-      window.matchMedia('(display-mode: standalone)').matches ||
-      (window.navigator as unknown as { standalone?: boolean }).standalone === true;
-    setIsInstalled(isStandalone);
+    setIsInstalled(detectInstalledApp());
 
     const userAgent = window.navigator.userAgent.toLowerCase();
     setIsIOS(/iphone|ipad|ipod/.test(userAgent));

@@ -56,11 +56,23 @@ function patchManifest() {
     );
   }
 
+  // Register com.vibe.messaging://auth-callback deep link so Chrome returns to VIBE after Google Sign-In
+  if (!xml.includes('android:host="auth-callback"')) {
+    const deepLinkFilter = `            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="com.vibe.messaging" android:host="auth-callback" />
+            </intent-filter>
+        </activity>`;
+    xml = xml.replace('</activity>', deepLinkFilter);
+  }
+
   fs.writeFileSync(manifestPath, xml, 'utf8');
-  console.log('✓ Patched AndroidManifest.xml permissions & keyboard resize mode');
+  console.log('✓ Patched AndroidManifest.xml permissions, keyboard resize & auth deep-link');
 }
 
-// 2. Patch MainActivity.java for VIBE dark system bars & dark WebView launch background
+// 2. Patch MainActivity.java for VIBE dark bars, Chrome Custom Tab Google Auth bridge & deep-link callback
 // Note: Capacitor 7's built-in BridgeWebChromeClient already handles WebRTC camera/mic
 // permission prompts and <input type="file"> pickers natively.
 function patchMainActivity() {
@@ -70,12 +82,48 @@ function patchMainActivity() {
 
   const javaSource = `package com.vibe.messaging;
 
+import android.content.Intent;
 import android.graphics.Color;
+import android.net.Uri;
 import android.os.Bundle;
+import android.webkit.JavascriptInterface;
+import android.webkit.WebView;
 import androidx.core.view.WindowCompat;
 import com.getcapacitor.BridgeActivity;
 
 public class MainActivity extends BridgeActivity {
+    private final Object authLock = new Object();
+    private String pendingAuthFragment = null;
+
+    private final class VibeAndroidBridge {
+        @JavascriptInterface
+        public void openAuthUrl(final String url) {
+            if (url == null || !url.startsWith("https://")) {
+                return;
+            }
+            runOnUiThread(() -> {
+                Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
+                intent.addCategory(Intent.CATEGORY_BROWSABLE);
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                try {
+                    startActivity(intent);
+                } catch (Exception ignored) {
+                    Intent fallback = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
+                    startActivity(fallback);
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public String consumePendingAuthFragment() {
+            synchronized (authLock) {
+                String value = pendingAuthFragment;
+                pendingAuthFragment = null;
+                return value != null ? value : "";
+            }
+        }
+    }
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -87,14 +135,71 @@ public class MainActivity extends BridgeActivity {
             .setAppearanceLightStatusBars(false);
 
         if (getBridge() != null && getBridge().getWebView() != null) {
-            getBridge().getWebView().setBackgroundColor(Color.parseColor("#0b0f19"));
+            WebView webView = getBridge().getWebView();
+            webView.setBackgroundColor(Color.parseColor("#0b0f19"));
+            webView.addJavascriptInterface(new VibeAndroidBridge(), "VibeAndroidBridge");
         }
+
+        captureAuthIntent(getIntent());
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        if (captureAuthIntent(intent)) {
+            notifyWebViewOfPendingAuth();
+        }
+    }
+
+    @Override
+    public void onResume() {
+        super.onResume();
+        if (hasPendingAuthFragment()) {
+            notifyWebViewOfPendingAuth();
+        }
+    }
+
+    private boolean hasPendingAuthFragment() {
+        synchronized (authLock) {
+            return pendingAuthFragment != null && !pendingAuthFragment.isEmpty();
+        }
+    }
+
+    private boolean captureAuthIntent(Intent intent) {
+        if (intent == null) return false;
+        Uri data = intent.getData();
+        if (data != null
+            && "com.vibe.messaging".equals(data.getScheme())
+            && "auth-callback".equals(data.getHost())) {
+            String fragment = data.getEncodedFragment();
+            if (fragment != null && !fragment.isEmpty()) {
+                synchronized (authLock) {
+                    pendingAuthFragment = fragment;
+                }
+                setIntent(new Intent());
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private void notifyWebViewOfPendingAuth() {
+        if (getBridge() == null || getBridge().getWebView() == null) {
+            return;
+        }
+        final String js = "window.dispatchEvent(new CustomEvent('vibe-native-auth'));";
+        runOnUiThread(() -> {
+            if (getBridge() != null && getBridge().getWebView() != null) {
+                getBridge().getWebView().evaluateJavascript(js, null);
+            }
+        });
     }
 }
 `;
 
   fs.writeFileSync(mainActivityPath, javaSource, 'utf8');
-  console.log('✓ Configured MainActivity.java with dark theme & native Capacitor 7 permissions');
+  console.log('✓ Configured MainActivity.java with Chrome Custom Tab Google Auth bridge & dark theme');
 }
 
 // 3. Copy VIBE icons into Android mipmap launcher directories

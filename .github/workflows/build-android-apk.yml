@@ -82,6 +82,8 @@ jobs:
           fi
 
       - name: Build VIBE web bundle
+        env:
+          VITE_WEB_AUTH_URL: ${{ vars.VIBE_WEB_AUTH_URL }}
         run: npm run build
 
       - name: Prepare Capacitor Android project
