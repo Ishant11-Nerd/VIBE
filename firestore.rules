@@ -394,6 +394,19 @@ service cloud.firestore {
         && isValidString(data.conversationId, 0, 128);
     }
 
+    function isValidMediaObject(data) {
+      return data.keys().hasAll(['ownerId', 'contentType', 'dataUrl', 'size', 'createdAt'])
+        && data.keys().hasOnly(['ownerId', 'contentType', 'dataUrl', 'size', 'createdAt'])
+        && data.ownerId == request.auth.uid
+        && isValidId(data.ownerId)
+        && isValidString(data.contentType, 3, 120)
+        && isValidString(data.dataUrl, 16, 920000)
+        && data.dataUrl.matches('^data:(image/(jpeg|jpg|png|webp|gif)|video/(mp4|webm|quicktime|x-m4v)|audio/(webm|mp4|mpeg|ogg|aac|wav|x-m4a)|application/pdf)(;[a-zA-Z0-9.=,_\\- ]+)*;base64,[A-Za-z0-9+/=]+$')
+        && data.size is number
+        && data.size >= 1
+        && data.size <= 700000;
+    }
+
     // =========================================================================
     // 1. PUBLIC USER PROFILES (PII-FREE, NO LIST SCRAPING)
     // =========================================================================
@@ -808,6 +821,22 @@ service cloud.firestore {
         && isValidReport(incoming())
         && incoming().createdAt == request.time;
       allow update, delete: if false;
+    }
+
+    // =========================================================================
+    // 14. IMMUTABLE COMPRESSED MEDIA FALLBACK (NO LIST SCRAPING, STRICT MIME)
+    // =========================================================================
+    match /media/{mediaId} {
+      allow get: if isVerifiedUser() && isValidId(mediaId);
+      allow list: if false;
+      allow create: if isVerifiedUser()
+        && isValidId(mediaId)
+        && isValidMediaObject(incoming())
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isVerifiedUser()
+        && isValidId(mediaId)
+        && existing().ownerId == request.auth.uid;
     }
   }
 }

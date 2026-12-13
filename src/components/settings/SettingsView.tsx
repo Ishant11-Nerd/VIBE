@@ -60,9 +60,13 @@ export const SettingsView: React.FC = () => {
       );
       await updateUserProfileFields(profile.uid, { photoURL: url });
       notify('Profile photo updated', 'success');
-    } catch {
-      notify('Photo upload requires Firebase Storage rules enabled.', 'error');
+    } catch (err) {
+      notify(
+        err instanceof Error && err.message ? err.message : 'Photo upload failed. Please try another image.',
+        'error'
+      );
     } finally {
+      e.target.value = '';
       setUploadingAvatar(false);
     }
   };

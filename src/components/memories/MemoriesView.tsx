@@ -13,13 +13,25 @@ import {
 } from 'lucide-react';
 import { useVibe } from '../../context/VibeContext';
 import { daysBetween, daysUntilNextOccurrence } from '../../lib/dateUtils';
-import { compressImage, uploadMediaToStorage } from '../../lib/media';
+import { compressImage, uploadMediaToStorage, useResolvedMediaUrl } from '../../lib/media';
 import { createMemory, deleteMemory, unstarMessage } from '../../lib/vibeService';
 import { UserProfile } from '../../types/vibe';
 
 interface MemoriesViewProps {
   onOpenChat: (conversationId: string) => void;
 }
+
+const ResolvedMemoryImage: React.FC<{
+  src: string;
+  alt: string;
+  className: string;
+}> = ({ src, alt, className }) => {
+  const resolved = useResolvedMediaUrl(src);
+  if (!resolved) {
+    return <div className={`${className} skeleton-shimmer`} />;
+  }
+  return <img src={resolved} alt={alt} referrerPolicy="no-referrer" loading="lazy" className={className} />;
+};
 
 export const MemoriesView: React.FC<MemoriesViewProps> = ({ onOpenChat }) => {
   const { profile, conversations, friends, profilesCache, memories, starredMessages, notify } =
@@ -68,9 +80,14 @@ export const MemoriesView: React.FC<MemoriesViewProps> = ({ onOpenChat }) => {
       setMediaURL(url);
       setKind('photo');
       notify('Memory photo uploaded', 'success');
-    } catch {
-      notify('Photo upload requires Firebase Storage enabled. You can still save text memories.', 'error');
+    } catch (err) {
+      const msg =
+        err instanceof Error && err.message
+          ? err.message
+          : 'Photo upload failed. You can still save text memories.';
+      notify(msg, 'error');
     } finally {
+      e.target.value = '';
       setUploading(false);
     }
   };
@@ -267,11 +284,9 @@ export const MemoriesView: React.FC<MemoriesViewProps> = ({ onOpenChat }) => {
                 >
                   {mem.mediaURL && (
                     <div className="aspect-[4/3] bg-[var(--vibe-surface-elevated)] overflow-hidden">
-                      <img
+                      <ResolvedMemoryImage
                         src={mem.mediaURL}
                         alt={mem.title}
-                        referrerPolicy="no-referrer"
-                        loading="lazy"
                         className="w-full h-full object-cover"
                       />
                     </div>
@@ -332,10 +347,9 @@ export const MemoriesView: React.FC<MemoriesViewProps> = ({ onOpenChat }) => {
                       {sm.senderName}
                     </p>
                     {sm.mediaURL && sm.type === 'image' && (
-                      <img
+                      <ResolvedMemoryImage
                         src={sm.mediaURL}
                         alt="Starred attachment"
-                        referrerPolicy="no-referrer"
                         className="max-h-40 rounded-xl object-cover my-1.5"
                       />
                     )}

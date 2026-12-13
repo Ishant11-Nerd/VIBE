@@ -1,5 +1,6 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Bookmark, Users } from 'lucide-react';
+import { useResolvedMediaUrl } from '../../lib/media';
 
 interface AvatarProps {
   src?: string;
@@ -51,13 +52,18 @@ export const Avatar: React.FC<AvatarProps> = ({
   showOnlineDot = false,
   kind = 'user',
 }) => {
+  const resolvedSrc = useResolvedMediaUrl(src);
   const [imgFailed, setImgFailed] = useState(false);
+
+  useEffect(() => {
+    setImgFailed(false);
+  }, [resolvedSrc]);
 
   return (
     <div className={`relative shrink-0 ${SIZE_MAP[size]}`}>
-      {src && !imgFailed ? (
+      {resolvedSrc && !imgFailed ? (
         <img
-          src={src}
+          src={resolvedSrc}
           alt={name}
           referrerPolicy="no-referrer"
           onError={() => setImgFailed(true)}

@@ -51,9 +51,11 @@ import {
   compressImage,
   formatBytes,
   getBestAudioMimeType,
+  isVideoFile,
   playNotificationChime,
   triggerHaptic,
   uploadMediaToStorage,
+  useResolvedMediaUrl,
 } from '../../lib/media';
 import { LITTLE_LOVE_MESSAGES, resolvePalette } from '../../lib/themes';
 import {
@@ -88,6 +90,90 @@ interface ChatWindowProps {
 
 const QUICK_EMOJIS = ['❤️', '😂', '😍', '🔥', '🥹', '👍', '✨', '🎉', '🫶', '🙏', '🥰', '🌹'];
 const REACTION_BAR = ['❤️', '😂', '😮', '😢', '🔥', '👍'];
+
+const ChatMessageMedia: React.FC<{ msg: Message }> = ({ msg }) => {
+  const resolvedURL = useResolvedMediaUrl(msg.mediaURL);
+  if (!msg.mediaURL) return null;
+
+  if (!resolvedURL) {
+    return (
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="w-48 h-32 rounded-xl skeleton-shimmer mb-1.5"
+      />
+    );
+  }
+
+  if (msg.type === 'image') {
+    const isDataUrl = resolvedURL.startsWith('data:');
+    return (
+      <a
+        href={resolvedURL}
+        target={isDataUrl ? undefined : '_blank'}
+        download={isDataUrl ? msg.mediaName || 'vibe-photo.jpg' : undefined}
+        rel={isDataUrl ? undefined : 'noreferrer'}
+        onClick={(e) => e.stopPropagation()}
+        className="block mb-1.5"
+      >
+        <img
+          src={resolvedURL}
+          alt={msg.mediaName || 'Shared photo'}
+          referrerPolicy="no-referrer"
+          loading="lazy"
+          className="max-h-72 rounded-xl object-cover"
+        />
+      </a>
+    );
+  }
+
+  if (msg.type === 'video') {
+    return (
+      <video
+        src={resolvedURL}
+        controls
+        playsInline
+        onClick={(e) => e.stopPropagation()}
+        className="max-h-72 rounded-xl mb-1.5 w-full"
+      />
+    );
+  }
+
+  if (msg.type === 'voice') {
+    return (
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="flex items-center gap-2 min-w-[205px]"
+      >
+        <audio src={resolvedURL} controls className="h-9 max-w-[220px]" />
+        <span className="text-[11px] opacity-75 tabular-nums shrink-0">
+          {formatDuration(msg.mediaDuration)}
+        </span>
+      </div>
+    );
+  }
+
+  if (msg.type === 'file') {
+    const isDataUrl = resolvedURL.startsWith('data:');
+    return (
+      <a
+        href={resolvedURL}
+        target={isDataUrl ? undefined : '_blank'}
+        download={isDataUrl ? msg.mediaName || 'attachment' : undefined}
+        rel={isDataUrl ? undefined : 'noreferrer'}
+        onClick={(e) => e.stopPropagation()}
+        className="flex items-center gap-2.5 p-2 rounded-xl bg-black/10 dark:bg-white/10 hover:opacity-90 transition"
+      >
+        <FileText className="w-5 h-5 shrink-0" />
+        <div className="min-w-0">
+          <p className="text-xs font-semibold truncate">{msg.mediaName}</p>
+          <p className="text-[10px] opacity-75">{formatBytes(msg.mediaSize)}</p>
+        </div>
+      </a>
+    );
+  }
+
+  return null;
+};
 
 export const ChatWindow: React.FC<ChatWindowProps> = ({
   conversation,
@@ -510,11 +596,14 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
 
     setUploadProgress(5);
     try {
-      const payloadBlob = kind === 'image' ? await compressImage(file, 1440, 0.82) : file;
+      const resolvedKind = kind === 'video' || isVideoFile(file) ? 'video' : kind;
+      const payloadBlob = resolvedKind === 'image' ? await compressImage(file, 1440, 0.82) : file;
       const mime =
-        kind === 'image' && file.type !== 'image/gif'
+        resolvedKind === 'image' && file.type !== 'image/gif'
           ? 'image/jpeg'
-          : file.type || 'application/octet-stream';
+          : resolvedKind === 'video'
+            ? file.type || 'video/mp4'
+            : file.type || 'application/octet-stream';
       const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_');
       const url = await uploadMediaToStorage(
         payloadBlob,
@@ -526,20 +615,22 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
         conversation,
         senderId: profile.uid,
         senderName: profile.displayName,
-        type: kind,
+        type: resolvedKind,
         text: '',
         mediaURL: url,
         mediaName: file.name,
         mediaSize: payloadBlob.size,
         mediaMime: mime,
       });
-      notify(`${kind === 'image' ? 'Photo' : kind === 'video' ? 'Video' : 'File'} sent`, 'success');
-      scrollToBottom(true);
-    } catch {
       notify(
-        'Media upload failed. Ensure Firebase Storage rules are published in Firebase Console.',
-        'error'
+        `${resolvedKind === 'image' ? 'Photo' : resolvedKind === 'video' ? 'Video' : 'File'} sent`,
+        'success'
       );
+      scrollToBottom(true);
+    } catch (err) {
+      const msg =
+        err instanceof Error && err.message ? err.message : 'Media upload failed. Please try again.';
+      notify(msg, 'error');
     } finally {
       setUploadProgress(null);
     }
@@ -611,8 +702,12 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
           mediaDuration: Math.max(1, finalDuration),
         });
         scrollToBottom(true);
-      } catch {
-        notify('Voice upload failed. Check Firebase Storage configuration.', 'error');
+      } catch (err) {
+        const msg =
+          err instanceof Error && err.message
+            ? err.message
+            : 'Voice upload failed. Please try a shorter recording.';
+        notify(msg, 'error');
       } finally {
         setUploadProgress(null);
       }
@@ -1070,61 +1165,11 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
                           </div>
                         )}
 
-                        {msg.type === 'image' && msg.mediaURL && (
-                          <a
-                            href={msg.mediaURL}
-                            target="_blank"
-                            rel="noreferrer"
-                            onClick={(e) => e.stopPropagation()}
-                            className="block mb-1.5"
-                          >
-                            <img
-                              src={msg.mediaURL}
-                              alt={msg.mediaName || 'Shared photo'}
-                              referrerPolicy="no-referrer"
-                              loading="lazy"
-                              className="max-h-72 rounded-xl object-cover"
-                            />
-                          </a>
-                        )}
-
-                        {msg.type === 'video' && msg.mediaURL && (
-                          <video
-                            src={msg.mediaURL}
-                            controls
-                            playsInline
-                            onClick={(e) => e.stopPropagation()}
-                            className="max-h-72 rounded-xl mb-1.5 w-full"
-                          />
-                        )}
-
-                        {msg.type === 'voice' && msg.mediaURL && (
-                          <div
-                            onClick={(e) => e.stopPropagation()}
-                            className="flex items-center gap-2 min-w-[205px]"
-                          >
-                            <audio src={msg.mediaURL} controls className="h-9 max-w-[220px]" />
-                            <span className="text-[11px] opacity-75 tabular-nums shrink-0">
-                              {formatDuration(msg.mediaDuration)}
-                            </span>
-                          </div>
-                        )}
-
-                        {msg.type === 'file' && msg.mediaURL && (
-                          <a
-                            href={msg.mediaURL}
-                            target="_blank"
-                            rel="noreferrer"
-                            onClick={(e) => e.stopPropagation()}
-                            className="flex items-center gap-2.5 p-2 rounded-xl bg-black/10 dark:bg-white/10 hover:opacity-90 transition"
-                          >
-                            <FileText className="w-5 h-5 shrink-0" />
-                            <div className="min-w-0">
-                              <p className="text-xs font-semibold truncate">{msg.mediaName}</p>
-                              <p className="text-[10px] opacity-75">{formatBytes(msg.mediaSize)}</p>
-                            </div>
-                          </a>
-                        )}
+                        {(msg.type === 'image' ||
+                          msg.type === 'video' ||
+                          msg.type === 'voice' ||
+                          msg.type === 'file') &&
+                          msg.mediaURL && <ChatMessageMedia msg={msg} />}
 
                         {msg.text && (
                           <p className="text-[15px] leading-relaxed whitespace-pre-wrap break-words">

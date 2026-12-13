@@ -23,7 +23,7 @@ import {
   User as UserIcon,
 } from 'lucide-react';
 import { auth, googleProvider } from '../../lib/firebase';
-import { compressImage, uploadMediaToStorage } from '../../lib/media';
+import { compressImage, uploadMediaToStorage, useResolvedMediaUrl } from '../../lib/media';
 import {
   completeUserOnboarding,
   isUsernameAvailable,
@@ -66,6 +66,7 @@ export const AuthOnboarding: React.FC = () => {
     'idle'
   );
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
+  const resolvedAvatarPreview = useResolvedMediaUrl(photoURL || firebaseUser?.photoURL || '');
 
   const handleGoogleSignIn = async () => {
     setErrorMsg(null);
@@ -159,9 +160,14 @@ export const AuthOnboarding: React.FC = () => {
       );
       setPhotoURL(url);
       notify('Profile photo uploaded', 'success');
-    } catch {
-      setErrorMsg('Photo upload requires Firebase Storage rules enabled. You can continue and add a photo anytime in Settings.');
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error && err.message
+          ? err.message
+          : 'Photo upload failed. You can continue and add a photo anytime in Settings.'
+      );
     } finally {
+      e.target.value = '';
       setUploadingPhoto(false);
     }
   };
@@ -310,9 +316,9 @@ export const AuthOnboarding: React.FC = () => {
           <form onSubmit={handleCompleteProfile} className="mt-6 space-y-4">
             <div className="flex items-center gap-4">
               <div className="relative">
-                {photoURL || firebaseUser.photoURL ? (
+                {resolvedAvatarPreview ? (
                   <img
-                    src={photoURL || firebaseUser.photoURL || ''}
+                    src={resolvedAvatarPreview}
                     alt="Profile preview"
                     referrerPolicy="no-referrer"
                     className="w-16 h-16 rounded-full object-cover ring-2 ring-[var(--vibe-border)]"

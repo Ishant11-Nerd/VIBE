@@ -1,8 +1,13 @@
 import React, { useEffect, useState } from 'react';
-import { Eye, Image as ImageIcon, Star, Trash2, X } from 'lucide-react';
+import { Eye, Image as ImageIcon, Loader2, Star, Trash2, X } from 'lucide-react';
 import { useVibe } from '../../context/VibeContext';
 import { formatLastSeen } from '../../lib/dateUtils';
-import { compressImage, uploadMediaToStorage } from '../../lib/media';
+import {
+  compressImage,
+  isVideoFile,
+  uploadMediaToStorage,
+  useResolvedMediaUrl,
+} from '../../lib/media';
 import {
   createDailyStatus,
   deleteDailyStatus,
@@ -22,27 +27,50 @@ export const StatusCreatorModal: React.FC<{ onClose: () => void }> = ({ onClose 
   const [mediaURL, setMediaURL] = useState('');
   const [type, setType] = useState<'text' | 'image' | 'video'>('text');
   const [uploading, setUploading] = useState(false);
+  const [uploadPct, setUploadPct] = useState<number>(0);
   const [posting, setPosting] = useState(false);
+
+  const resolvedPreviewURL = useResolvedMediaUrl(mediaURL);
 
   const handleMedia = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file || !profile) return;
     setUploading(true);
+    setUploadPct(8);
     try {
-      const isVideo = file.type.startsWith('video/');
+      const isVideo = isVideoFile(file);
       const blob = isVideo ? file : await compressImage(file, 1280, 0.82);
+      const contentType = isVideo
+        ? file.type || 'video/mp4'
+        : file.type === 'image/gif'
+          ? 'image/gif'
+          : 'image/jpeg';
+      const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_') || (isVideo ? 'clip.mp4' : 'photo.jpg');
       const url = await uploadMediaToStorage(
         blob,
-        `statuses/${profile.uid}/${Date.now()}_${file.name.replace(/[^a-zA-Z0-9._-]/g, '_')}`,
-        isVideo ? file.type : 'image/jpeg'
+        `statuses/${profile.uid}/${Date.now()}_${safeName}`,
+        contentType,
+        (pct) => setUploadPct(pct)
       );
       setMediaURL(url);
       setType(isVideo ? 'video' : 'image');
-    } catch {
-      notify('Media upload failed. You can still post a text status.', 'error');
+      notify(isVideo ? 'Video attached to status' : 'Photo attached to status', 'success');
+    } catch (err) {
+      const msg =
+        err instanceof Error && err.message
+          ? err.message
+          : 'Media upload failed. You can still post a text status.';
+      notify(msg, 'error');
     } finally {
+      e.target.value = '';
       setUploading(false);
+      setUploadPct(0);
     }
+  };
+
+  const handleClearMedia = () => {
+    setMediaURL('');
+    setType('text');
   };
 
   const handlePublish = async (e: React.FormEvent) => {
@@ -87,28 +115,49 @@ export const StatusCreatorModal: React.FC<{ onClose: () => void }> = ({ onClose 
             className="h-56 rounded-2xl p-5 flex flex-col items-center justify-center relative overflow-hidden"
             style={{ backgroundColor: bgColor }}
           >
-            {mediaURL && type === 'image' && (
+            {resolvedPreviewURL && type === 'image' && (
               <img
-                src={mediaURL}
+                src={resolvedPreviewURL}
                 alt="Status preview"
                 referrerPolicy="no-referrer"
                 className="absolute inset-0 w-full h-full object-cover"
               />
             )}
-            {mediaURL && type === 'video' && (
+            {resolvedPreviewURL && type === 'video' && (
               <video
-                src={mediaURL}
+                src={resolvedPreviewURL}
                 controls
+                playsInline
+                muted
                 className="absolute inset-0 w-full h-full object-cover"
               />
+            )}
+            {mediaURL && !uploading && (
+              <button
+                type="button"
+                onClick={handleClearMedia}
+                title="Remove photo or video"
+                className="absolute top-2.5 right-2.5 z-20 px-2.5 py-1 rounded-full bg-black/55 hover:bg-black/75 text-white text-[11px] font-semibold flex items-center gap-1 cursor-pointer"
+              >
+                <X className="w-3 h-3" />
+                Remove
+              </button>
+            )}
+            {uploading && (
+              <div className="absolute inset-0 z-20 bg-black/55 backdrop-blur-xs flex flex-col items-center justify-center gap-2 text-white">
+                <Loader2 className="w-6 h-6 animate-spin" />
+                <span className="text-xs font-semibold tabular-nums">
+                  Preparing media... {uploadPct > 0 ? `${uploadPct}%` : ''}
+                </span>
+              </div>
             )}
             <textarea
               value={text}
               onChange={(e) => setText(e.target.value)}
-              placeholder="Share a quick moment (24h)..."
+              placeholder={mediaURL ? 'Add a caption (optional)...' : 'Share a quick moment (24h)...'}
               maxLength={500}
               rows={3}
-              className="relative z-10 w-full bg-black/20 backdrop-blur-xs rounded-xl p-3 text-center text-white placeholder:text-white/75 text-base font-semibold focus:outline-none resize-none"
+              className="relative z-10 w-full bg-black/25 backdrop-blur-xs rounded-xl p-3 text-center text-white placeholder:text-white/80 text-base font-semibold focus:outline-none resize-none"
             />
           </div>
 
@@ -128,10 +177,11 @@ export const StatusCreatorModal: React.FC<{ onClose: () => void }> = ({ onClose 
             </div>
             <label className="px-3 py-1.5 rounded-xl border border-[var(--vibe-border)] hover:bg-[var(--vibe-surface-elevated)] text-xs font-semibold flex items-center gap-1.5 cursor-pointer">
               <ImageIcon className="w-3.5 h-3.5" />
-              {uploading ? 'Uploading...' : 'Photo / Video'}
+              {uploading ? `Uploading ${uploadPct}%` : mediaURL ? 'Change Media' : 'Photo / Video'}
               <input
                 type="file"
                 accept="image/*,video/*"
+                disabled={uploading}
                 className="hidden"
                 onChange={handleMedia}
               />
@@ -170,6 +220,7 @@ export const StatusViewerModal: React.FC<{
   onClose: () => void;
 }> = ({ status, onClose }) => {
   const { profile, notify } = useVibe();
+  const resolvedMediaURL = useResolvedMediaUrl(status.mediaURL);
 
   useEffect(() => {
     if (profile && !status.viewedBy?.includes(profile.uid)) {
@@ -183,17 +234,22 @@ export const StatusViewerModal: React.FC<{
         className="relative w-full max-w-sm h-[78vh] max-h-[680px] rounded-3xl overflow-hidden flex flex-col justify-between shadow-2xl"
         style={{ backgroundColor: status.bgColor || '#1e293b' }}
       >
-        {status.mediaURL && status.type === 'image' && (
+        {status.mediaURL && !resolvedMediaURL && (
+          <div className="absolute inset-0 flex items-center justify-center bg-black/30">
+            <Loader2 className="w-7 h-7 text-white animate-spin" />
+          </div>
+        )}
+        {resolvedMediaURL && status.type === 'image' && (
           <img
-            src={status.mediaURL}
+            src={resolvedMediaURL}
             alt="Daily status"
             referrerPolicy="no-referrer"
             className="absolute inset-0 w-full h-full object-cover"
           />
         )}
-        {status.mediaURL && status.type === 'video' && (
+        {resolvedMediaURL && status.type === 'video' && (
           <video
-            src={status.mediaURL}
+            src={resolvedMediaURL}
             autoPlay
             controls
             playsInline

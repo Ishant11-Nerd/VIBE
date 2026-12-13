@@ -255,6 +255,19 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["reporterId", "reportedUserId", "reason", "conversationId", "createdAt"]
+    },
+    "MediaObject": {
+      "title": "MediaObject",
+      "description": "Immutable compressed media fallback document stored when Firebase Storage is unavailable.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "contentType": { "type": "string", "minLength": 3, "maxLength": 120 },
+        "dataUrl": { "type": "string", "minLength": 16, "maxLength": 920000 },
+        "size": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "contentType", "dataUrl", "size", "createdAt"]
     }
   },
   "firestore": {
@@ -317,6 +330,10 @@
     "/reports/{reportId}": {
       "schema": { "$ref": "#/entities/UserReport" },
       "description": "Abuse and safety reports submitted by users"
+    },
+    "/media/{mediaId}": {
+      "schema": { "$ref": "#/entities/MediaObject" },
+      "description": "Immutable compressed media assets stored securely as fallback when Cloud Storage is not enabled"
     }
   }
 }
