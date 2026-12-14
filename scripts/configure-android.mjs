@@ -202,7 +202,6 @@ import androidx.credentials.exceptions.NoCredentialException;
 import com.getcapacitor.BridgeActivity;
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption;
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential;
-import com.google.android.libraries.identity.googleid.GoogleIdTokenParsingException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
@@ -301,7 +300,7 @@ ${aliasMapInit}
                                         } else {
                                             deliverGoogleResult(null, "empty_token", "Google did not return an ID token. Please try again.");
                                         }
-                                    } catch (GoogleIdTokenParsingException e) {
+                                    } catch (Exception e) {
                                         deliverGoogleResult(null, "parse_error", "Could not read Google sign-in token. Please try again.");
                                     }
                                 } else {
