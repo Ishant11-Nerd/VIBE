@@ -1,7 +1,7 @@
 import { Timestamp } from 'firebase/firestore';
 import { UserProfile } from '../types/vibe';
 
-export const ONLINE_FRESHNESS_MS = 75_000;
+export const ONLINE_FRESHNESS_MS = 30_000;
 
 export function toDateSafe(ts?: Timestamp | Date | null): Date | null {
   if (!ts) return null;
@@ -47,10 +47,10 @@ export function formatConversationTime(ts?: Timestamp | Date | null): string {
   return d.toLocaleDateString([], { month: 'short', day: 'numeric' });
 }
 
-export function formatLastSeen(ts?: Timestamp | Date | null): string {
+export function formatLastSeen(ts?: Timestamp | Date | null, nowMs: number = Date.now()): string {
   const d = toDateSafe(ts);
-  if (!d) return 'recently';
-  const diffMin = Math.floor((Date.now() - d.getTime()) / 60000);
+  if (!d) return 'just now';
+  const diffMin = Math.max(0, Math.floor((nowMs - d.getTime()) / 60000));
   if (diffMin < 1) return 'just now';
   if (diffMin < 60) return `${diffMin}m ago`;
   const diffHrs = Math.floor(diffMin / 60);

@@ -108,8 +108,13 @@ export const SettingsView: React.FC = () => {
   };
 
   const handleSelectLogo = (id: VibeLogoId, name: string) => {
-    setActiveLogoId(id);
-    notify(`App logo switched to ${name}`, 'success');
+    const { nativeUpdated } = setActiveLogoId(id);
+    notify(
+      nativeUpdated
+        ? `App & homescreen icon switched to ${name}`
+        : `App logo switched to ${name}`,
+      'success'
+    );
   };
 
   const handleClearCache = async () => {
@@ -209,19 +214,20 @@ export const SettingsView: React.FC = () => {
         </form>
       </section>
 
-      {/* Minimalist App Logo Picker (15 Designs) */}
+      {/* Chevron Art-Style App & Homescreen Icon Picker (15 Styles) */}
       <section className="rounded-3xl p-4 sm:p-6 bg-[var(--vibe-surface)] border border-[var(--vibe-border)] space-y-4">
         <div className="flex items-center justify-between gap-3">
           <div className="flex items-center gap-2 text-sm font-bold">
             <Sparkles className="w-4 h-4 shrink-0" style={{ color: 'var(--vibe-accent)' }} />
-            <span>App Logo Style</span>
+            <span>App &amp; Homescreen Icon</span>
           </div>
           <span className="text-xs font-medium text-[var(--vibe-text-muted)]">
-            {VIBE_LOGOS.length} minimalist designs
+            {VIBE_LOGOS.length} Chevron styles
           </span>
         </div>
         <p className="text-xs text-[var(--vibe-text-muted)] leading-relaxed">
-          Pick a minimalist VIBE mark to personalize headers, splash screen, and chat navigation.
+          Choose your favorite Chevron art style. Updates both the in-app logo and your Android
+          homescreen icon automatically.
         </p>
 
         <div className="grid grid-cols-3 sm:grid-cols-5 gap-2.5">

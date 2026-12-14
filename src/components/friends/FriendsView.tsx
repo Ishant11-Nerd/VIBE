@@ -394,7 +394,7 @@ export const FriendsView: React.FC<FriendsViewProps> = ({ onOpenChat }) => {
                         {online
                           ? ' · Online'
                           : friend.showLastSeen
-                            ? ` · Last seen ${formatLastSeen(friend.lastSeen)}`
+                            ? ` · Last seen ${formatLastSeen(friend.lastSeen, presenceNow)}`
                             : ''}
                       </p>
                       {friend.bio && (

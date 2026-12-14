@@ -16,7 +16,6 @@ import {
 } from 'lucide-react';
 import { useVibe } from '../../context/VibeContext';
 import { formatConversationTime, isUserActuallyOnline } from '../../lib/dateUtils';
-import { VIBE_THEMES } from '../../lib/themes';
 import { deleteConversationForUser, updateMemberPreferences } from '../../lib/vibeService';
 import { Conversation, DailyStatus } from '../../types/vibe';
 import { Avatar } from '../common/Avatar';
@@ -61,10 +60,10 @@ export const ConversationList: React.FC<ConversationListProps> = ({
   const [actionConv, setActionConv] = useState<Conversation | null>(null);
 
   const blockedIds = settings?.blockedUserIds || [];
-  const activeThemeMeta = VIBE_THEMES.find((t) => t.id === activeThemeId) || VIBE_THEMES[0];
   const decorMeta = THEME_DECOR_META[activeThemeId] || THEME_DECOR_META.default;
   const hour = new Date().getHours();
   const greeting = hour < 12 ? 'Good morning' : hour < 18 ? 'Good afternoon' : 'Good evening';
+  const greetingName = profile?.displayName?.trim() || profile?.username || '';
 
   const getConversationDisplay = (conv: Conversation) => {
     if (conv.type === 'self') {
@@ -169,7 +168,7 @@ export const ConversationList: React.FC<ConversationListProps> = ({
                   Chats
                 </h1>
                 <p className="text-[11px] text-[var(--vibe-text-muted)] truncate">
-                  {greeting} · {activeThemeMeta.name}
+                  {greetingName ? `${greeting}, ${greetingName}` : greeting}
                 </p>
               </div>
             </div>

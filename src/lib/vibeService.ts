@@ -21,7 +21,7 @@ import {
   where,
   writeBatch,
 } from 'firebase/firestore';
-import { db, handleFirestoreError, OperationType } from './firebase';
+import { db, firebaseProjectConfig, handleFirestoreError, OperationType } from './firebase';
 import { DEFAULT_CUSTOM_THEME } from './themes';
 import {
   Conversation,
@@ -216,6 +216,50 @@ export async function updatePresence(uid: string, isOnline: boolean): Promise<vo
     });
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, `users/${uid}`, false);
+  }
+}
+
+export function sendPresenceKeepalive(uid: string, isOnline: boolean, idToken: string | null): void {
+  if (!uid || !idToken || typeof fetch === 'undefined') return;
+  const projectId = firebaseProjectConfig.projectId;
+  const databaseId = firebaseProjectConfig.firestoreDatabaseId || '(default)';
+  if (!projectId) return;
+
+  const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+    projectId
+  )}/databases/${encodeURIComponent(databaseId)}/documents:commit`;
+  const docName = `projects/${projectId}/databases/${databaseId}/documents/users/${uid}`;
+
+  try {
+    void fetch(url, {
+      method: 'POST',
+      keepalive: true,
+      headers: {
+        Authorization: `Bearer ${idToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        writes: [
+          {
+            update: {
+              name: docName,
+              fields: {
+                isOnline: { booleanValue: isOnline },
+              },
+            },
+            updateMask: { fieldPaths: ['isOnline'] },
+            updateTransforms: [
+              { fieldPath: 'lastSeen', setToServerValue: 'REQUEST_TIME' },
+              { fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' },
+            ],
+          },
+        ],
+      }),
+    }).catch(() => {
+      // Ignore network errors during unload
+    });
+  } catch {
+    // Ignore keepalive errors
   }
 }
 

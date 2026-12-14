@@ -1,21 +1,21 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useId, useState } from 'react';
 
 export type VibeLogoId =
-  | 'minimal-v'
-  | 'monoline'
-  | 'split-prism'
-  | 'pulse-wave'
-  | 'bubble-v'
-  | 'orbit'
-  | 'chevron'
-  | 'soft-pill'
-  | 'heart-min'
-  | 'diamond'
-  | 'crescent'
-  | 'infinity'
-  | 'grid-four'
-  | 'horizon'
-  | 'ink-mono';
+  | 'chevron-classic'
+  | 'chevron-neon'
+  | 'chevron-gold'
+  | 'chevron-glass'
+  | 'chevron-sunset'
+  | 'chevron-emerald'
+  | 'chevron-rose'
+  | 'chevron-ocean'
+  | 'chevron-swiss'
+  | 'chevron-aurora'
+  | 'chevron-retro'
+  | 'chevron-blueprint'
+  | 'chevron-clay'
+  | 'chevron-prism'
+  | 'chevron-ink';
 
 export interface VibeLogoDefinition {
   id: VibeLogoId;
@@ -24,56 +24,144 @@ export interface VibeLogoDefinition {
 }
 
 export const VIBE_LOGOS: VibeLogoDefinition[] = [
-  { id: 'minimal-v', name: 'Pure V', tagline: 'Clean architectural mark' },
-  { id: 'monoline', name: 'Monoline', tagline: 'Ultra-thin single stroke' },
-  { id: 'split-prism', name: 'Split Prism', tagline: 'Geometric dual slash' },
-  { id: 'pulse-wave', name: 'Pulse', tagline: 'Minimal vibe waveform' },
-  { id: 'bubble-v', name: 'Bubble', tagline: 'Minimal chat outline' },
-  { id: 'orbit', name: 'Orbit', tagline: 'Calm ring & point' },
-  { id: 'chevron', name: 'Chevron', tagline: 'Layered double V' },
-  { id: 'soft-pill', name: 'Capsule', tagline: 'Soft balanced dot & arc' },
-  { id: 'heart-min', name: 'Pure Heart', tagline: 'Minimal line heart' },
-  { id: 'diamond', name: 'Facet', tagline: 'Precision diamond frame' },
-  { id: 'crescent', name: 'Nocturne', tagline: 'Minimalist moon & star' },
-  { id: 'infinity', name: 'Loop', tagline: 'Continuous bond mark' },
-  { id: 'grid-four', name: 'Bauhaus', tagline: 'Four-point Swiss grid' },
-  { id: 'horizon', name: 'Horizon', tagline: 'Rising arc & line' },
-  { id: 'ink-mono', name: 'Swiss Ink', tagline: 'High-contrast monochrome' },
+  { id: 'chevron-classic', name: 'Classic', tagline: 'Obsidian & vivid emerald' },
+  { id: 'chevron-neon', name: 'Cyber Neon', tagline: 'Glowing cyan & magenta' },
+  { id: 'chevron-gold', name: 'Luxe Gold', tagline: 'Onyx & brushed champagne' },
+  { id: 'chevron-glass', name: 'Frosted Glass', tagline: 'Translucent indigo prism' },
+  { id: 'chevron-sunset', name: 'Sunset Glow', tagline: 'Warm coral & amber dusk' },
+  { id: 'chevron-emerald', name: 'Forest Mint', tagline: 'Deep botanical spring' },
+  { id: 'chevron-rose', name: 'Velvet Rose', tagline: 'Midnight wine & blush' },
+  { id: 'chevron-ocean', name: 'Deep Ocean', tagline: 'Abyssal cobalt & aqua' },
+  { id: 'chevron-swiss', name: 'Swiss Mono', tagline: 'Gallery white & ink' },
+  { id: 'chevron-aurora', name: 'Aurora', tagline: 'Northern lights gradient' },
+  { id: 'chevron-retro', name: 'Synth Retro', tagline: 'Scanline plum & neon' },
+  { id: 'chevron-blueprint', name: 'Blueprint', tagline: 'Architectural drafting' },
+  { id: 'chevron-clay', name: 'Soft Clay', tagline: 'Warm sand & terracotta' },
+  { id: 'chevron-prism', name: '3D Prism', tagline: 'Sculpted faceted bevel' },
+  { id: 'chevron-ink', name: 'Ink Brush', tagline: 'Calligraphic sumi paper' },
 ];
 
 const LOGO_STORAGE_KEY = 'vibe_app_logo_id';
 const LOGO_CHANGE_EVENT = 'vibe-logo-changed';
 
+interface AndroidIconBridge {
+  setAppLauncherIcon?: (logoId: string) => boolean;
+  getAppLauncherIcon?: () => string;
+}
+
+function getAndroidIconBridge(): AndroidIconBridge | null {
+  if (typeof window === 'undefined') return null;
+  const bridge = (window as unknown as { VibeAndroidBridge?: AndroidIconBridge }).VibeAndroidBridge;
+  if (bridge && typeof bridge.setAppLauncherIcon === 'function') {
+    return bridge;
+  }
+  return null;
+}
+
+export function isNativeLauncherIconSupported(): boolean {
+  return getAndroidIconBridge() !== null;
+}
+
+function isValidLogoId(value: string | null | undefined): value is VibeLogoId {
+  return Boolean(value && VIBE_LOGOS.some((l) => l.id === value));
+}
+
 export function getStoredLogoId(): VibeLogoId {
+  const androidBridge = getAndroidIconBridge();
+  if (androidBridge && typeof androidBridge.getAppLauncherIcon === 'function') {
+    try {
+      const nativeId = androidBridge.getAppLauncherIcon();
+      if (isValidLogoId(nativeId)) return nativeId;
+    } catch {
+      // Fallback to localStorage
+    }
+  }
   try {
     const saved = localStorage.getItem(LOGO_STORAGE_KEY);
-    if (saved && VIBE_LOGOS.some((l) => l.id === saved)) {
-      return saved as VibeLogoId;
+    if (isValidLogoId(saved)) {
+      return saved;
     }
   } catch {
     // ignore storage restriction
   }
-  return 'minimal-v';
+  return 'chevron-classic';
 }
 
-export function setStoredLogoId(id: VibeLogoId): void {
+function buildFaviconSvgString(logoId: VibeLogoId): string {
+  const palette: Record<VibeLogoId, { bg: string; top: string; bot: string }> = {
+    'chevron-classic': { bg: '#18181B', top: '#FFFFFF', bot: '#22C55E' },
+    'chevron-neon': { bg: '#070B19', top: '#67E8F9', bot: '#F472B6' },
+    'chevron-gold': { bg: '#0A0A0C', top: '#F5D061', bot: '#D97706' },
+    'chevron-glass': { bg: '#4C1D95', top: '#FFFFFF', bot: '#BAE6FD' },
+    'chevron-sunset': { bg: '#EA580C', top: '#FFFFFF', bot: '#FEF3C7' },
+    'chevron-emerald': { bg: '#052E16', top: '#ECFDF5', bot: '#34D399' },
+    'chevron-rose': { bg: '#270A19', top: '#FFF1F2', bot: '#FB7185' },
+    'chevron-ocean': { bg: '#0C4A6E', top: '#FFFFFF', bot: '#38BDF8' },
+    'chevron-swiss': { bg: '#FFFFFF', top: '#0F172A', bot: '#64748B' },
+    'chevron-aurora': { bg: '#0F172A', top: '#5EEAD4', bot: '#C084FC' },
+    'chevron-retro': { bg: '#1E0B36', top: '#FDE047', bot: '#EC4899' },
+    'chevron-blueprint': { bg: '#1E3A8A', top: '#FFFFFF', bot: '#7DD3FC' },
+    'chevron-clay': { bg: '#F5EFE6', top: '#1E293B', bot: '#EA580C' },
+    'chevron-prism': { bg: '#0F172A', top: '#F8FAFC', bot: '#38BDF8' },
+    'chevron-ink': { bg: '#FAF7F2', top: '#111827', bot: '#2563EB' },
+  };
+  const c = palette[logoId] || palette['chevron-classic'];
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none"><rect width="512" height="512" rx="136" fill="${c.bg}"/><path d="M150 162 L256 286 L362 162" stroke="${c.top}" stroke-width="32" stroke-linecap="round" stroke-linejoin="round"/><path d="M178 258 L256 350 L334 258" stroke="${c.bot}" stroke-width="28" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+}
+
+export function applyLogoToDocument(id: VibeLogoId): void {
+  if (typeof document === 'undefined') return;
+  try {
+    const svgDataUrl = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(buildFaviconSvgString(id))}`;
+    let iconLink = document.querySelector<HTMLLinkElement>('link[rel="icon"]');
+    if (!iconLink) {
+      iconLink = document.createElement('link');
+      iconLink.rel = 'icon';
+      document.head.appendChild(iconLink);
+    }
+    iconLink.type = 'image/svg+xml';
+    iconLink.href = svgDataUrl;
+  } catch {
+    // Ignore DOM head update failures
+  }
+}
+
+export function setStoredLogoId(id: VibeLogoId): { nativeUpdated: boolean } {
   try {
     localStorage.setItem(LOGO_STORAGE_KEY, id);
   } catch {
     // ignore storage restriction
   }
+
+  applyLogoToDocument(id);
+
+  let nativeUpdated = false;
+  const androidBridge = getAndroidIconBridge();
+  if (androidBridge && typeof androidBridge.setAppLauncherIcon === 'function') {
+    try {
+      nativeUpdated = Boolean(androidBridge.setAppLauncherIcon(id));
+    } catch {
+      nativeUpdated = false;
+    }
+  }
+
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new CustomEvent<VibeLogoId>(LOGO_CHANGE_EVENT, { detail: id }));
   }
+  return { nativeUpdated };
 }
 
-export function useVibeLogoId(): [VibeLogoId, (id: VibeLogoId) => void] {
+export function useVibeLogoId(): [VibeLogoId, (id: VibeLogoId) => { nativeUpdated: boolean }] {
   const [logoId, setLogoIdState] = useState<VibeLogoId>(() => getStoredLogoId());
+
+  useEffect(() => {
+    applyLogoToDocument(logoId);
+  }, [logoId]);
 
   useEffect(() => {
     const onChange = (ev: Event) => {
       const next = (ev as CustomEvent<VibeLogoId>).detail;
-      if (next && VIBE_LOGOS.some((l) => l.id === next)) {
+      if (isValidLogoId(next)) {
         setLogoIdState(next);
       }
     };
@@ -83,162 +171,242 @@ export function useVibeLogoId(): [VibeLogoId, (id: VibeLogoId) => void] {
 
   const updateLogo = (next: VibeLogoId) => {
     setLogoIdState(next);
-    setStoredLogoId(next);
+    return setStoredLogoId(next);
   };
 
   return [logoId, updateLogo];
 }
 
-function renderLogoArtwork(logoId: VibeLogoId): React.ReactNode {
+function renderChevronArtwork(logoId: VibeLogoId, uid: string): React.ReactNode {
   switch (logoId) {
-    case 'minimal-v':
+    case 'chevron-classic':
       return (
         <>
-          <rect width="512" height="512" rx="136" fill="#0F172A" />
+          <rect width="512" height="512" rx="136" fill="#18181B" />
           <rect
             x="14"
             y="14"
             width="484"
             height="484"
             rx="124"
-            stroke="rgba(255,255,255,0.12)"
-            strokeWidth="12"
+            stroke="rgba(255,255,255,0.1)"
+            strokeWidth="10"
           />
-          <path
-            d="M156 176 L256 352 L356 176"
-            stroke="#FFFFFF"
-            strokeWidth="36"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          />
-          <circle cx="256" cy="158" r="14" fill="var(--vibe-accent, #3B82F6)" />
-        </>
-      );
-
-    case 'monoline':
-      return (
-        <>
-          <rect width="512" height="512" rx="136" fill="#111827" />
-          <circle cx="256" cy="256" r="184" stroke="rgba(255,255,255,0.16)" strokeWidth="14" />
-          <path
-            d="M168 184 L256 344 L344 184"
-            stroke="#FFFFFF"
-            strokeWidth="22"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          />
-        </>
-      );
-
-    case 'split-prism':
-      return (
-        <>
-          <rect width="512" height="512" rx="136" fill="var(--vibe-accent, #2563EB)" />
-          <path
-            d="M150 156 L228 356"
-            stroke="#FFFFFF"
-            strokeWidth="44"
-            strokeLinecap="round"
-          />
-          <path
-            d="M362 156 L290 338"
-            stroke="rgba(255,255,255,0.58)"
-            strokeWidth="44"
-            strokeLinecap="round"
-          />
-        </>
-      );
-
-    case 'pulse-wave':
-      return (
-        <>
-          <rect width="512" height="512" rx="136" fill="#090D16" />
-          <path
-            d="M96 266 H166 L210 176 L264 338 L314 218 L350 266 H416"
-            stroke="#FFFFFF"
-            strokeWidth="28"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          />
-          <circle cx="416" cy="266" r="16" fill="var(--vibe-accent, #38BDF8)" />
-        </>
-      );
-
-    case 'bubble-v':
-      return (
-        <>
-          <rect width="512" height="512" rx="136" fill="var(--vibe-accent, #2563EB)" />
-          <path
-            d="M132 192 C132 156 160 128 196 128 H316 C352 128 380 156 380 192 V276 C380 312 352 340 316 340 H232 L166 384 V340 C145 332 132 308 132 276 Z"
-            stroke="#FFFFFF"
-            strokeWidth="26"
-            strokeLinejoin="round"
-          />
-          <path
-            d="M210 212 L256 274 L302 212"
-            stroke="#FFFFFF"
-            strokeWidth="26"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          />
-        </>
-      );
-
-    case 'orbit':
-      return (
-        <>
-          <rect width="512" height="512" rx="136" fill="#0B1120" />
-          <circle cx="256" cy="256" r="134" stroke="#FFFFFF" strokeWidth="20" strokeOpacity="0.92" />
-          <circle cx="256" cy="256" r="46" fill="var(--vibe-accent, #38BDF8)" />
-          <circle cx="352" cy="162" r="22" fill="#FFFFFF" />
-        </>
-      );
-
-    case 'chevron':
-      return (
-        <>
-          <rect width="512" height="512" rx="136" fill="#18181B" />
           <path
             d="M150 162 L256 286 L362 162"
             stroke="#FFFFFF"
-            strokeWidth="30"
+            strokeWidth="32"
             strokeLinecap="round"
             strokeLinejoin="round"
           />
           <path
             d="M178 258 L256 350 L334 258"
-            stroke="var(--vibe-accent, #60A5FA)"
-            strokeWidth="26"
+            stroke="#22C55E"
+            strokeWidth="28"
             strokeLinecap="round"
             strokeLinejoin="round"
           />
         </>
       );
 
-    case 'soft-pill':
+    case 'chevron-neon':
       return (
         <>
-          <rect width="512" height="512" rx="256" fill="#0F172A" />
-          <rect
-            x="104"
-            y="186"
-            width="304"
-            height="140"
-            rx="70"
-            stroke="#FFFFFF"
-            strokeWidth="24"
+          <defs>
+            <filter id={`${uid}-glow`} x="-30%" y="-30%" width="160%" height="160%">
+              <feGaussianBlur stdDeviation="12" result="blur" />
+              <feMerge>
+                <feMergeNode in="blur" />
+                <feMergeNode in="SourceGraphic" />
+              </feMerge>
+            </filter>
+          </defs>
+          <rect width="512" height="512" rx="136" fill="#070B19" />
+          <path
+            d="M150 162 L256 286 L362 162"
+            stroke="#22D3EE"
+            strokeWidth="30"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            filter={`url(#${uid}-glow)`}
           />
-          <circle cx="192" cy="256" r="24" fill="var(--vibe-accent, #38BDF8)" />
-          <line x1="250" y1="256" x2="342" y2="256" stroke="#FFFFFF" strokeWidth="24" strokeLinecap="round" />
+          <path
+            d="M150 162 L256 286 L362 162"
+            stroke="#CFFAFE"
+            strokeWidth="14"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+          <path
+            d="M178 258 L256 350 L334 258"
+            stroke="#EC4899"
+            strokeWidth="26"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            filter={`url(#${uid}-glow)`}
+          />
+          <path
+            d="M178 258 L256 350 L334 258"
+            stroke="#FBCFE8"
+            strokeWidth="12"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
         </>
       );
 
-    case 'heart-min':
+    case 'chevron-gold':
       return (
         <>
-          <rect width="512" height="512" rx="136" fill="#190E16" />
+          <defs>
+            <linearGradient id={`${uid}-gold1`} x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0%" stopColor="#FEF08A" />
+              <stop offset="50%" stopColor="#F5D061" />
+              <stop offset="100%" stopColor="#CA8A04" />
+            </linearGradient>
+            <linearGradient id={`${uid}-gold2`} x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0%" stopColor="#F59E0B" />
+              <stop offset="100%" stopColor="#B45309" />
+            </linearGradient>
+          </defs>
+          <rect width="512" height="512" rx="136" fill="#0A0A0C" />
+          <rect
+            x="42"
+            y="42"
+            width="428"
+            height="428"
+            rx="102"
+            stroke="rgba(245,208,97,0.3)"
+            strokeWidth="8"
+          />
           <path
-            d="M256 364 C256 364 134 288 134 204 C134 162 166 134 204 134 C228 134 246 146 256 164 C266 146 284 134 308 134 C346 134 378 162 378 204 C378 288 256 364 256 364 Z"
+            d="M150 162 L256 286 L362 162"
+            stroke={`url(#${uid}-gold1)`}
+            strokeWidth="32"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+          <path
+            d="M178 258 L256 350 L334 258"
+            stroke={`url(#${uid}-gold2)`}
+            strokeWidth="28"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        </>
+      );
+
+    case 'chevron-glass':
+      return (
+        <>
+          <defs>
+            <linearGradient id={`${uid}-glassbg`} x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0%" stopColor="#312E81" />
+              <stop offset="100%" stopColor="#7C3AED" />
+            </linearGradient>
+          </defs>
+          <rect width="512" height="512" rx="136" fill={`url(#${uid}-glassbg)`} />
+          <rect
+            x="64"
+            y="64"
+            width="384"
+            height="384"
+            rx="94"
+            fill="rgba(255,255,255,0.14)"
+            stroke="rgba(255,255,255,0.36)"
+            strokeWidth="8"
+          />
+          <path
+            d="M150 162 L256 286 L362 162"
+            stroke="#FFFFFF"
+            strokeWidth="31"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+          <path
+            d="M178 258 L256 350 L334 258"
+            stroke="#BAE6FD"
+            strokeWidth="27"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        </>
+      );
+
+    case 'chevron-sunset':
+      return (
+        <>
+          <defs>
+            <linearGradient id={`${uid}-sunset`} x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0%" stopColor="#E11D48" />
+              <stop offset="55%" stopColor="#F97316" />
+              <stop offset="100%" stopColor="#FACC15" />
+            </linearGradient>
+          </defs>
+          <rect width="512" height="512" rx="136" fill={`url(#${uid}-sunset)`} />
+          <path
+            d="M150 162 L256 286 L362 162"
+            stroke="#FFFFFF"
+            strokeWidth="33"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+          <path
+            d="M178 258 L256 350 L334 258"
+            stroke="rgba(255,255,255,0.72)"
+            strokeWidth="28"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        </>
+      );
+
+    case 'chevron-emerald':
+      return (
+        <>
+          <defs>
+            <linearGradient id={`${uid}-em`} x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0%" stopColor="#052E16" />
+              <stop offset="100%" stopColor="#065F46" />
+            </linearGradient>
+          </defs>
+          <rect width="512" height="512" rx="136" fill={`url(#${uid}-em)`} />
+          <path
+            d="M150 162 L256 286 L362 162"
+            stroke="#ECFDF5"
+            strokeWidth="32"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+          <path
+            d="M178 258 L256 350 L334 258"
+            stroke="#34D399"
+            strokeWidth="28"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        </>
+      );
+
+    case 'chevron-rose':
+      return (
+        <>
+          <defs>
+            <linearGradient id={`${uid}-rose`} x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0%" stopColor="#270A19" />
+              <stop offset="100%" stopColor="#4C0519" />
+            </linearGradient>
+          </defs>
+          <rect width="512" height="512" rx="136" fill={`url(#${uid}-rose)`} />
+          <path
+            d="M150 162 L256 286 L362 162"
+            stroke="#FFF1F2"
+            strokeWidth="32"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+          <path
+            d="M178 258 L256 350 L334 258"
             stroke="#FB7185"
             strokeWidth="28"
             strokeLinecap="round"
@@ -247,45 +415,26 @@ function renderLogoArtwork(logoId: VibeLogoId): React.ReactNode {
         </>
       );
 
-    case 'diamond':
+    case 'chevron-ocean':
       return (
         <>
-          <rect width="512" height="512" rx="136" fill="#0C1222" />
-          <polygon
-            points="256,96 416,256 256,416 96,256"
-            stroke="#FFFFFF"
-            strokeWidth="22"
-            strokeLinejoin="round"
-          />
+          <defs>
+            <linearGradient id={`${uid}-ocean`} x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0%" stopColor="#0C4A6E" />
+              <stop offset="100%" stopColor="#0B1120" />
+            </linearGradient>
+          </defs>
+          <rect width="512" height="512" rx="136" fill={`url(#${uid}-ocean)`} />
           <path
-            d="M202 214 L256 306 L310 214"
-            stroke="var(--vibe-accent, #38BDF8)"
-            strokeWidth="26"
+            d="M150 162 L256 286 L362 162"
+            stroke="#FFFFFF"
+            strokeWidth="32"
             strokeLinecap="round"
             strokeLinejoin="round"
           />
-        </>
-      );
-
-    case 'crescent':
-      return (
-        <>
-          <rect width="512" height="512" rx="136" fill="#0A0F1D" />
           <path
-            d="M312 132 C240 132 182 190 182 262 C182 334 240 392 312 392 C338 392 362 384 382 370 C356 378 326 374 300 356 C248 320 242 246 280 198 C294 180 314 166 338 160 C330 142 322 132 312 132 Z"
-            fill="#FFFFFF"
-          />
-          <circle cx="344" cy="184" r="18" fill="var(--vibe-accent, #38BDF8)" />
-        </>
-      );
-
-    case 'infinity':
-      return (
-        <>
-          <rect width="512" height="512" rx="136" fill="#101827" />
-          <path
-            d="M180 312 C142 312 114 286 114 256 C114 226 142 200 180 200 C226 200 286 312 332 312 C370 312 398 286 398 256 C398 226 370 200 332 200 C286 200 226 312 180 312 Z"
-            stroke="#FFFFFF"
+            d="M178 258 L256 350 L334 258"
+            stroke="#38BDF8"
             strokeWidth="28"
             strokeLinecap="round"
             strokeLinejoin="round"
@@ -293,52 +442,184 @@ function renderLogoArtwork(logoId: VibeLogoId): React.ReactNode {
         </>
       );
 
-    case 'grid-four':
-      return (
-        <>
-          <rect width="512" height="512" rx="136" fill="#0F172A" />
-          <rect x="136" y="136" width="100" height="100" rx="26" fill="#FFFFFF" />
-          <rect x="276" y="136" width="100" height="100" rx="50" fill="var(--vibe-accent, #3B82F6)" />
-          <rect x="136" y="276" width="100" height="100" rx="50" fill="rgba(255,255,255,0.38)" />
-          <rect x="276" y="276" width="100" height="100" rx="26" fill="#FFFFFF" />
-        </>
-      );
-
-    case 'horizon':
-      return (
-        <>
-          <rect width="512" height="512" rx="136" fill="#111827" />
-          <path
-            d="M148 300 A108 108 0 0 1 364 300"
-            stroke="var(--vibe-accent, #38BDF8)"
-            strokeWidth="28"
-            strokeLinecap="round"
-          />
-          <line x1="112" y1="322" x2="400" y2="322" stroke="#FFFFFF" strokeWidth="24" strokeLinecap="round" />
-          <circle cx="256" cy="248" r="22" fill="#FFFFFF" />
-        </>
-      );
-
-    case 'ink-mono':
+    case 'chevron-swiss':
       return (
         <>
           <rect width="512" height="512" rx="136" fill="#FFFFFF" />
           <rect
-            x="12"
-            y="12"
-            width="488"
-            height="488"
-            rx="126"
-            stroke="#0F172A"
-            strokeWidth="20"
+            x="22"
+            y="22"
+            width="468"
+            height="468"
+            rx="116"
+            stroke="#CBD5E1"
+            strokeWidth="12"
           />
           <path
-            d="M154 166 L256 358 L358 166"
+            d="M150 162 L256 286 L362 162"
             stroke="#0F172A"
-            strokeWidth="44"
+            strokeWidth="33"
             strokeLinecap="round"
             strokeLinejoin="round"
           />
+          <path
+            d="M178 258 L256 350 L334 258"
+            stroke="#64748B"
+            strokeWidth="28"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        </>
+      );
+
+    case 'chevron-aurora':
+      return (
+        <>
+          <defs>
+            <linearGradient id={`${uid}-abg`} x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0%" stopColor="#090D24" />
+              <stop offset="100%" stopColor="#1E1B4B" />
+            </linearGradient>
+            <linearGradient id={`${uid}-a1`} x1="0" y1="0" x2="1" y2="0">
+              <stop offset="0%" stopColor="#2DD4BF" />
+              <stop offset="100%" stopColor="#818CF8" />
+            </linearGradient>
+            <linearGradient id={`${uid}-a2`} x1="0" y1="0" x2="1" y2="0">
+              <stop offset="0%" stopColor="#A855F7" />
+              <stop offset="100%" stopColor="#F472B6" />
+            </linearGradient>
+          </defs>
+          <rect width="512" height="512" rx="136" fill={`url(#${uid}-abg)`} />
+          <path
+            d="M150 162 L256 286 L362 162"
+            stroke={`url(#${uid}-a1)`}
+            strokeWidth="32"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+          <path
+            d="M178 258 L256 350 L334 258"
+            stroke={`url(#${uid}-a2)`}
+            strokeWidth="28"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        </>
+      );
+
+    case 'chevron-retro':
+      return (
+        <>
+          <defs>
+            <linearGradient id={`${uid}-retro`} x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stopColor="#1E0B36" />
+              <stop offset="100%" stopColor="#3B0764" />
+            </linearGradient>
+          </defs>
+          <rect width="512" height="512" rx="136" fill={`url(#${uid}-retro)`} />
+          {[96, 152, 208, 264, 320, 376, 432].map((y) => (
+            <line
+              key={y}
+              x1="40"
+              y1={y}
+              x2="472"
+              y2={y}
+              stroke="rgba(255,255,255,0.08)"
+              strokeWidth="4"
+            />
+          ))}
+          <path
+            d="M150 162 L256 286 L362 162"
+            stroke="#FDE047"
+            strokeWidth="32"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+          <path
+            d="M178 258 L256 350 L334 258"
+            stroke="#EC4899"
+            strokeWidth="28"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        </>
+      );
+
+    case 'chevron-blueprint':
+      return (
+        <>
+          <rect width="512" height="512" rx="136" fill="#1E3A8A" />
+          {[128, 256, 384].map((p) => (
+            <React.Fragment key={p}>
+              <line x1={p} y1="24" x2={p} y2="488" stroke="rgba(255,255,255,0.14)" strokeWidth="3" />
+              <line x1="24" y1={p} x2="488" y2={p} stroke="rgba(255,255,255,0.14)" strokeWidth="3" />
+            </React.Fragment>
+          ))}
+          <rect
+            x="64"
+            y="64"
+            width="384"
+            height="384"
+            rx="16"
+            stroke="rgba(125,211,252,0.5)"
+            strokeWidth="6"
+          />
+          <path
+            d="M150 162 L256 286 L362 162"
+            stroke="#FFFFFF"
+            strokeWidth="28"
+            strokeLinecap="square"
+            strokeLinejoin="miter"
+          />
+          <path
+            d="M178 258 L256 350 L334 258"
+            stroke="#7DD3FC"
+            strokeWidth="24"
+            strokeLinecap="square"
+            strokeLinejoin="miter"
+          />
+        </>
+      );
+
+    case 'chevron-clay':
+      return (
+        <>
+          <rect width="512" height="512" rx="136" fill="#F5EFE6" />
+          <path
+            d="M150 162 L256 286 L362 162"
+            stroke="#1E293B"
+            strokeWidth="34"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+          <path
+            d="M178 258 L256 350 L334 258"
+            stroke="#EA580C"
+            strokeWidth="29"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        </>
+      );
+
+    case 'chevron-prism':
+      return (
+        <>
+          <rect width="512" height="512" rx="136" fill="#0F172A" />
+          <polygon points="138,152 176,152 256,252 256,296" fill="#F8FAFC" />
+          <polygon points="374,152 336,152 256,252 256,296" fill="#94A3B8" />
+          <polygon points="166,249 200,249 256,320 256,362" fill="#38BDF8" />
+          <polygon points="346,249 312,249 256,320 256,362" fill="#0284C7" />
+        </>
+      );
+
+    case 'chevron-ink':
+      return (
+        <>
+          <rect width="512" height="512" rx="136" fill="#FAF7F2" />
+          <polygon points="137,156 173,148 256,262 339,148 375,156 256,304" fill="#111827" />
+          <polygon points="170,256 198,248 256,324 314,248 342,256 256,364" fill="#2563EB" />
+          <circle cx="256" cy="130" r="15" fill="#DC2626" />
         </>
       );
   }
@@ -350,6 +631,7 @@ export const VibeMark: React.FC<{
   logoId?: VibeLogoId;
 }> = ({ size = 36, className = '', logoId }) => {
   const [activeLogoId] = useVibeLogoId();
+  const uid = useId().replace(/[^a-zA-Z0-9_-]/g, '');
   const resolvedId = logoId || activeLogoId;
 
   return (
@@ -362,7 +644,7 @@ export const VibeMark: React.FC<{
       className={`shrink-0 ${className}`}
       aria-hidden="true"
     >
-      {renderLogoArtwork(resolvedId)}
+      {renderChevronArtwork(resolvedId, uid)}
     </svg>
   );
 };

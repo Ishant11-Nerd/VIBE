@@ -9,11 +9,16 @@ import {
   query,
   where,
 } from 'firebase/firestore';
-import { auth, db, handleFirestoreError, OperationType } from '../lib/firebase';
+import { auth, db, firebaseProjectConfig, handleFirestoreError, OperationType } from '../lib/firebase';
 import { applyThemeToDocument, DEFAULT_CUSTOM_THEME, ThemePalette } from '../lib/themes';
 import { playNotificationChime, triggerHaptic } from '../lib/media';
 import { sendAppNotification } from '../lib/notifications';
-import { fetchUserProfilesBatch, updatePresence, updatePrivateSettings } from '../lib/vibeService';
+import {
+  fetchUserProfilesBatch,
+  sendPresenceKeepalive,
+  updatePresence,
+  updatePrivateSettings,
+} from '../lib/vibeService';
 import {
   CallSession,
   ColorMode,
@@ -116,6 +121,7 @@ export const VibeProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const lastConvTimestampRef = useRef<Record<string, number>>({});
   const seenStatusIdsRef = useRef<Set<string> | null>(null);
   const seenRequestIdsRef = useRef<Set<string> | null>(null);
+  const presenceTokenRef = useRef<string | null>(null);
 
   const notify = useCallback((message: string, tone: ToastItem['tone'] = 'info') => {
     const id = `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
@@ -223,61 +229,129 @@ export const VibeProvider: React.FC<{ children: React.ReactNode }> = ({ children
     };
   }, [authReady, uid, isVerified]);
 
-  // Tick every 15s so stale online indicators expire promptly on screen
+  // Tick every 5s so Online -> Last seen Xm ago updates smoothly in real time
   useEffect(() => {
-    const timer = window.setInterval(() => setPresenceNow(Date.now()), 15_000);
+    const timer = window.setInterval(() => setPresenceNow(Date.now()), 5_000);
     return () => window.clearInterval(timer);
   }, []);
 
-  // Presence lifecycle with 30s foreground heartbeat + reliable offline transitions
+  // Keep fresh Firebase ID token cached for keepalive & native Android onStop offline sync
+  useEffect(() => {
+    const bridge = (
+      window as unknown as {
+        VibeAndroidBridge?: {
+          setPresenceCredentials?: (
+            projectId: string,
+            databaseId: string,
+            uid: string,
+            idToken: string
+          ) => void;
+          clearPresenceCredentials?: () => void;
+        };
+      }
+    ).VibeAndroidBridge;
+
+    if (!firebaseUser || !uid || !profile) {
+      presenceTokenRef.current = null;
+      try {
+        bridge?.clearPresenceCredentials?.();
+      } catch {
+        // Ignore bridge cleanup error
+      }
+      return;
+    }
+
+    let cancelled = false;
+    const syncToken = async () => {
+      try {
+        const token = await firebaseUser.getIdToken();
+        if (cancelled) return;
+        presenceTokenRef.current = token;
+        bridge?.setPresenceCredentials?.(
+          firebaseProjectConfig.projectId,
+          firebaseProjectConfig.firestoreDatabaseId || '(default)',
+          uid,
+          token
+        );
+      } catch {
+        // Ignore transient token fetch errors
+      }
+    };
+
+    void syncToken();
+    const refreshTimer = window.setInterval(() => void syncToken(), 10 * 60_000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(refreshTimer);
+    };
+  }, [firebaseUser, uid, !!profile]);
+
+  // Instant presence lifecycle: 12s foreground heartbeat + immediate keepalive REST commit on background/close
   useEffect(() => {
     if (!uid || !profile) return;
 
-    const pushPresence = (online: boolean) => {
-      void updatePresence(uid, online);
+    const markOnline = () => {
+      if (document.visibilityState === 'visible' && navigator.onLine) {
+        void updatePresence(uid, true);
+      }
     };
 
-    pushPresence(document.visibilityState === 'visible' && navigator.onLine);
+    const markOfflineInstant = () => {
+      sendPresenceKeepalive(uid, false, presenceTokenRef.current);
+      void updatePresence(uid, false);
+    };
+
+    if (document.visibilityState === 'visible' && navigator.onLine) {
+      void updatePresence(uid, true);
+    } else {
+      markOfflineInstant();
+    }
 
     const heartbeat = window.setInterval(() => {
       if (document.visibilityState === 'visible' && navigator.onLine) {
-        pushPresence(true);
+        void updatePresence(uid, true);
       }
-    }, 30_000);
+    }, 12_000);
 
     const handleVisibility = () => {
-      pushPresence(document.visibilityState === 'visible' && navigator.onLine);
-    };
-    const handleOffline = () => {
-      pushPresence(false);
-    };
-    const handleOnline = () => {
-      if (document.visibilityState === 'visible') {
-        pushPresence(true);
+      if (document.visibilityState === 'visible' && navigator.onLine) {
+        void updatePresence(uid, true);
+      } else {
+        markOfflineInstant();
       }
     };
-    const handlePageShow = () => {
-      if (document.visibilityState === 'visible' && navigator.onLine) {
-        pushPresence(true);
+
+    const handleNativeLifecycle = (ev: Event) => {
+      const state = (ev as CustomEvent<string>).detail;
+      if (state === 'active') {
+        markOnline();
+      } else if (state === 'background') {
+        markOfflineInstant();
       }
     };
 
     document.addEventListener('visibilitychange', handleVisibility);
-    window.addEventListener('pagehide', handleOffline);
-    window.addEventListener('beforeunload', handleOffline);
-    window.addEventListener('offline', handleOffline);
-    window.addEventListener('online', handleOnline);
-    window.addEventListener('pageshow', handlePageShow);
+    document.addEventListener('freeze', markOfflineInstant);
+    window.addEventListener('pagehide', markOfflineInstant);
+    window.addEventListener('beforeunload', markOfflineInstant);
+    window.addEventListener('offline', markOfflineInstant);
+    window.addEventListener('online', markOnline);
+    window.addEventListener('pageshow', markOnline);
+    window.addEventListener('focus', markOnline);
+    window.addEventListener('vibe-app-lifecycle', handleNativeLifecycle as EventListener);
 
     return () => {
       window.clearInterval(heartbeat);
       document.removeEventListener('visibilitychange', handleVisibility);
-      window.removeEventListener('pagehide', handleOffline);
-      window.removeEventListener('beforeunload', handleOffline);
-      window.removeEventListener('offline', handleOffline);
-      window.removeEventListener('online', handleOnline);
-      window.removeEventListener('pageshow', handlePageShow);
-      pushPresence(false);
+      document.removeEventListener('freeze', markOfflineInstant);
+      window.removeEventListener('pagehide', markOfflineInstant);
+      window.removeEventListener('beforeunload', markOfflineInstant);
+      window.removeEventListener('offline', markOfflineInstant);
+      window.removeEventListener('online', markOnline);
+      window.removeEventListener('pageshow', markOnline);
+      window.removeEventListener('focus', markOnline);
+      window.removeEventListener('vibe-app-lifecycle', handleNativeLifecycle as EventListener);
+      markOfflineInstant();
     };
   }, [uid, !!profile]);
 
@@ -399,22 +473,35 @@ export const VibeProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return unsub;
   }, [authReady, uid, !!profile, ensureProfilesLoaded, settings?.notificationsEnabled, settings?.soundEnabled, settings?.vibrationEnabled, settings?.loveSoundEnabled, settings?.showMessagePreview]);
 
-  // Real-time per-document presence listeners for active friends & direct chat peers (respects users get-only rules)
+  // Real-time per-document presence listeners for active chat peer, direct chats & friends
   const watchedPeerKey = useMemo(() => {
     if (!uid) return '';
-    const peerSet = new Set<string>();
+    const ordered: string[] = [];
+    const seen = new Set<string>();
+    const addPeer = (peerUid?: string) => {
+      if (peerUid && peerUid !== uid && !seen.has(peerUid)) {
+        seen.add(peerUid);
+        ordered.push(peerUid);
+      }
+    };
+
+    // Prioritize currently opened chat peer first so it is always live-subscribed
+    if (activeConversationId) {
+      const activeConv = conversations.find((c) => c.id === activeConversationId);
+      if (activeConv?.type === 'direct') {
+        addPeer(activeConv.memberIds.find((m) => m !== uid));
+      }
+    }
     for (const conv of conversations) {
       if (conv.type === 'direct') {
-        const other = conv.memberIds.find((m) => m !== uid);
-        if (other) peerSet.add(other);
+        addPeer(conv.memberIds.find((m) => m !== uid));
       }
     }
     for (const f of friends) {
-      const other = f.userA === uid ? f.userB : f.userA;
-      if (other) peerSet.add(other);
+      addPeer(f.userA === uid ? f.userB : f.userA);
     }
-    return Array.from(peerSet).sort().slice(0, 20).join(',');
-  }, [uid, conversations, friends]);
+    return ordered.slice(0, 20).sort().join(',');
+  }, [uid, activeConversationId, conversations, friends]);
 
   useEffect(() => {
     if (!uid || !watchedPeerKey) return;
@@ -640,9 +727,21 @@ export const VibeProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, [authReady, uid, !!profile, ensureProfilesLoaded, notify, settings?.notificationsEnabled, settings?.soundEnabled, settings?.vibrationEnabled, settings?.showMessagePreview]);
 
   const logout = useCallback(async () => {
+    const bridge = (
+      window as unknown as {
+        VibeAndroidBridge?: { clearPresenceCredentials?: () => void };
+      }
+    ).VibeAndroidBridge;
+    try {
+      bridge?.clearPresenceCredentials?.();
+    } catch {
+      // Ignore bridge errors
+    }
     if (uid) {
+      sendPresenceKeepalive(uid, false, presenceTokenRef.current);
       await updatePresence(uid, false);
     }
+    presenceTokenRef.current = null;
     setActiveThemeOverride(null);
     await signOut(auth);
   }, [uid]);

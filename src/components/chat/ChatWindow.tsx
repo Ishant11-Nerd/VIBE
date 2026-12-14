@@ -956,7 +956,7 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
                   ) : isOtherOnline ? (
                     'Online now'
                   ) : otherProfile?.showLastSeen && otherProfile?.lastSeen ? (
-                    `Last seen ${formatLastSeen(otherProfile.lastSeen)}`
+                    `Last seen ${formatLastSeen(otherProfile.lastSeen, presenceNow)}`
                   ) : (
                     `@${otherProfile?.username || 'friend'}`
                   )}

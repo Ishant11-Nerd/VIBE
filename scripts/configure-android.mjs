@@ -14,7 +14,25 @@ if (!fs.existsSync(androidDir)) {
   process.exit(1);
 }
 
-// 1. Patch AndroidManifest.xml with required messaging, media, call & keyboard permissions
+const CHEVRON_LAUNCHER_STYLES = [
+  { id: 'chevron-classic', alias: 'LauncherChevronClassic', icon: 'ic_vibe_chevron_classic', isDefault: true },
+  { id: 'chevron-neon', alias: 'LauncherChevronNeon', icon: 'ic_vibe_chevron_neon', isDefault: false },
+  { id: 'chevron-gold', alias: 'LauncherChevronGold', icon: 'ic_vibe_chevron_gold', isDefault: false },
+  { id: 'chevron-glass', alias: 'LauncherChevronGlass', icon: 'ic_vibe_chevron_glass', isDefault: false },
+  { id: 'chevron-sunset', alias: 'LauncherChevronSunset', icon: 'ic_vibe_chevron_sunset', isDefault: false },
+  { id: 'chevron-emerald', alias: 'LauncherChevronEmerald', icon: 'ic_vibe_chevron_emerald', isDefault: false },
+  { id: 'chevron-rose', alias: 'LauncherChevronRose', icon: 'ic_vibe_chevron_rose', isDefault: false },
+  { id: 'chevron-ocean', alias: 'LauncherChevronOcean', icon: 'ic_vibe_chevron_ocean', isDefault: false },
+  { id: 'chevron-swiss', alias: 'LauncherChevronSwiss', icon: 'ic_vibe_chevron_swiss', isDefault: false },
+  { id: 'chevron-aurora', alias: 'LauncherChevronAurora', icon: 'ic_vibe_chevron_aurora', isDefault: false },
+  { id: 'chevron-retro', alias: 'LauncherChevronRetro', icon: 'ic_vibe_chevron_retro', isDefault: false },
+  { id: 'chevron-blueprint', alias: 'LauncherChevronBlueprint', icon: 'ic_vibe_chevron_blueprint', isDefault: false },
+  { id: 'chevron-clay', alias: 'LauncherChevronClay', icon: 'ic_vibe_chevron_clay', isDefault: false },
+  { id: 'chevron-prism', alias: 'LauncherChevronPrism', icon: 'ic_vibe_chevron_prism', isDefault: false },
+  { id: 'chevron-ink', alias: 'LauncherChevronInk', icon: 'ic_vibe_chevron_ink', isDefault: false },
+];
+
+// 1. Patch AndroidManifest.xml with permissions, keyboard resize, auth deep-link & 15 dynamic Chevron launcher aliases
 function patchManifest() {
   if (!fs.existsSync(manifestPath)) {
     throw new Error(`AndroidManifest.xml not found at ${manifestPath}`);
@@ -56,7 +74,7 @@ function patchManifest() {
     );
   }
 
-  // Register com.vibe.messaging://auth-callback deep link so Chrome returns to VIBE after Google Sign-In
+  // Register com.vibe.messaging://auth-callback deep link on MainActivity so Chrome always returns cleanly
   if (!xml.includes('android:host="auth-callback"')) {
     const deepLinkFilter = `            <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
@@ -68,17 +86,47 @@ function patchManifest() {
     xml = xml.replace('</activity>', deepLinkFilter);
   }
 
+  // Move MAIN/LAUNCHER intent-filter into 15 selectable <activity-alias> entries for live homescreen icon switching
+  if (!xml.includes('LauncherChevronClassic')) {
+    xml = xml.replace(
+      /\s*<intent-filter>\s*<action android:name="android\.intent\.action\.MAIN"\s*\/>\s*<category android:name="android\.intent\.category\.LAUNCHER"\s*\/>\s*<\/intent-filter>/,
+      ''
+    );
+
+    const aliasBlocks = CHEVRON_LAUNCHER_STYLES.map(
+      (s) => `
+        <activity-alias
+            android:name=".${s.alias}"
+            android:enabled="${s.isDefault ? 'true' : 'false'}"
+            android:exported="true"
+            android:icon="@mipmap/${s.icon}"
+            android:roundIcon="@mipmap/${s.icon}"
+            android:label="@string/title_activity_main"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>`
+    ).join('\n');
+
+    xml = xml.replace('</activity>', `</activity>\n${aliasBlocks}`);
+  }
+
   fs.writeFileSync(manifestPath, xml, 'utf8');
-  console.log('✓ Patched AndroidManifest.xml permissions, keyboard resize & auth deep-link');
+  console.log('✓ Patched AndroidManifest.xml permissions, auth deep-link & 15 Chevron launcher aliases');
 }
 
-// 2. Patch MainActivity.java for VIBE dark bars, Google Auth bridge & native Android notifications
-// Note: Capacitor 7's built-in BridgeWebChromeClient already handles WebRTC camera/mic
-// permission prompts and <input type="file"> pickers natively.
+// 2. Patch MainActivity.java for VIBE dark bars, Google Auth bridge, native notifications,
+//    live homescreen icon switching, and instant onStop/onStart Firestore presence sync.
 function patchMainActivity() {
   const javaDir = path.join(mainDir, 'java', 'com', 'vibe', 'messaging');
   const mainActivityPath = path.join(javaDir, 'MainActivity.java');
   fs.mkdirSync(javaDir, { recursive: true });
+
+  const aliasMapInit = CHEVRON_LAUNCHER_STYLES.map(
+    (s) => `        LAUNCHER_ALIASES.put("${s.id}", "com.vibe.messaging.${s.alias}");`
+  ).join('\n');
 
   const javaSource = `package com.vibe.messaging;
 
@@ -86,6 +134,7 @@ import android.Manifest;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
+import android.content.ComponentName;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
@@ -101,8 +150,12 @@ import androidx.core.app.NotificationManagerCompat;
 import androidx.core.content.ContextCompat;
 import androidx.core.view.WindowCompat;
 import com.getcapacitor.BridgeActivity;
+import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 
 public class MainActivity extends BridgeActivity {
@@ -114,12 +167,24 @@ public class MainActivity extends BridgeActivity {
     private static final int REQ_POST_NOTIFICATIONS = 9001;
     private static final String PREFS_NAME = "vibe_android_prefs";
     private static final String KEY_NOTIF_ASKED = "notif_permission_asked";
+    private static final String KEY_ACTIVE_LOGO = "active_chevron_logo_id";
+    private static final String DEFAULT_LOGO_ID = "chevron-classic";
     private static final String CHANNEL_MESSAGES = "vibe_messages";
     private static final String CHANNEL_UPDATES = "vibe_updates";
+
+    private static final Map<String, String> LAUNCHER_ALIASES = new LinkedHashMap<>();
+    static {
+${aliasMapInit}
+    }
 
     private final Object authLock = new Object();
     private String pendingAuthFragment = null;
     private final AtomicInteger notificationIdSeq = new AtomicInteger(1000);
+
+    private volatile String presenceProjectId = null;
+    private volatile String presenceDatabaseId = null;
+    private volatile String presenceUid = null;
+    private volatile String presenceIdToken = null;
 
     private final class VibeAndroidBridge {
         @JavascriptInterface
@@ -183,6 +248,152 @@ public class MainActivity extends BridgeActivity {
         public void showLocalNotification(final String title, final String body, final String channelType) {
             runOnUiThread(() -> postNativeNotification(title, body, channelType));
         }
+
+        @JavascriptInterface
+        public boolean setAppLauncherIcon(final String logoId) {
+            return switchLauncherIcon(logoId);
+        }
+
+        @JavascriptInterface
+        public String getAppLauncherIcon() {
+            SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+            String saved = prefs.getString(KEY_ACTIVE_LOGO, DEFAULT_LOGO_ID);
+            return LAUNCHER_ALIASES.containsKey(saved) ? saved : DEFAULT_LOGO_ID;
+        }
+
+        @JavascriptInterface
+        public void setPresenceCredentials(
+            final String projectId,
+            final String databaseId,
+            final String uid,
+            final String idToken
+        ) {
+            presenceProjectId = sanitizeField(projectId);
+            presenceDatabaseId = sanitizeField(databaseId);
+            presenceUid = sanitizeField(uid);
+            presenceIdToken = idToken != null ? idToken.trim() : null;
+        }
+
+        @JavascriptInterface
+        public void clearPresenceCredentials() {
+            presenceProjectId = null;
+            presenceDatabaseId = null;
+            presenceUid = null;
+            presenceIdToken = null;
+        }
+    }
+
+    private static String sanitizeField(final String raw) {
+        if (raw == null) return null;
+        String clean = raw.replaceAll("[^a-zA-Z0-9._()\\-]", "");
+        return clean.isEmpty() ? null : clean;
+    }
+
+    private boolean switchLauncherIcon(final String rawLogoId) {
+        final String targetId = (rawLogoId != null && LAUNCHER_ALIASES.containsKey(rawLogoId))
+            ? rawLogoId
+            : DEFAULT_LOGO_ID;
+        final String targetAlias = LAUNCHER_ALIASES.get(targetId);
+        if (targetAlias == null) {
+            return false;
+        }
+        try {
+            PackageManager pm = getApplicationContext().getPackageManager();
+            String pkg = getApplicationContext().getPackageName();
+
+            // Enable the newly selected alias FIRST so the launcher never loses the app icon
+            pm.setComponentEnabledSetting(
+                new ComponentName(pkg, targetAlias),
+                PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
+                PackageManager.DONT_KILL_APP
+            );
+
+            for (Map.Entry<String, String> entry : LAUNCHER_ALIASES.entrySet()) {
+                if (!entry.getKey().equals(targetId)) {
+                    pm.setComponentEnabledSetting(
+                        new ComponentName(pkg, entry.getValue()),
+                        PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+                        PackageManager.DONT_KILL_APP
+                    );
+                }
+            }
+
+            SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+            prefs.edit().putString(KEY_ACTIVE_LOGO, targetId).apply();
+            return true;
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    private void sendNativePresenceSync(final boolean isOnline) {
+        final String projectId = presenceProjectId;
+        final String databaseId = presenceDatabaseId;
+        final String uid = presenceUid;
+        final String token = presenceIdToken;
+        if (projectId == null || databaseId == null || uid == null || token == null || token.isEmpty()) {
+            return;
+        }
+
+        new Thread(() -> {
+            HttpURLConnection conn = null;
+            try {
+                String endpoint =
+                    "https://firestore.googleapis.com/v1/projects/"
+                        + Uri.encode(projectId)
+                        + "/databases/"
+                        + Uri.encode(databaseId)
+                        + "/documents:commit";
+                String docName =
+                    "projects/" + projectId + "/databases/" + databaseId + "/documents/users/" + uid;
+                String jsonBody =
+                    "{\\"writes\\":[{\\"update\\":{\\"name\\":\\""
+                        + docName
+                        + "\\",\\"fields\\":{\\"isOnline\\":{\\"booleanValue\\":"
+                        + (isOnline ? "true" : "false")
+                        + "}}},\\"updateMask\\":{\\"fieldPaths\\":[\\"isOnline\\"]},"
+                        + "\\"updateTransforms\\":["
+                        + "{\\"fieldPath\\":\\"lastSeen\\",\\"setToServerValue\\":\\"REQUEST_TIME\\"},"
+                        + "{\\"fieldPath\\":\\"updatedAt\\",\\"setToServerValue\\":\\"REQUEST_TIME\\"}"
+                        + "]}]}";
+
+                URL url = new URL(endpoint);
+                conn = (HttpURLConnection) url.openConnection();
+                conn.setRequestMethod("POST");
+                conn.setConnectTimeout(3000);
+                conn.setReadTimeout(3000);
+                conn.setDoOutput(true);
+                conn.setRequestProperty("Authorization", "Bearer " + token);
+                conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
+
+                byte[] payload = jsonBody.getBytes(StandardCharsets.UTF_8);
+                conn.setFixedLengthStreamingMode(payload.length);
+                try (OutputStream os = conn.getOutputStream()) {
+                    os.write(payload);
+                    os.flush();
+                }
+                conn.getResponseCode();
+            } catch (Exception ignored) {
+                // Best-effort instant presence commit
+            } finally {
+                if (conn != null) {
+                    conn.disconnect();
+                }
+            }
+        }, "VibeNativePresenceSync").start();
+    }
+
+    private void dispatchLifecycleEvent(final String state) {
+        if (getBridge() == null || getBridge().getWebView() == null) {
+            return;
+        }
+        final String safeState = "active".equals(state) ? "active" : "background";
+        final String js = "window.dispatchEvent(new CustomEvent('vibe-app-lifecycle', { detail: '" + safeState + "' }));";
+        runOnUiThread(() -> {
+            if (getBridge() != null && getBridge().getWebView() != null) {
+                getBridge().getWebView().evaluateJavascript(js, null);
+            }
+        });
     }
 
     private String resolveNotificationPermissionStatus() {
@@ -244,7 +455,10 @@ public class MainActivity extends BridgeActivity {
         final String safeBody = (body != null && !body.trim().isEmpty()) ? body.trim() : "New activity on VIBE";
         final String channelId = "update".equals(channelType) ? CHANNEL_UPDATES : CHANNEL_MESSAGES;
 
-        Intent launchIntent = new Intent(this, MainActivity.class);
+        Intent launchIntent = getPackageManager().getLaunchIntentForPackage(getPackageName());
+        if (launchIntent == null) {
+            launchIntent = new Intent(this, MainActivity.class);
+        }
         launchIntent.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
         int pendingFlags = PendingIntent.FLAG_UPDATE_CURRENT;
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
@@ -349,6 +563,26 @@ public class MainActivity extends BridgeActivity {
     }
 
     @Override
+    public void onStart() {
+        super.onStart();
+        sendNativePresenceSync(true);
+        dispatchLifecycleEvent("active");
+    }
+
+    @Override
+    public void onStop() {
+        sendNativePresenceSync(false);
+        dispatchLifecycleEvent("background");
+        super.onStop();
+    }
+
+    @Override
+    public void onDestroy() {
+        sendNativePresenceSync(false);
+        super.onDestroy();
+    }
+
+    @Override
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
         if (requestCode == REQ_POST_NOTIFICATIONS) {
@@ -413,18 +647,14 @@ public class MainActivity extends BridgeActivity {
 `;
 
   fs.writeFileSync(mainActivityPath, javaSource, 'utf8');
-  console.log('✓ Configured MainActivity.java with Google Auth bridge, native notifications & dark theme');
+  console.log('✓ Configured MainActivity.java with dynamic Chevron icons, instant presence & notifications');
 }
 
-// 3. Copy VIBE icons into Android mipmap launcher directories
+// 3. Copy VIBE default icon + all 15 Chevron art-style launcher icons into Android mipmap directories
 function copyLauncherIcons() {
   const icon512 = path.join(rootDir, 'public', 'pwa-512x512.png');
   const icon192 = path.join(rootDir, 'public', 'pwa-192x192.png');
   const sourceIcon = fs.existsSync(icon512) ? icon512 : icon192;
-  if (!fs.existsSync(sourceIcon)) {
-    console.warn('! No VIBE PNG icon found in public/, keeping default Capacitor launcher icon.');
-    return;
-  }
 
   const mipmapDirs = fs
     .readdirSync(resDir, { withFileTypes: true })
@@ -432,21 +662,38 @@ function copyLauncherIcons() {
     .map((d) => path.join(resDir, d.name));
 
   let copied = 0;
-  for (const dir of mipmapDirs) {
-    for (const targetName of ['ic_launcher.png', 'ic_launcher_round.png', 'ic_launcher_foreground.png']) {
-      const targetPath = path.join(dir, targetName);
-      if (fs.existsSync(targetPath)) {
-        fs.copyFileSync(sourceIcon, targetPath);
-        copied++;
+  if (fs.existsSync(sourceIcon)) {
+    for (const dir of mipmapDirs) {
+      for (const targetName of ['ic_launcher.png', 'ic_launcher_round.png', 'ic_launcher_foreground.png']) {
+        const targetPath = path.join(dir, targetName);
+        if (fs.existsSync(targetPath)) {
+          fs.copyFileSync(sourceIcon, targetPath);
+          copied++;
+        }
       }
     }
   }
-  console.log(`✓ Installed VIBE launcher icon across ${copied} mipmap assets`);
+
+  // Install all 15 dynamic Chevron art-style icons into res/mipmap-xxxhdpi/
+  const chevronIconsDir = path.join(rootDir, 'scripts', 'android-icons');
+  const xxxhdpiDir = path.join(resDir, 'mipmap-xxxhdpi');
+  fs.mkdirSync(xxxhdpiDir, { recursive: true });
+  let styleCopied = 0;
+  for (const style of CHEVRON_LAUNCHER_STYLES) {
+    const src = path.join(chevronIconsDir, `${style.icon}.png`);
+    if (fs.existsSync(src)) {
+      fs.copyFileSync(src, path.join(xxxhdpiDir, `${style.icon}.png`));
+      styleCopied++;
+    } else if (fs.existsSync(sourceIcon)) {
+      fs.copyFileSync(sourceIcon, path.join(xxxhdpiDir, `${style.icon}.png`));
+      styleCopied++;
+    }
+  }
+
+  console.log(`✓ Installed default launcher icon (${copied} mipmaps) + ${styleCopied} dynamic Chevron styles`);
 }
 
 // 4. Configure dark splash/theme colors in res/values/colors.xml and ic_launcher_background.xml
-// Note: Capacitor 7 already ships res/values/ic_launcher_background.xml, so defining
-// ic_launcher_background inside colors.xml causes a duplicate resource build error.
 function patchColorsXml() {
   const valuesDir = path.join(resDir, 'values');
   fs.mkdirSync(valuesDir, { recursive: true });
@@ -464,7 +711,7 @@ function patchColorsXml() {
   const launcherBgPath = path.join(valuesDir, 'ic_launcher_background.xml');
   const launcherBgXml = `<?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="ic_launcher_background">#0b0f19</color>
+    <color name="ic_launcher_background">#18181b</color>
 </resources>
 `;
   fs.writeFileSync(launcherBgPath, launcherBgXml, 'utf8');
@@ -478,14 +725,12 @@ function patchBuildGradle() {
   }
   let gradle = fs.readFileSync(buildGradlePath, 'utf8');
 
-  // Dynamic CI versionCode & versionName
   const versionCode = Number.parseInt(process.env.VIBE_VERSION_CODE || process.env.GITHUB_RUN_NUMBER || '1', 10) || 1;
   const versionName = (process.env.VIBE_VERSION_NAME || '1.0.0').replace(/[^0-9A-Za-z._-]/g, '');
 
   gradle = gradle.replace(/versionCode\s+\d+/, `versionCode ${versionCode}`);
   gradle = gradle.replace(/versionName\s+"[^"]*"/, `versionName "${versionName}"`);
 
-  // Inject optional env-var based release signing block (idempotent)
   if (!gradle.includes('VIBE_KEYSTORE_FILE')) {
     gradle = gradle.replace(
       /    buildTypes\s*\{\s*release\s*\{/,
