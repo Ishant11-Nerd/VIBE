@@ -27,6 +27,23 @@ interface FriendsViewProps {
   onOpenChat: (conversationId: string) => void;
 }
 
+const PUBLIC_FALLBACK_ORIGIN =
+  'https://ais-pre-tuqr5hqnvom5i6pxbuqhyc-729027538399.asia-southeast1.run.app';
+
+function getPublicInviteOrigin(): string {
+  const envOrigin = (import.meta.env.VITE_WEB_AUTH_URL as string | undefined)?.trim();
+  if (envOrigin && /^https:\/\/(?!localhost\b|127\.0\.0\.1\b)/i.test(envOrigin)) {
+    return envOrigin.replace(/\/+$/, '');
+  }
+  if (
+    typeof window !== 'undefined' &&
+    /^https:\/\/(?!localhost\b|127\.0\.0\.1\b)/i.test(window.location.origin)
+  ) {
+    return window.location.origin.replace(/\/+$/, '');
+  }
+  return PUBLIC_FALLBACK_ORIGIN;
+}
+
 export const FriendsView: React.FC<FriendsViewProps> = ({ onOpenChat }) => {
   const {
     profile,
@@ -46,17 +63,48 @@ export const FriendsView: React.FC<FriendsViewProps> = ({ onOpenChat }) => {
   const [searchResult, setSearchResult] = useState<UserProfile | null>(null);
   const [searchNotFound, setSearchNotFound] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
+  const [inviteProfile, setInviteProfile] = useState<UserProfile | null>(null);
+  const [inviteLoading, setInviteLoading] = useState(false);
+  const [inviteNotFound, setInviteNotFound] = useState(false);
+  const [sendingUid, setSendingUid] = useState<string | null>(null);
 
   const inviteUrl = profile
-    ? `${window.location.origin}/?invite=${encodeURIComponent(profile.username)}`
+    ? `${getPublicInviteOrigin()}/?invite=${encodeURIComponent(profile.username)}`
     : '';
 
   useEffect(() => {
-    if (inviteUsername && profile && inviteUsername !== profile.username) {
-      setQueryText(inviteUsername);
-      void runLookup(inviteUsername);
+    if (!inviteUsername || !profile) {
+      setInviteProfile(null);
+      setInviteNotFound(false);
+      return;
     }
-  }, [inviteUsername, profile?.username]);
+    if (inviteUsername === profile.username) {
+      clearInviteUsername();
+      return;
+    }
+    let cancelled = false;
+    setInviteLoading(true);
+    setInviteNotFound(false);
+    setInviteProfile(null);
+    void lookupUserByUsername(inviteUsername)
+      .then((found) => {
+        if (cancelled) return;
+        if (found) {
+          setInviteProfile(found);
+        } else {
+          setInviteNotFound(true);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setInviteNotFound(true);
+      })
+      .finally(() => {
+        if (!cancelled) setInviteLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [inviteUsername, profile?.username, clearInviteUsername]);
 
   const runLookup = async (raw: string) => {
     const trimmed = raw.trim();
@@ -85,12 +133,34 @@ export const FriendsView: React.FC<FriendsViewProps> = ({ onOpenChat }) => {
 
   const handleSendRequest = async (target: UserProfile) => {
     if (!profile) return;
+    setSendingUid(target.uid);
     try {
-      await sendFriendRequest(profile, target);
-      notify(`Friend request sent to @${target.username}`, 'success');
+      const outcome = await sendFriendRequest(profile, target);
+      if (outcome === 'accepted') {
+        notify(`You and @${target.username} are now friends`, 'success');
+      } else {
+        notify(`Friend request sent to @${target.username}`, 'success');
+      }
       if (inviteUsername === target.username) clearInviteUsername();
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Could not send request.', 'error');
+    } finally {
+      setSendingUid(null);
+    }
+  };
+
+  const handleAcceptIncoming = async (targetUid: string, targetUsername: string) => {
+    const req = incomingRequests.find((r) => r.fromUid === targetUid);
+    if (!req) return;
+    setSendingUid(targetUid);
+    try {
+      await respondToFriendRequest(req, 'accepted');
+      notify(`You and @${targetUsername} are now friends`, 'success');
+      if (inviteUsername === targetUsername) clearInviteUsername();
+    } catch {
+      notify('Could not accept friend request.', 'error');
+    } finally {
+      setSendingUid(null);
     }
   };
 
@@ -98,6 +168,7 @@ export const FriendsView: React.FC<FriendsViewProps> = ({ onOpenChat }) => {
     if (!profile) return;
     try {
       const convId = await openOrCreateDirectConversation(profile, target);
+      if (inviteUsername === target.username) clearInviteUsername();
       onOpenChat(convId);
     } catch {
       notify('Could not open conversation.', 'error');
@@ -144,7 +215,88 @@ export const FriendsView: React.FC<FriendsViewProps> = ({ onOpenChat }) => {
   const isAlreadyFriend = (uid: string) =>
     friends.some((f) => f.uids.includes(uid));
 
+  const getIncomingRequestFrom = (uid: string) =>
+    incomingRequests.find((r) => r.fromUid === uid);
+
+  const hasOutgoingRequestTo = (uid: string) =>
+    outgoingRequests.some((r) => r.toUid === uid);
+
+  const renderUserActions = (target: UserProfile) => {
+    if (!profile) return null;
+    if (target.uid === profile.uid) {
+      return <span className="text-xs text-[var(--vibe-text-muted)]">You</span>;
+    }
+    if (isAlreadyFriend(target.uid)) {
+      return (
+        <button
+          type="button"
+          onClick={() => void handleStartDirectChat(target)}
+          className="h-9 px-3 rounded-xl text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+          style={{
+            backgroundColor: 'var(--vibe-accent)',
+            color: 'var(--vibe-accent-text)',
+          }}
+        >
+          <MessageCircle className="w-3.5 h-3.5" />
+          Message
+        </button>
+      );
+    }
+    if (getIncomingRequestFrom(target.uid)) {
+      return (
+        <button
+          type="button"
+          disabled={sendingUid === target.uid}
+          onClick={() => void handleAcceptIncoming(target.uid, target.username)}
+          className="h-9 px-3 rounded-xl text-xs font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+          style={{
+            backgroundColor: 'var(--vibe-accent)',
+            color: 'var(--vibe-accent-text)',
+          }}
+        >
+          <Check className="w-3.5 h-3.5" />
+          Accept Request
+        </button>
+      );
+    }
+    if (hasOutgoingRequestTo(target.uid)) {
+      return (
+        <span className="h-9 px-3 rounded-xl border border-[var(--vibe-border)] text-xs font-semibold text-[var(--vibe-text-muted)] inline-flex items-center gap-1.5">
+          <Check className="w-3.5 h-3.5" />
+          Request Sent
+        </span>
+      );
+    }
+    return (
+      <>
+        <button
+          type="button"
+          disabled={sendingUid === target.uid}
+          onClick={() => void handleSendRequest(target)}
+          className="h-9 px-3 rounded-xl text-xs font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+          style={{
+            backgroundColor: 'var(--vibe-accent)',
+            color: 'var(--vibe-accent-text)',
+          }}
+        >
+          <UserPlus className="w-3.5 h-3.5" />
+          {sendingUid === target.uid ? 'Sending...' : 'Add Friend'}
+        </button>
+        {target.whoCanMessage === 'everyone' && (
+          <button
+            type="button"
+            onClick={() => void handleStartDirectChat(target)}
+            className="h-9 px-2.5 rounded-xl text-xs font-medium border border-[var(--vibe-border)] hover:bg-[var(--vibe-surface-elevated)] cursor-pointer"
+          >
+            Chat
+          </button>
+        )}
+      </>
+    );
+  };
+
   const searchResultOnline = isUserActuallyOnline(searchResult, presenceNow);
+  const inviteProfileOnline = isUserActuallyOnline(inviteProfile, presenceNow);
 
   return (
     <div className="h-full w-full overflow-y-auto overflow-x-hidden px-3.5 sm:px-8 py-5 sm:py-6 max-w-4xl mx-auto space-y-6 sm:space-y-8 pb-24 lg:pb-8">
@@ -155,10 +307,66 @@ export const FriendsView: React.FC<FriendsViewProps> = ({ onOpenChat }) => {
         </p>
       </div>
 
+      {/* Prominent Friend Invite Banner (from ?invite= link or Android deep link) */}
+      {inviteUsername && profile && inviteUsername !== profile.username && (
+        <section
+          className="rounded-3xl p-4 sm:p-5 border shadow-sm space-y-3"
+          style={{
+            backgroundColor: 'var(--vibe-surface)',
+            borderColor: 'var(--vibe-accent)',
+          }}
+        >
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-xs font-bold" style={{ color: 'var(--vibe-accent)' }}>
+              <Link2 className="w-4 h-4 shrink-0" />
+              <span>Friend Invite Link</span>
+            </div>
+            <button
+              type="button"
+              onClick={clearInviteUsername}
+              className="w-8 h-8 rounded-lg hover:bg-[var(--vibe-surface-elevated)] flex items-center justify-center text-[var(--vibe-text-muted)] cursor-pointer"
+              aria-label="Dismiss invite"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+
+          {inviteLoading ? (
+            <p className="text-xs text-[var(--vibe-text-muted)]">
+              Finding @{inviteUsername}...
+            </p>
+          ) : inviteProfile ? (
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-3 min-w-0">
+                <Avatar
+                  src={inviteProfile.photoURL}
+                  name={inviteProfile.displayName}
+                  isOnline={inviteProfileOnline}
+                  showOnlineDot
+                />
+                <div className="min-w-0">
+                  <p className="text-sm font-bold truncate">{inviteProfile.displayName}</p>
+                  <p className="text-xs text-[var(--vibe-text-muted)] truncate">
+                    @{inviteProfile.username} invited you to connect on VIBE
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                {renderUserActions(inviteProfile)}
+              </div>
+            </div>
+          ) : inviteNotFound ? (
+            <p className="text-xs text-[var(--vibe-text-muted)]">
+              Could not find an account for <strong>@{inviteUsername}</strong>. Double-check the invite link or search their exact handle below.
+            </p>
+          ) : null}
+        </section>
+      )}
+
       {/* Add by @username + Invite Link */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4 sm:gap-5">
         <div className="min-w-0 rounded-3xl p-4 sm:p-5 bg-[var(--vibe-surface)] border border-[var(--vibe-border)]">
-          <h2 className="text-sm font-semibold">Find by username</h2>
+          <h2 className="text-sm font-semibold">Find by username or invite link</h2>
           <form onSubmit={handleSearch} className="mt-3 flex items-center gap-2 min-w-0">
             <div className="relative flex-1 min-w-0">
               <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-[var(--vibe-text-muted)] pointer-events-none" />
@@ -166,7 +374,7 @@ export const FriendsView: React.FC<FriendsViewProps> = ({ onOpenChat }) => {
                 type="text"
                 value={queryText}
                 onChange={(e) => setQueryText(e.target.value)}
-                placeholder="Enter @username"
+                placeholder="Enter @username or paste invite link"
                 className="w-full min-w-0 h-11 pl-9 pr-3 rounded-xl border border-[var(--vibe-border)] bg-[var(--vibe-app-bg)] text-base sm:text-sm focus:outline-none focus:ring-2 focus:ring-[var(--vibe-accent)]"
               />
             </div>
@@ -182,7 +390,7 @@ export const FriendsView: React.FC<FriendsViewProps> = ({ onOpenChat }) => {
 
           {searchNotFound && (
             <p className="mt-3 text-xs text-[var(--vibe-text-muted)] break-words">
-              No account found for &ldquo;{queryText}&rdquo;. Ask them for their exact VIBE handle.
+              No account found for &ldquo;{queryText}&rdquo;. Ask them for their exact VIBE handle or invite link.
             </p>
           )}
 
@@ -203,43 +411,7 @@ export const FriendsView: React.FC<FriendsViewProps> = ({ onOpenChat }) => {
                 </div>
               </div>
               <div className="flex items-center gap-1.5 shrink-0">
-                {searchResult.uid === profile.uid ? (
-                  <span className="text-xs text-[var(--vibe-text-muted)]">You</span>
-                ) : isAlreadyFriend(searchResult.uid) ? (
-                  <button
-                    onClick={() => handleStartDirectChat(searchResult)}
-                    className="px-3 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
-                    style={{
-                      backgroundColor: 'var(--vibe-accent)',
-                      color: 'var(--vibe-accent-text)',
-                    }}
-                  >
-                    <MessageCircle className="w-3.5 h-3.5" />
-                    Message
-                  </button>
-                ) : (
-                  <>
-                    <button
-                      onClick={() => handleSendRequest(searchResult)}
-                      className="px-3 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
-                      style={{
-                        backgroundColor: 'var(--vibe-accent)',
-                        color: 'var(--vibe-accent-text)',
-                      }}
-                    >
-                      <UserPlus className="w-3.5 h-3.5" />
-                      Add
-                    </button>
-                    {searchResult.whoCanMessage === 'everyone' && (
-                      <button
-                        onClick={() => handleStartDirectChat(searchResult)}
-                        className="px-2.5 py-2 rounded-xl text-xs font-medium border border-[var(--vibe-border)] hover:bg-[var(--vibe-surface-elevated)] cursor-pointer"
-                      >
-                        Chat
-                      </button>
-                    )}
-                  </>
-                )}
+                {renderUserActions(searchResult)}
               </div>
             </div>
           )}
@@ -263,6 +435,7 @@ export const FriendsView: React.FC<FriendsViewProps> = ({ onOpenChat }) => {
             </div>
             <div className="flex items-center gap-2 shrink-0">
               <button
+                type="button"
                 onClick={handleCopyInvite}
                 className="flex-1 sm:flex-none h-10 px-3.5 rounded-xl border border-[var(--vibe-border)] hover:bg-[var(--vibe-surface-elevated)] flex items-center justify-center gap-1.5 text-xs font-semibold shrink-0 cursor-pointer"
               >
@@ -270,6 +443,7 @@ export const FriendsView: React.FC<FriendsViewProps> = ({ onOpenChat }) => {
                 {copiedLink ? 'Copied' : 'Copy'}
               </button>
               <button
+                type="button"
                 onClick={handleNativeShare}
                 className="h-10 px-3.5 sm:w-10 sm:px-0 rounded-xl flex items-center justify-center gap-1.5 text-xs font-semibold shrink-0 cursor-pointer"
                 style={{ backgroundColor: 'var(--vibe-accent)', color: 'var(--vibe-accent-text)' }}

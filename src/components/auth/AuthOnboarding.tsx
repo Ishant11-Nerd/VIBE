@@ -1,11 +1,15 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  createUserWithEmailAndPassword,
   GoogleAuthProvider,
   getRedirectResult,
   reload,
   sendEmailVerification,
+  sendPasswordResetEmail,
+  signInWithEmailAndPassword,
   signInWithPopup,
   signInWithRedirect,
+  updateProfile,
 } from 'firebase/auth';
 import {
   ArrowRight,
@@ -13,7 +17,11 @@ import {
   Camera,
   CheckCircle2,
   ExternalLink,
+  Eye,
+  EyeOff,
   Heart,
+  Lock,
+  Mail,
   Moon,
   RefreshCw,
   ShieldCheck,
@@ -202,10 +210,58 @@ export const AuthOnboarding: React.FC = () => {
 
   const isDark = resolvedColorMode === 'dark';
 
+  const [authMode, setAuthMode] = useState<'signin' | 'signup' | 'reset'>('signin');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [fullName, setFullName] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
+
   const [busy, setBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [infoMsg, setInfoMsg] = useState<string | null>(null);
   const nativeAuthInFlightRef = useRef(false);
+
+  const mapAuthError = (err: unknown): string => {
+    const code = (err as { code?: string })?.code || '';
+    const msg = err instanceof Error ? err.message : '';
+    const combined = `${code} ${msg}`.toLowerCase();
+    if (
+      combined.includes('invalid-credential') ||
+      combined.includes('wrong-password') ||
+      combined.includes('user-not-found')
+    ) {
+      return 'Incorrect email or password. Double-check your details or reset your password.';
+    }
+    if (combined.includes('email-already-in-use')) {
+      return 'An account already exists with this email. Switch to Sign In or continue with Google.';
+    }
+    if (combined.includes('weak-password')) {
+      return 'Password is too weak. Use at least 6 characters.';
+    }
+    if (combined.includes('invalid-email')) {
+      return 'Please enter a valid email address.';
+    }
+    if (combined.includes('operation-not-allowed')) {
+      return 'Email & Password sign-in is not yet enabled in Firebase Console (Authentication → Sign-in method → Email/Password).';
+    }
+    if (combined.includes('account-exists-with-different-credential')) {
+      return 'This email is already linked to another sign-in method. Sign in with your original method.';
+    }
+    if (combined.includes('too-many-requests')) {
+      return 'Too many attempts. Please wait a minute and try again.';
+    }
+    if (combined.includes('network-request-failed')) {
+      return 'Network connection error. Check your internet connection and try again.';
+    }
+    if (combined.includes('unauthorized-domain')) {
+      return 'This domain is not authorized in Firebase Console yet. Add it under Authentication → Settings → Authorized domains.';
+    }
+    if (combined.includes('popup-closed-by-user') || combined.includes('cancelled-popup-request')) {
+      return 'Sign-in window was closed. Try again whenever you are ready.';
+    }
+    return msg || 'Authentication failed. Please try again.';
+  };
 
   // Profile setup state
   const [username, setUsername] = useState('');
@@ -324,6 +380,78 @@ export const AuthOnboarding: React.FC = () => {
     };
   }, [notify]);
 
+  // Handle any pending web redirect result (e.g., mobile browser fallback)
+  useEffect(() => {
+    if (isNativeAndroidApp()) return;
+    let active = true;
+    void getRedirectResult(auth).catch((err) => {
+      if (!active) return;
+      setErrorMsg(mapAuthError(err));
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const handleEmailAuth = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMsg(null);
+    setInfoMsg(null);
+    const trimmedEmail = email.trim();
+    if (!trimmedEmail) {
+      setErrorMsg('Please enter your email address.');
+      return;
+    }
+
+    if (authMode === 'reset') {
+      setBusy(true);
+      try {
+        await sendPasswordResetEmail(auth, trimmedEmail);
+        setInfoMsg(
+          `Password reset link sent to ${trimmedEmail}. Check your inbox and spam folder.`
+        );
+      } catch (err) {
+        setErrorMsg(mapAuthError(err));
+      } finally {
+        setBusy(false);
+      }
+      return;
+    }
+
+    if (password.length < 6) {
+      setErrorMsg('Password must be at least 6 characters.');
+      return;
+    }
+
+    if (authMode === 'signup' && password !== confirmPassword) {
+      setErrorMsg('Passwords do not match.');
+      return;
+    }
+
+    setBusy(true);
+    try {
+      if (authMode === 'signup') {
+        const cred = await createUserWithEmailAndPassword(auth, trimmedEmail, password);
+        if (fullName.trim()) {
+          await updateProfile(cred.user, { displayName: fullName.trim().slice(0, 50) });
+        }
+        try {
+          await sendEmailVerification(cred.user);
+        } catch {
+          // Verification screen also lets the user resend
+        }
+        notify('Account created! Please verify your email.', 'success');
+      } else {
+        await signInWithEmailAndPassword(auth, trimmedEmail, password);
+        notify('Welcome back to VIBE', 'success');
+      }
+    } catch (err) {
+      setErrorMsg(mapAuthError(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleGoogleSignIn = async () => {
     setErrorMsg(null);
     setInfoMsg(null);
@@ -340,7 +468,7 @@ export const AuthOnboarding: React.FC = () => {
       } else {
         setBusy(false);
         setErrorMsg(
-          'Native Google Sign-In bridge is unavailable in this build. Please update to the latest VIBE APK.'
+          'Native Google Sign-In bridge is unavailable in this build. Use Email & Password below or update to the latest VIBE APK.'
         );
       }
       return;
@@ -349,12 +477,20 @@ export const AuthOnboarding: React.FC = () => {
     try {
       await signInWithPopup(auth, googleProvider);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Google sign-in failed.';
-      setErrorMsg(
-        msg.includes('popup-closed-by-user') || msg.includes('cancelled-popup-request')
-          ? 'Sign-in window was closed. Try again whenever you are ready.'
-          : msg
-      );
+      const raw = err instanceof Error ? err.message : '';
+      if (
+        raw.includes('popup-blocked') ||
+        raw.includes('operation-not-supported-in-this-environment')
+      ) {
+        try {
+          await signInWithRedirect(auth, googleProvider);
+          return;
+        } catch (redirectErr) {
+          setErrorMsg(mapAuthError(redirectErr));
+        }
+      } else {
+        setErrorMsg(mapAuthError(err));
+      }
     } finally {
       setBusy(false);
     }
@@ -767,42 +903,228 @@ export const AuthOnboarding: React.FC = () => {
           </div>
 
           <h2 className="text-3xl font-bold tracking-tight font-display">
-            Welcome to VIBE
+            {authMode === 'signup'
+              ? 'Create your account'
+              : authMode === 'reset'
+                ? 'Reset password'
+                : 'Welcome to VIBE'}
           </h2>
-          <p className="mt-2.5 text-sm text-[var(--vibe-text-muted)] leading-relaxed">
-            Sign in with your Google account to sync your real-time chats, custom themes, and shared memories across devices.
+          <p className="mt-2 text-sm text-[var(--vibe-text-muted)] leading-relaxed">
+            {authMode === 'signup'
+              ? 'Sign up with email or Google to sync chats, custom themes, and shared memories.'
+              : authMode === 'reset'
+                ? 'Enter your email address and we will send you a password reset link.'
+                : 'Sign in with Google or email & password to pick up right where you left off.'}
           </p>
 
           {/* Primary Google Sign-In button */}
-          <button
-            type="button"
-            onClick={handleGoogleSignIn}
-            disabled={busy}
-            className="mt-7 w-full h-13 rounded-2xl font-semibold text-sm flex items-center justify-center gap-3 shadow-md transition hover:opacity-95 active:scale-[0.99] cursor-pointer disabled:opacity-50"
-            style={{ backgroundColor: 'var(--vibe-accent)', color: 'var(--vibe-accent-text)' }}
-          >
-            <span className="w-7 h-7 rounded-lg bg-white flex items-center justify-center shrink-0">
-              <svg className="w-4 h-4" viewBox="0 0 24 24" aria-hidden="true">
-                <path
-                  fill="#4285F4"
-                  d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"
+          {authMode !== 'reset' && (
+            <>
+              <button
+                type="button"
+                onClick={handleGoogleSignIn}
+                disabled={busy}
+                className="mt-6 w-full h-12 rounded-2xl font-semibold text-sm flex items-center justify-center gap-3 shadow-md transition hover:opacity-95 active:scale-[0.99] cursor-pointer disabled:opacity-50"
+                style={{ backgroundColor: 'var(--vibe-accent)', color: 'var(--vibe-accent-text)' }}
+              >
+                <span className="w-7 h-7 rounded-lg bg-white flex items-center justify-center shrink-0">
+                  <svg className="w-4 h-4" viewBox="0 0 24 24" aria-hidden="true">
+                    <path
+                      fill="#4285F4"
+                      d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"
+                    />
+                    <path
+                      fill="#34A853"
+                      d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"
+                    />
+                    <path
+                      fill="#FBBC05"
+                      d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z"
+                    />
+                    <path
+                      fill="#EA4335"
+                      d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z"
+                    />
+                  </svg>
+                </span>
+                <span>{busy ? 'Signing in...' : 'Continue with Google'}</span>
+              </button>
+
+              <div className="my-5 flex items-center gap-3">
+                <div className="h-px flex-1 bg-[var(--vibe-border)]" />
+                <span className="text-[11px] font-semibold uppercase tracking-wider text-[var(--vibe-text-muted)]">
+                  or with email
+                </span>
+                <div className="h-px flex-1 bg-[var(--vibe-border)]" />
+              </div>
+            </>
+          )}
+
+          {/* Mode Toggle Tabs */}
+          {authMode !== 'reset' && (
+            <div className="grid grid-cols-2 p-1 rounded-xl bg-[var(--vibe-app-bg)] border border-[var(--vibe-border)] mb-4">
+              <button
+                type="button"
+                onClick={() => {
+                  setAuthMode('signin');
+                  setErrorMsg(null);
+                  setInfoMsg(null);
+                }}
+                className={`h-9 rounded-lg text-xs font-semibold transition cursor-pointer ${
+                  authMode === 'signin'
+                    ? 'bg-[var(--vibe-surface)] text-[var(--vibe-text)] shadow-sm'
+                    : 'text-[var(--vibe-text-muted)]'
+                }`}
+              >
+                Sign In
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setAuthMode('signup');
+                  setErrorMsg(null);
+                  setInfoMsg(null);
+                }}
+                className={`h-9 rounded-lg text-xs font-semibold transition cursor-pointer ${
+                  authMode === 'signup'
+                    ? 'bg-[var(--vibe-surface)] text-[var(--vibe-text)] shadow-sm'
+                    : 'text-[var(--vibe-text-muted)]'
+                }`}
+              >
+                Create Account
+              </button>
+            </div>
+          )}
+
+          {/* Email & Password Form */}
+          <form onSubmit={handleEmailAuth} className={`space-y-3.5 ${authMode === 'reset' ? 'mt-6' : ''}`}>
+            {authMode === 'signup' && (
+              <div>
+                <label className="block text-xs font-semibold mb-1">Full Name</label>
+                <div className="relative">
+                  <UserIcon className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-[var(--vibe-text-muted)]" />
+                  <input
+                    type="text"
+                    required
+                    value={fullName}
+                    onChange={(e) => setFullName(e.target.value)}
+                    placeholder="Your name"
+                    maxLength={50}
+                    className="w-full h-11 pl-10 pr-3.5 rounded-xl border border-[var(--vibe-border)] bg-[var(--vibe-input-bg)] text-[var(--vibe-input-text)] text-sm focus:outline-none focus:ring-2 focus:ring-[var(--vibe-accent)]"
+                  />
+                </div>
+              </div>
+            )}
+
+            <div>
+              <label className="block text-xs font-semibold mb-1">Email Address</label>
+              <div className="relative">
+                <Mail className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-[var(--vibe-text-muted)]" />
+                <input
+                  type="email"
+                  required
+                  autoComplete="email"
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  placeholder="you@example.com"
+                  className="w-full h-11 pl-10 pr-3.5 rounded-xl border border-[var(--vibe-border)] bg-[var(--vibe-input-bg)] text-[var(--vibe-input-text)] text-sm focus:outline-none focus:ring-2 focus:ring-[var(--vibe-accent)]"
                 />
-                <path
-                  fill="#34A853"
-                  d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"
-                />
-                <path
-                  fill="#FBBC05"
-                  d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z"
-                />
-                <path
-                  fill="#EA4335"
-                  d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z"
-                />
-              </svg>
-            </span>
-            <span>{busy ? 'Signing in...' : 'Continue with Google'}</span>
-          </button>
+              </div>
+            </div>
+
+            {authMode !== 'reset' && (
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="text-xs font-semibold">Password</label>
+                  {authMode === 'signin' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAuthMode('reset');
+                        setErrorMsg(null);
+                        setInfoMsg(null);
+                      }}
+                      className="text-[11px] font-semibold hover:underline cursor-pointer"
+                      style={{ color: 'var(--vibe-accent)' }}
+                    >
+                      Forgot password?
+                    </button>
+                  )}
+                </div>
+                <div className="relative">
+                  <Lock className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-[var(--vibe-text-muted)]" />
+                  <input
+                    type={showPassword ? 'text' : 'password'}
+                    required
+                    minLength={6}
+                    autoComplete={authMode === 'signup' ? 'new-password' : 'current-password'}
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder="At least 6 characters"
+                    className="w-full h-11 pl-10 pr-11 rounded-xl border border-[var(--vibe-border)] bg-[var(--vibe-input-bg)] text-[var(--vibe-input-text)] text-sm focus:outline-none focus:ring-2 focus:ring-[var(--vibe-accent)]"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword((s) => !s)}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 w-8 h-8 rounded-lg flex items-center justify-center text-[var(--vibe-text-muted)] hover:text-[var(--vibe-text)] cursor-pointer"
+                    aria-label={showPassword ? 'Hide password' : 'Show password'}
+                  >
+                    {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {authMode === 'signup' && (
+              <div>
+                <label className="block text-xs font-semibold mb-1">Confirm Password</label>
+                <div className="relative">
+                  <Lock className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-[var(--vibe-text-muted)]" />
+                  <input
+                    type={showPassword ? 'text' : 'password'}
+                    required
+                    minLength={6}
+                    autoComplete="new-password"
+                    value={confirmPassword}
+                    onChange={(e) => setConfirmPassword(e.target.value)}
+                    placeholder="Re-enter your password"
+                    className="w-full h-11 pl-10 pr-3.5 rounded-xl border border-[var(--vibe-border)] bg-[var(--vibe-input-bg)] text-[var(--vibe-input-text)] text-sm focus:outline-none focus:ring-2 focus:ring-[var(--vibe-accent)]"
+                  />
+                </div>
+              </div>
+            )}
+
+            <button
+              type="submit"
+              disabled={busy}
+              className="w-full h-11 rounded-xl text-sm font-semibold border border-[var(--vibe-border)] bg-[var(--vibe-app-bg)] hover:bg-[var(--vibe-surface-elevated)] transition flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+            >
+              <span>
+                {busy
+                  ? 'Please wait...'
+                  : authMode === 'signup'
+                    ? 'Create Account with Email'
+                    : authMode === 'reset'
+                      ? 'Send Password Reset Link'
+                      : 'Sign In with Email'}
+              </span>
+              <ArrowRight className="w-4 h-4" />
+            </button>
+
+            {authMode === 'reset' && (
+              <button
+                type="button"
+                onClick={() => {
+                  setAuthMode('signin');
+                  setErrorMsg(null);
+                  setInfoMsg(null);
+                }}
+                className="w-full py-2 text-xs font-semibold text-[var(--vibe-text-muted)] hover:text-[var(--vibe-text)] cursor-pointer"
+              >
+                Back to Sign In
+              </button>
+            )}
+          </form>
 
           {errorMsg && (
             <div className="mt-4 rounded-xl p-3.5 text-xs bg-rose-500/10 text-rose-600 dark:text-rose-400 leading-relaxed">
@@ -815,21 +1137,6 @@ export const AuthOnboarding: React.FC = () => {
               <span>{infoMsg}</span>
             </div>
           )}
-
-          <div className="mt-8 pt-6 border-t border-[var(--vibe-border)] space-y-3">
-            <div className="flex items-center gap-3 text-xs text-[var(--vibe-text-muted)]">
-              <Sparkles className="w-4 h-4 shrink-0" style={{ color: 'var(--vibe-accent)' }} />
-              <span>10 customizable light &amp; dark themes with homescreen art</span>
-            </div>
-            <div className="flex items-center gap-3 text-xs text-[var(--vibe-text-muted)]">
-              <Heart className="w-4 h-4 shrink-0 text-rose-500" />
-              <span>Love Mode, shared memories, and daily photo updates</span>
-            </div>
-            <div className="flex items-center gap-3 text-xs text-[var(--vibe-text-muted)]">
-              <ShieldCheck className="w-4 h-4 shrink-0 text-emerald-500" />
-              <span>Instant secure Google login — no passwords to remember</span>
-            </div>
-          </div>
         </div>
 
         <div className="relative z-10 mt-8 text-center lg:hidden text-[11px] text-[var(--vibe-text-muted)]">

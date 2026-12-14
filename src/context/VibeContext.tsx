@@ -13,7 +13,9 @@ import { auth, db, firebaseProjectConfig, handleFirestoreError, OperationType } 
 import {
   applyThemeToDocument,
   DEFAULT_CUSTOM_THEME,
+  DEFAULT_TYPOGRAPHY,
   resolveColorMode,
+  resolveTypography,
   ThemePalette,
 } from '../lib/themes';
 import { playNotificationChime, triggerHaptic } from '../lib/media';
@@ -40,9 +42,11 @@ import {
   FriendRequest,
   Friendship,
   MemoryItem,
+  MemorySpace,
   ResolvedColorMode,
   StarredMessage,
   ThemeId,
+  TypographyConfig,
   UserPrivateSettings,
   UserProfile,
 } from '../types/vibe';
@@ -70,9 +74,13 @@ interface VibeContextValue {
   outgoingRequests: FriendRequest[];
   starredMessages: StarredMessage[];
   memories: MemoryItem[];
+  memorySpaces: MemorySpace[];
   statuses: DailyStatus[];
+  seenStatusIds: string[];
+  markLocalStatusSeen: (statusId: string) => void;
   incomingCall: CallSession | null;
   activePalette: ThemePalette;
+  activeTypography: TypographyConfig;
   activeThemeId: ThemeId;
   colorMode: ColorMode;
   resolvedColorMode: ResolvedColorMode;
@@ -107,7 +115,9 @@ export const VibeProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [outgoingRequests, setOutgoingRequests] = useState<FriendRequest[]>([]);
   const [starredMessages, setStarredMessages] = useState<StarredMessage[]>([]);
   const [memories, setMemories] = useState<MemoryItem[]>([]);
+  const [memorySpaces, setMemorySpaces] = useState<MemorySpace[]>([]);
   const [statuses, setStatuses] = useState<DailyStatus[]>([]);
+  const [seenStatusIds, setSeenStatusIds] = useState<string[]>([]);
   const [incomingCall, setIncomingCall] = useState<CallSession | null>(null);
   const [activeThemeOverride, setActiveThemeOverride] = useState<ThemeId | null>(null);
   const [systemPrefersDark, setSystemPrefersDark] = useState<boolean>(() => {
@@ -147,7 +157,17 @@ export const VibeProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [localFontFamily, setLocalFontFamily] = useState<FontFamilyId>(() => {
     try {
       const saved = localStorage.getItem('vibe_font_family') as FontFamilyId | null;
-      const valid: FontFamilyId[] = ['jakarta', 'dm', 'manrope', 'fraunces', 'jetbrains'];
+      const valid: FontFamilyId[] = [
+        'jakarta',
+        'dm',
+        'manrope',
+        'noto',
+        'outfit',
+        'bricolage',
+        'fraunces',
+        'lora',
+        'jetbrains',
+      ];
       return saved && valid.includes(saved) ? saved : 'jakarta';
     } catch {
       return 'jakarta';
@@ -161,6 +181,17 @@ export const VibeProvider: React.FC<{ children: React.ReactNode }> = ({ children
     } catch {
       return 'md';
     }
+  });
+  const [localTypography, setLocalTypography] = useState<TypographyConfig>(() => {
+    try {
+      const raw = localStorage.getItem('vibe_typography');
+      if (raw) {
+        return resolveTypography(JSON.parse(raw) as Partial<TypographyConfig>);
+      }
+    } catch {
+      // Ignore malformed cached typography
+    }
+    return DEFAULT_TYPOGRAPHY;
   });
   const [localCustomTheme, setLocalCustomTheme] = useState<CustomThemeConfig>(() => {
     try {
@@ -176,9 +207,71 @@ export const VibeProvider: React.FC<{ children: React.ReactNode }> = ({ children
   });
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [inviteUsername, setInviteUsername] = useState<string | null>(() => {
-    const params = new URLSearchParams(window.location.search);
-    return params.get('invite')?.trim().toLowerCase() || null;
+    const parseInviteFromWindow = (): string | null => {
+      try {
+        const params = new URLSearchParams(window.location.search);
+        const fromQuery = params.get('invite')?.trim().toLowerCase().replace(/^@+/, '');
+        if (fromQuery) return fromQuery;
+
+        if (window.location.hash) {
+          const hashParams = new URLSearchParams(window.location.hash.replace(/^#/, ''));
+          const fromHash = hashParams.get('invite')?.trim().toLowerCase().replace(/^@+/, '');
+          if (fromHash) return fromHash;
+        }
+
+        const pathMatch = window.location.pathname.match(/^\/invite\/([a-zA-Z0-9_@.-]+)/i);
+        if (pathMatch?.[1]) return pathMatch[1].trim().toLowerCase().replace(/^@+/, '');
+      } catch {
+        // ignore URL parsing errors
+      }
+      return null;
+    };
+
+    const fromUrl = parseInviteFromWindow();
+    if (fromUrl) {
+      try {
+        localStorage.setItem('vibe_pending_invite', fromUrl);
+      } catch {
+        // ignore storage errors
+      }
+      return fromUrl;
+    }
+
+    try {
+      const bridge = (window as unknown as { VibeAndroidBridge?: { consumePendingInviteUsername?: () => string } })
+        .VibeAndroidBridge;
+      const fromNative = bridge?.consumePendingInviteUsername?.()?.trim().toLowerCase().replace(/^@+/, '');
+      if (fromNative) {
+        localStorage.setItem('vibe_pending_invite', fromNative);
+        return fromNative;
+      }
+      const saved = localStorage.getItem('vibe_pending_invite')?.trim().toLowerCase().replace(/^@+/, '');
+      if (saved) return saved;
+    } catch {
+      // ignore storage errors
+    }
+    return null;
   });
+
+  // Listen for Android native deep-link invite intents (com.vibe.messaging://invite/<username>)
+  useEffect(() => {
+    const onNativeInvite = (event: Event) => {
+      const detail = (event as CustomEvent<string>).detail;
+      const bridge = (window as unknown as { VibeAndroidBridge?: { consumePendingInviteUsername?: () => string } })
+        .VibeAndroidBridge;
+      const raw = (typeof detail === 'string' && detail) || bridge?.consumePendingInviteUsername?.() || '';
+      const clean = raw.trim().toLowerCase().replace(/^@+/, '');
+      if (!clean) return;
+      try {
+        localStorage.setItem('vibe_pending_invite', clean);
+      } catch {
+        // ignore
+      }
+      setInviteUsername(clean);
+    };
+    window.addEventListener('vibe-native-invite', onNativeInvite);
+    return () => window.removeEventListener('vibe-native-invite', onNativeInvite);
+  }, []);
 
   // Stable refs prevent Firestore listener tear-down when preferences change
   const settingsRef = useRef<UserPrivateSettings | null>(null);
@@ -210,9 +303,21 @@ export const VibeProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const clearInviteUsername = useCallback(() => {
     setInviteUsername(null);
-    const url = new URL(window.location.href);
-    url.searchParams.delete('invite');
-    window.history.replaceState({}, '', url.toString());
+    try {
+      localStorage.removeItem('vibe_pending_invite');
+    } catch {
+      // ignore
+    }
+    try {
+      const url = new URL(window.location.href);
+      url.searchParams.delete('invite');
+      if (/^\/invite\//i.test(url.pathname)) {
+        url.pathname = '/';
+      }
+      window.history.replaceState({}, '', url.toString());
+    } catch {
+      // ignore
+    }
   }, []);
 
   const ensureProfilesLoaded = useCallback(async (uids: string[]) => {
@@ -269,7 +374,9 @@ export const VibeProvider: React.FC<{ children: React.ReactNode }> = ({ children
         setOutgoingRequests([]);
         setStarredMessages([]);
         setMemories([]);
+        setMemorySpaces([]);
         setStatuses([]);
+        setSeenStatusIds([]);
         setIncomingCall(null);
         if (lastAlertedCallIdRef.current) {
           dismissIncomingCallAlert(lastAlertedCallIdRef.current);
@@ -356,10 +463,29 @@ export const VibeProvider: React.FC<{ children: React.ReactNode }> = ({ children
               // Ignore storage quota errors
             }
           }
+          if (s.typography) {
+            const resolvedT = resolveTypography(s.typography, s.fontFamily, s.fontSize);
+            setLocalTypography(resolvedT);
+            try {
+              localStorage.setItem('vibe_typography', JSON.stringify(resolvedT));
+            } catch {
+              // Ignore storage quota errors
+            }
+          }
         }
       },
       (err) => handleFirestoreError(err, OperationType.GET, `users/${uid}/private/settings`, false)
     );
+
+    try {
+      const rawSeen = localStorage.getItem(`vibe_seen_status_ids_${uid}`);
+      if (rawSeen) {
+        const parsed = JSON.parse(rawSeen);
+        if (Array.isArray(parsed)) setSeenStatusIds(parsed.slice(-200));
+      }
+    } catch {
+      // ignore
+    }
 
     return () => {
       unsubProfile();
@@ -503,6 +629,32 @@ export const VibeProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const effectiveFont: FontFamilyId = settings?.fontFamily || localFontFamily;
   const effectiveFontSize: FontSizeScale = settings?.fontSize || localFontSize;
   const effectiveCustom: CustomThemeConfig = settings?.customTheme || localCustomTheme;
+  const effectiveTypography: TypographyConfig = useMemo(
+    () =>
+      resolveTypography(
+        settings?.typography || localTypography,
+        effectiveFont,
+        effectiveFontSize
+      ),
+    [settings?.typography, localTypography, effectiveFont, effectiveFontSize]
+  );
+
+  const markLocalStatusSeen = useCallback(
+    (statusId: string) => {
+      if (!statusId || !uid) return;
+      setSeenStatusIds((prev) => {
+        if (prev.includes(statusId)) return prev;
+        const next = [...prev.slice(-199), statusId];
+        try {
+          localStorage.setItem(`vibe_seen_status_ids_${uid}`, JSON.stringify(next));
+        } catch {
+          // ignore
+        }
+        return next;
+      });
+    },
+    [uid]
+  );
 
   const setColorMode = useCallback(
     async (nextMode: ColorMode) => {
@@ -531,9 +683,17 @@ export const VibeProvider: React.FC<{ children: React.ReactNode }> = ({ children
         resolvedColorMode,
         effectiveFont,
         effectiveCustom,
-        effectiveFontSize
+        effectiveFontSize,
+        effectiveTypography
       ),
-    [effectiveThemeId, resolvedColorMode, effectiveFont, effectiveCustom, effectiveFontSize]
+    [
+      effectiveThemeId,
+      resolvedColorMode,
+      effectiveFont,
+      effectiveCustom,
+      effectiveFontSize,
+      effectiveTypography,
+    ]
   );
 
   // Conversations listener (uses settingsRef to avoid unnecessary re-subscriptions on setting toggles)
@@ -793,14 +953,39 @@ export const VibeProvider: React.FC<{ children: React.ReactNode }> = ({ children
         collection(db, 'memories'),
         where('sharedWith', 'array-contains', uid),
         orderBy('createdAt', 'desc'),
-        limit(60)
+        limit(120)
       ),
       (snap) => {
-        setMemories(
-          snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<MemoryItem, 'id'>) }))
-        );
+        const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<MemoryItem, 'id'>) }));
+        setMemories(list);
+        const uidsToLoad: string[] = [];
+        list.forEach((m) => {
+          uidsToLoad.push(m.ownerId);
+          (m.sharedWith || []).forEach((u) => uidsToLoad.push(u));
+        });
+        void ensureProfilesLoaded(uidsToLoad);
       },
       (err) => handleFirestoreError(err, OperationType.LIST, 'memories', false)
+    );
+
+    const unsubSpaces = onSnapshot(
+      query(
+        collection(db, 'memorySpaces'),
+        where('memberIds', 'array-contains', uid),
+        orderBy('updatedAt', 'desc'),
+        limit(30)
+      ),
+      (snap) => {
+        const list = snap.docs.map((d) => ({
+          id: d.id,
+          ...(d.data() as Omit<MemorySpace, 'id'>),
+        }));
+        setMemorySpaces(list);
+        const uidsToLoad: string[] = [];
+        list.forEach((sp) => (sp.memberIds || []).forEach((u) => uidsToLoad.push(u)));
+        void ensureProfilesLoaded(uidsToLoad);
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, 'memorySpaces', false)
     );
 
     const unsubStatuses = onSnapshot(
@@ -899,6 +1084,7 @@ export const VibeProvider: React.FC<{ children: React.ReactNode }> = ({ children
       unsubOutReq();
       unsubStarred();
       unsubMemories();
+      unsubSpaces();
       unsubStatuses();
       unsubCalls();
       if (lastAlertedCallIdRef.current) {
@@ -951,9 +1137,13 @@ export const VibeProvider: React.FC<{ children: React.ReactNode }> = ({ children
         outgoingRequests,
         starredMessages,
         memories,
+        memorySpaces,
         statuses,
+        seenStatusIds,
+        markLocalStatusSeen,
         incomingCall,
         activePalette,
+        activeTypography: effectiveTypography,
         activeThemeId: effectiveThemeId,
         colorMode: effectiveMode,
         resolvedColorMode,

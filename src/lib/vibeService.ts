@@ -282,16 +282,60 @@ export async function updatePrivateSettings(
   }
 }
 
+export function extractUsernameFromInput(raw: string): string {
+  const trimmed = (raw || '').trim();
+  if (!trimmed) return '';
+
+  // Support full web invite URLs (?invite=user, #invite=user, /invite/user)
+  // and Android deep links (com.vibe.messaging://invite/user)
+  if (/^(https?:\/\/|com\.vibe\.messaging:\/\/)/i.test(trimmed) || trimmed.includes('invite=')) {
+    try {
+      const normalizedUrl = trimmed.includes('://') ? trimmed : `https://vibe.app/${trimmed.replace(/^\/+/, '')}`;
+      const parsed = new URL(normalizedUrl);
+      const fromQuery = parsed.searchParams.get('invite');
+      if (fromQuery) return sanitizeUsername(fromQuery);
+
+      if (parsed.hash) {
+        const hashParams = new URLSearchParams(parsed.hash.replace(/^#/, ''));
+        const fromHash = hashParams.get('invite');
+        if (fromHash) return sanitizeUsername(fromHash);
+      }
+
+      const pathSegments = parsed.pathname.split('/').filter(Boolean);
+      if (parsed.protocol === 'com.vibe.messaging:' && parsed.host === 'invite' && pathSegments[0]) {
+        return sanitizeUsername(pathSegments[0]);
+      }
+      const inviteIdx = pathSegments.findIndex((seg) => seg.toLowerCase() === 'invite');
+      if (inviteIdx !== -1 && pathSegments[inviteIdx + 1]) {
+        return sanitizeUsername(pathSegments[inviteIdx + 1]);
+      }
+    } catch {
+      const match = trimmed.match(/[?&#]invite=([a-zA-Z0-9_@.-]+)/i);
+      if (match?.[1]) return sanitizeUsername(match[1]);
+    }
+  }
+
+  return sanitizeUsername(trimmed);
+}
+
 export async function lookupUserByUsername(username: string): Promise<UserProfile | null> {
-  const clean = sanitizeUsername(username);
+  const clean = extractUsernameFromInput(username);
   if (!VIBE_PATTERNS.USERNAME.test(clean)) return null;
   try {
     const idxSnap = await getDoc(doc(db, 'usernames', clean));
-    if (!idxSnap.exists()) return null;
-    const targetUid = idxSnap.data().uid as string;
-    const userSnap = await getDoc(doc(db, 'users', targetUid));
-    if (!userSnap.exists()) return null;
-    return userSnap.data() as UserProfile;
+    if (idxSnap.exists()) {
+      const targetUid = idxSnap.data().uid as string;
+      const userSnap = await getDoc(doc(db, 'users', targetUid));
+      if (userSnap.exists()) return userSnap.data() as UserProfile;
+    }
+    // Fallback query on /users for legacy accounts missing a /usernames index doc
+    const fallbackSnap = await getDocs(
+      query(collection(db, 'users'), where('username', '==', clean), limit(1))
+    );
+    if (!fallbackSnap.empty) {
+      return fallbackSnap.docs[0].data() as UserProfile;
+    }
+    return null;
   } catch (err) {
     handleFirestoreError(err, OperationType.GET, `usernames/${clean}`);
     return null;
@@ -311,7 +355,7 @@ export async function getUserProfile(uid: string): Promise<UserProfile | null> {
 export async function sendFriendRequest(
   fromProfile: UserProfile,
   toProfile: UserProfile
-): Promise<void> {
+): Promise<'sent' | 'accepted'> {
   if (fromProfile.uid === toProfile.uid) {
     throw new Error('You cannot send a friend request to yourself.');
   }
@@ -320,10 +364,45 @@ export async function sendFriendRequest(
   if (existingFriend.exists()) {
     throw new Error(`You and @${toProfile.username} are already friends.`);
   }
+
+  // If the other user already sent us a pending request, accept it immediately!
+  const reverseReqId = `${toProfile.uid}_${fromProfile.uid}`;
+  try {
+    const reverseSnap = await getDoc(doc(db, 'friendRequests', reverseReqId));
+    if (reverseSnap.exists()) {
+      const reverseData = reverseSnap.data() as Omit<FriendRequest, 'id'>;
+      if (reverseData.status === 'pending') {
+        await respondToFriendRequest({ id: reverseSnap.id, ...reverseData }, 'accepted');
+        return 'accepted';
+      }
+    }
+  } catch {
+    // Non-fatal; proceed with standard outgoing request
+  }
+
   const reqId = `${fromProfile.uid}_${toProfile.uid}`;
+  const reqRef = doc(db, 'friendRequests', reqId);
+
+  // Check if an outgoing request document already exists (pending or stale accepted/declined)
+  try {
+    const existingReq = await getDoc(reqRef);
+    if (existingReq.exists()) {
+      const existingData = existingReq.data() as Partial<FriendRequest>;
+      if (existingData.status === 'pending') {
+        throw new Error(`Friend request already sent to @${toProfile.username}.`);
+      }
+      // Clean up stale declined/previous friendship request so a fresh request can be created
+      await deleteDoc(reqRef);
+    }
+  } catch (err) {
+    if (err instanceof Error && err.message.startsWith('Friend request already sent')) {
+      throw err;
+    }
+  }
+
   const now = serverTimestamp();
   try {
-    await setDoc(doc(db, 'friendRequests', reqId), {
+    await setDoc(reqRef, {
       fromUid: fromProfile.uid,
       toUid: toProfile.uid,
       fromUsername: fromProfile.username.slice(0, 24),
@@ -335,8 +414,10 @@ export async function sendFriendRequest(
       createdAt: now,
       updatedAt: now,
     });
+    return 'sent';
   } catch (err) {
     handleFirestoreError(err, OperationType.CREATE, `friendRequests/${reqId}`);
+    return 'sent';
   }
 }
 
@@ -967,26 +1048,78 @@ export async function unstarMessage(uid: string, starId: string): Promise<void> 
 
 export async function createMemory(params: {
   ownerId: string;
+  authorName?: string;
   sharedWith: string[];
-  conversationId: string;
+  editorIds?: string[];
+  viewerIds?: string[];
+  conversationId?: string;
+  spaceId?: string;
+  albumName?: string;
   title: string;
   note: string;
   date: string;
+  location?: string;
   mediaURL: string;
+  coverURL?: string;
+  mediaItems?: { id: string; url: string; type: 'image' | 'video'; caption: string }[];
+  tags?: string[];
+  people?: string[];
+  layout?: 'grid' | 'polaroid' | 'editorial' | 'collage';
+  bgStyle?: string;
+  isFavorite?: boolean;
+  privacy?: 'private' | 'shared';
   kind: 'photo' | 'message' | 'milestone';
 }): Promise<string> {
-  const uniqueShared = Array.from(new Set([params.ownerId, ...params.sharedWith])).slice(0, 10);
+  const uniqueShared = Array.from(new Set([params.ownerId, ...params.sharedWith])).slice(0, 50);
+  const uniqueEditors = Array.from(new Set(params.editorIds || []))
+    .filter((id) => id !== params.ownerId && uniqueShared.includes(id))
+    .slice(0, 50);
+  const uniqueViewers = uniqueShared
+    .filter((id) => id !== params.ownerId && !uniqueEditors.includes(id))
+    .slice(0, 50);
+  const items = (params.mediaItems || []).slice(0, 20).map((it) => ({
+    id: it.id.slice(0, 64),
+    url: it.url.slice(0, VIBE_LIMITS.MEDIA_URL_MAX),
+    type: it.type === 'video' ? 'video' : 'image',
+    caption: (it.caption || '').trim().slice(0, 200),
+  }));
+  const primaryMedia = (params.coverURL || params.mediaURL || items[0]?.url || '').slice(
+    0,
+    VIBE_LIMITS.MEDIA_URL_MAX
+  );
+  const now = serverTimestamp();
+
   try {
     const ref = await addDoc(collection(db, 'memories'), {
       ownerId: params.ownerId,
+      authorName: (params.authorName || '').trim().slice(0, 60),
       sharedWith: uniqueShared,
-      conversationId: params.conversationId.slice(0, 128),
+      editorIds: uniqueEditors,
+      viewerIds: uniqueViewers,
+      conversationId: (params.conversationId || '').slice(0, 128),
+      spaceId: (params.spaceId || '').slice(0, 128),
+      albumName: (params.albumName || '').trim().slice(0, 60),
       title: params.title.trim().slice(0, VIBE_LIMITS.MEMORY_TITLE_MAX),
       note: params.note.trim().slice(0, VIBE_LIMITS.MEMORY_NOTE_MAX),
       date: params.date.slice(0, 20),
-      mediaURL: params.mediaURL.slice(0, VIBE_LIMITS.MEDIA_URL_MAX),
+      location: (params.location || '').trim().slice(0, VIBE_LIMITS.MEMORY_LOCATION_MAX),
+      mediaURL: primaryMedia,
+      coverURL: primaryMedia,
+      mediaItems: items,
+      tags: (params.tags || [])
+        .map((t) => t.trim().toLowerCase().slice(0, 28))
+        .filter(Boolean)
+        .slice(0, 15),
+      people: (params.people || []).map((p) => p.trim().slice(0, 60)).filter(Boolean).slice(0, 25),
+      layout: params.layout || 'editorial',
+      bgStyle: (params.bgStyle || 'default').slice(0, 40),
+      isFavorite: Boolean(params.isFavorite),
+      privacy: params.privacy || (uniqueShared.length > 1 ? 'shared' : 'private'),
+      shareCode: '',
+      reactions: {},
       kind: params.kind,
-      createdAt: serverTimestamp(),
+      createdAt: now,
+      updatedAt: now,
     });
     return ref.id;
   } catch (err) {
@@ -995,11 +1128,356 @@ export async function createMemory(params: {
   }
 }
 
+export async function updateMemory(
+  memoryId: string,
+  updates: {
+    title?: string;
+    note?: string;
+    date?: string;
+    location?: string;
+    mediaURL?: string;
+    coverURL?: string;
+    mediaItems?: { id: string; url: string; type: 'image' | 'video'; caption: string }[];
+    kind?: 'photo' | 'message' | 'milestone';
+    tags?: string[];
+    people?: string[];
+    layout?: 'grid' | 'polaroid' | 'editorial' | 'collage';
+    bgStyle?: string;
+    isFavorite?: boolean;
+    albumName?: string;
+    spaceId?: string;
+  }
+): Promise<void> {
+  const payload: Record<string, unknown> = { updatedAt: serverTimestamp() };
+  if (updates.title !== undefined) {
+    payload.title = updates.title.trim().slice(0, VIBE_LIMITS.MEMORY_TITLE_MAX);
+  }
+  if (updates.note !== undefined) {
+    payload.note = updates.note.trim().slice(0, VIBE_LIMITS.MEMORY_NOTE_MAX);
+  }
+  if (updates.date !== undefined) payload.date = updates.date.slice(0, 20);
+  if (updates.location !== undefined) {
+    payload.location = updates.location.trim().slice(0, VIBE_LIMITS.MEMORY_LOCATION_MAX);
+  }
+  if (updates.mediaItems !== undefined) {
+    const cleanItems = updates.mediaItems.slice(0, 20).map((it) => ({
+      id: it.id.slice(0, 64),
+      url: it.url.slice(0, VIBE_LIMITS.MEDIA_URL_MAX),
+      type: it.type === 'video' ? 'video' : 'image',
+      caption: (it.caption || '').trim().slice(0, 200),
+    }));
+    payload.mediaItems = cleanItems;
+    const primary = (updates.coverURL || updates.mediaURL || cleanItems[0]?.url || '').slice(
+      0,
+      VIBE_LIMITS.MEDIA_URL_MAX
+    );
+    payload.mediaURL = primary;
+    payload.coverURL = primary;
+  } else {
+    if (updates.mediaURL !== undefined) {
+      payload.mediaURL = updates.mediaURL.slice(0, VIBE_LIMITS.MEDIA_URL_MAX);
+    }
+    if (updates.coverURL !== undefined) {
+      payload.coverURL = updates.coverURL.slice(0, VIBE_LIMITS.MEDIA_URL_MAX);
+    }
+  }
+  if (updates.kind !== undefined) payload.kind = updates.kind;
+  if (updates.tags !== undefined) {
+    payload.tags = updates.tags
+      .map((t) => t.trim().toLowerCase().slice(0, 28))
+      .filter(Boolean)
+      .slice(0, 15);
+  }
+  if (updates.people !== undefined) {
+    payload.people = updates.people.map((p) => p.trim().slice(0, 60)).filter(Boolean).slice(0, 25);
+  }
+  if (updates.layout !== undefined) payload.layout = updates.layout;
+  if (updates.bgStyle !== undefined) payload.bgStyle = updates.bgStyle.slice(0, 40);
+  if (updates.isFavorite !== undefined) payload.isFavorite = updates.isFavorite;
+  if (updates.albumName !== undefined) payload.albumName = updates.albumName.trim().slice(0, 60);
+  if (updates.spaceId !== undefined) payload.spaceId = updates.spaceId.slice(0, 128);
+
+  try {
+    await updateDoc(doc(db, 'memories', memoryId), payload);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `memories/${memoryId}`);
+  }
+}
+
+export async function updateMemorySharing(params: {
+  memoryId: string;
+  ownerId: string;
+  editorIds: string[];
+  viewerIds: string[];
+  privacy: 'private' | 'shared';
+  shareCode?: string;
+}): Promise<void> {
+  const cleanEditors = Array.from(new Set(params.editorIds))
+    .filter((id) => id && id !== params.ownerId)
+    .slice(0, 49);
+  const cleanViewers = Array.from(new Set(params.viewerIds))
+    .filter((id) => id && id !== params.ownerId && !cleanEditors.includes(id))
+    .slice(0, 49);
+  const sharedWith =
+    params.privacy === 'private'
+      ? [params.ownerId]
+      : Array.from(new Set([params.ownerId, ...cleanEditors, ...cleanViewers])).slice(0, 50);
+
+  try {
+    await updateDoc(doc(db, 'memories', params.memoryId), {
+      sharedWith,
+      editorIds: params.privacy === 'private' ? [] : cleanEditors,
+      viewerIds: params.privacy === 'private' ? [] : cleanViewers,
+      privacy: params.privacy,
+      shareCode: (params.shareCode || '').slice(0, 64),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `memories/${params.memoryId}`);
+  }
+}
+
+export async function toggleMemoryReaction(
+  memory: MemoryItem,
+  emoji: string,
+  uid: string
+): Promise<void> {
+  const nextReactions: Record<string, string[]> = { ...(memory.reactions || {}) };
+  const current = nextReactions[emoji] || [];
+  if (current.includes(uid)) {
+    const filtered = current.filter((id) => id !== uid);
+    if (filtered.length === 0) delete nextReactions[emoji];
+    else nextReactions[emoji] = filtered;
+  } else {
+    nextReactions[emoji] = [...current, uid].slice(0, 50);
+  }
+
+  try {
+    await updateDoc(doc(db, 'memories', memory.id), {
+      reactions: nextReactions,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `memories/${memory.id}`);
+  }
+}
+
+export async function addMemoryComment(params: {
+  memoryId: string;
+  author: UserProfile;
+  text: string;
+}): Promise<void> {
+  const clean = params.text.trim().slice(0, VIBE_LIMITS.MEMORY_COMMENT_MAX);
+  if (!clean) return;
+  try {
+    await addDoc(collection(db, 'memories', params.memoryId, 'comments'), {
+      memoryId: params.memoryId,
+      authorId: params.author.uid,
+      authorName: params.author.displayName.slice(0, 60),
+      authorPhotoURL: params.author.photoURL.slice(0, 1000),
+      text: clean,
+      createdAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, `memories/${params.memoryId}/comments`);
+  }
+}
+
+export async function deleteMemoryComment(memoryId: string, commentId: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'memories', memoryId, 'comments', commentId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `memories/${memoryId}/comments/${commentId}`);
+  }
+}
+
 export async function deleteMemory(memoryId: string): Promise<void> {
   try {
     await deleteDoc(doc(db, 'memories', memoryId));
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, `memories/${memoryId}`);
+  }
+}
+
+// ============================================================================
+// Combined Collaborative Memory Spaces (e.g., "Us ❤️")
+// ============================================================================
+
+export async function createMemorySpace(params: {
+  owner: UserProfile;
+  name: string;
+  description: string;
+  coverURL: string;
+  editorIds: string[];
+  viewerIds: string[];
+  albums?: string[];
+}): Promise<string> {
+  const cleanEditors = Array.from(new Set(params.editorIds))
+    .filter((id) => id && id !== params.owner.uid)
+    .slice(0, 49);
+  const cleanViewers = Array.from(new Set(params.viewerIds))
+    .filter((id) => id && id !== params.owner.uid && !cleanEditors.includes(id))
+    .slice(0, 49);
+  const memberIds = Array.from(new Set([params.owner.uid, ...cleanEditors, ...cleanViewers])).slice(
+    0,
+    50
+  );
+  const memberRoles: Record<string, 'owner' | 'editor' | 'viewer'> = {
+    [params.owner.uid]: 'owner',
+  };
+  cleanEditors.forEach((id) => {
+    memberRoles[id] = 'editor';
+  });
+  cleanViewers.forEach((id) => {
+    memberRoles[id] = 'viewer';
+  });
+
+  const inviteCode = `VIBE-${Math.random().toString(36).slice(2, 8).toUpperCase()}`;
+  const now = serverTimestamp();
+
+  try {
+    const ref = await addDoc(collection(db, 'memorySpaces'), {
+      name: params.name.trim().slice(0, VIBE_LIMITS.SPACE_NAME_MAX),
+      description: params.description.trim().slice(0, VIBE_LIMITS.SPACE_DESC_MAX),
+      coverURL: params.coverURL.slice(0, VIBE_LIMITS.MEDIA_URL_MAX),
+      ownerId: params.owner.uid,
+      memberIds,
+      editorIds: cleanEditors,
+      viewerIds: cleanViewers,
+      memberRoles,
+      albums: (params.albums || ['Highlights']).slice(0, 30),
+      inviteCode,
+      createdAt: now,
+      updatedAt: now,
+    });
+    await logSpaceActivity({
+      spaceId: ref.id,
+      actor: params.owner,
+      action: 'created this memory space',
+      targetTitle: params.name.trim().slice(0, 60),
+    });
+    return ref.id;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, 'memorySpaces');
+    return '';
+  }
+}
+
+export async function updateMemorySpace(
+  spaceId: string,
+  updates: {
+    name?: string;
+    description?: string;
+    coverURL?: string;
+    ownerId?: string;
+    editorIds?: string[];
+    viewerIds?: string[];
+    albums?: string[];
+  }
+): Promise<void> {
+  const payload: Record<string, unknown> = { updatedAt: serverTimestamp() };
+  if (updates.name !== undefined) {
+    payload.name = updates.name.trim().slice(0, VIBE_LIMITS.SPACE_NAME_MAX);
+  }
+  if (updates.description !== undefined) {
+    payload.description = updates.description.trim().slice(0, VIBE_LIMITS.SPACE_DESC_MAX);
+  }
+  if (updates.coverURL !== undefined) {
+    payload.coverURL = updates.coverURL.slice(0, VIBE_LIMITS.MEDIA_URL_MAX);
+  }
+  if (updates.albums !== undefined) {
+    payload.albums = Array.from(new Set(updates.albums.map((a) => a.trim().slice(0, 50)).filter(Boolean))).slice(
+      0,
+      30
+    );
+  }
+  if (updates.ownerId && (updates.editorIds !== undefined || updates.viewerIds !== undefined)) {
+    const cleanEditors = Array.from(new Set(updates.editorIds || []))
+      .filter((id) => id && id !== updates.ownerId)
+      .slice(0, 49);
+    const cleanViewers = Array.from(new Set(updates.viewerIds || []))
+      .filter((id) => id && id !== updates.ownerId && !cleanEditors.includes(id))
+      .slice(0, 49);
+    const memberIds = Array.from(
+      new Set([updates.ownerId, ...cleanEditors, ...cleanViewers])
+    ).slice(0, 50);
+    const memberRoles: Record<string, 'owner' | 'editor' | 'viewer'> = {
+      [updates.ownerId]: 'owner',
+    };
+    cleanEditors.forEach((id) => {
+      memberRoles[id] = 'editor';
+    });
+    cleanViewers.forEach((id) => {
+      memberRoles[id] = 'viewer';
+    });
+    payload.memberIds = memberIds;
+    payload.editorIds = cleanEditors;
+    payload.viewerIds = cleanViewers;
+    payload.memberRoles = memberRoles;
+  }
+
+  try {
+    await updateDoc(doc(db, 'memorySpaces', spaceId), payload);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `memorySpaces/${spaceId}`);
+  }
+}
+
+export async function leaveMemorySpace(
+  space: {
+    id: string;
+    ownerId: string;
+    memberIds: string[];
+    editorIds: string[];
+    viewerIds: string[];
+    memberRoles: Record<string, 'owner' | 'editor' | 'viewer'>;
+  },
+  uid: string
+): Promise<void> {
+  if (space.ownerId === uid) return;
+  const nextMembers = space.memberIds.filter((id) => id !== uid);
+  const nextEditors = space.editorIds.filter((id) => id !== uid);
+  const nextViewers = space.viewerIds.filter((id) => id !== uid);
+  const nextRoles = { ...space.memberRoles };
+  delete nextRoles[uid];
+  try {
+    await updateDoc(doc(db, 'memorySpaces', space.id), {
+      memberIds: nextMembers,
+      editorIds: nextEditors,
+      viewerIds: nextViewers,
+      memberRoles: nextRoles,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `memorySpaces/${space.id}`);
+  }
+}
+
+export async function deleteMemorySpace(spaceId: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'memorySpaces', spaceId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `memorySpaces/${spaceId}`);
+  }
+}
+
+export async function logSpaceActivity(params: {
+  spaceId: string;
+  actor: UserProfile;
+  action: string;
+  targetTitle?: string;
+}): Promise<void> {
+  try {
+    await addDoc(collection(db, 'memorySpaces', params.spaceId, 'activities'), {
+      spaceId: params.spaceId,
+      actorId: params.actor.uid,
+      actorName: params.actor.displayName.slice(0, 60),
+      action: params.action.slice(0, 120),
+      targetTitle: (params.targetTitle || '').slice(0, 120),
+      createdAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, `memorySpaces/${params.spaceId}/activities`, false);
   }
 }
 
@@ -1038,45 +1516,35 @@ export async function createDailyStatus(params: {
   }
 }
 
+/**
+ * STRICT PRIVACY: Records a deduplicated non-owner view ONLY inside
+ * /statuses/{statusId}/views/{viewerId} (never mutating the publicly readable parent status doc).
+ * Firestore rules restrict listing /views strictly to the status owner.
+ */
 export async function markStatusViewed(
   statusId: string,
   authorId: string,
   viewer: UserProfile
 ): Promise<void> {
-  // Never count the status owner as a viewer of their own status
   if (!statusId || !viewer?.uid || viewer.uid === authorId) {
     return;
   }
-  const statusRef = doc(db, 'statuses', statusId);
   const viewRef = doc(db, 'statuses', statusId, 'views', viewer.uid);
 
   try {
-    await runTransaction(db, async (tx) => {
-      const existingView = await tx.get(viewRef);
-      if (existingView.exists()) {
-        return;
-      }
-      const statusSnap = await tx.get(statusRef);
-      if (!statusSnap.exists()) {
-        return;
-      }
-      const data = statusSnap.data() as DailyStatus;
-      if (data.authorId === viewer.uid) {
-        return;
-      }
-      tx.set(viewRef, {
-        viewerId: viewer.uid,
-        displayName: (viewer.displayName || viewer.username || 'VIBE User').slice(0, 50),
-        username: sanitizeUsername(viewer.username || 'user').padEnd(3, '_'),
-        photoURL: (viewer.photoURL || '').slice(0, 1000),
-        viewedAt: serverTimestamp(),
-      });
-      tx.update(statusRef, {
-        viewedBy: arrayUnion(viewer.uid),
-      });
+    const existingView = await getDoc(viewRef);
+    if (existingView.exists()) {
+      return;
+    }
+    await setDoc(viewRef, {
+      viewerId: viewer.uid,
+      displayName: (viewer.displayName || viewer.username || 'VIBE User').slice(0, 50),
+      username: sanitizeUsername(viewer.username || 'user').padEnd(3, '_'),
+      photoURL: (viewer.photoURL || '').slice(0, 1000),
+      viewedAt: serverTimestamp(),
     });
   } catch (err) {
-    handleFirestoreError(err, OperationType.UPDATE, `statuses/${statusId}/views/${viewer.uid}`, false);
+    handleFirestoreError(err, OperationType.CREATE, `statuses/${statusId}/views/${viewer.uid}`, false);
   }
 }
 

@@ -126,7 +126,8 @@ export const VoiceMessagePlayer: React.FC<VoiceMessagePlayerProps> = ({
   return (
     <div
       onClick={(e) => e.stopPropagation()}
-      className="flex items-center gap-2.5 min-w-[228px] max-w-[270px] py-0.5 select-none"
+      className="flex items-center gap-2.5 min-w-[228px] max-w-[270px] rounded-xl px-2.5 py-2 mb-1 select-none"
+      style={{ backgroundColor: 'var(--vibe-voice-bg)' }}
       role="group"
       aria-label="Voice message player"
     >
@@ -167,7 +168,7 @@ export const VoiceMessagePlayer: React.FC<VoiceMessagePlayerProps> = ({
         className="w-9 h-9 rounded-full flex items-center justify-center shrink-0 transition active:scale-95 cursor-pointer"
         style={{
           backgroundColor: isMine ? 'rgba(255,255,255,0.22)' : 'var(--vibe-accent-soft)',
-          color: isMine ? 'currentColor' : 'var(--vibe-accent)',
+          color: isMine ? 'currentColor' : 'var(--vibe-voice-wave)',
         }}
         aria-label={playing ? 'Pause voice message' : 'Play voice message'}
       >
@@ -202,7 +203,7 @@ export const VoiceMessagePlayer: React.FC<VoiceMessagePlayerProps> = ({
                 className="flex-1 rounded-full transition-opacity duration-150"
                 style={{
                   height: `${heightPct}%`,
-                  backgroundColor: isMine ? 'currentColor' : 'var(--vibe-accent)',
+                  backgroundColor: isMine ? 'currentColor' : 'var(--vibe-voice-wave)',
                   opacity: filled ? 0.96 : 0.3,
                 }}
               />
@@ -210,7 +211,7 @@ export const VoiceMessagePlayer: React.FC<VoiceMessagePlayerProps> = ({
           })}
         </div>
 
-        <div className="flex items-center justify-between text-[10px] tabular-nums opacity-80 leading-none">
+        <div className="flex items-center justify-between vibe-voice-label tabular-nums opacity-85 leading-none">
           <span>
             {audioError
               ? 'Playback error'
@@ -228,7 +229,7 @@ export const VoiceMessagePlayer: React.FC<VoiceMessagePlayerProps> = ({
       <button
         type="button"
         onClick={cycleSpeed}
-        className="px-2 py-1 rounded-lg text-[10px] font-bold tabular-nums shrink-0 transition active:scale-95 cursor-pointer"
+        className="px-2 py-1 rounded-lg vibe-voice-label font-bold tabular-nums shrink-0 transition active:scale-95 cursor-pointer"
         style={{
           backgroundColor: isMine ? 'rgba(255,255,255,0.18)' : 'var(--vibe-surface-elevated)',
           color: 'currentColor',

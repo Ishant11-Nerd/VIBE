@@ -17,6 +17,7 @@ import { useVibe } from './context/VibeContext';
 import { useMobileViewport } from './hooks/useMobileViewport';
 import { ApkGoogleAuthBridge, AuthOnboarding } from './components/auth/AuthOnboarding';
 import { db } from './lib/firebase';
+import { useResolvedMediaUrl } from './lib/media';
 import {
   consumePendingNativeCallAction,
   isApkAuthBridgeMode,
@@ -89,6 +90,7 @@ export default function App() {
   const { keyboardOpen } = useMobileViewport();
 
   const [splashDone, setSplashDone] = useState(false);
+  const resolvedHomeWallpaper = useResolvedMediaUrl(activePalette.wallpaper || '');
   const [activeTab, setActiveTab] = useState<NavTab>(() => {
     const tabParam = new URLSearchParams(window.location.search).get('tab');
     if (
@@ -386,7 +388,7 @@ export default function App() {
       {/* Desktop Left Navigation Rail */}
       <aside
         className="hidden lg:flex w-20 xl:w-60 shrink-0 flex-col justify-between border-r border-[var(--vibe-border)] p-3 xl:p-4"
-        style={{ backgroundColor: 'var(--vibe-nav-bg)' }}
+        style={{ backgroundColor: 'var(--vibe-sidebar-bg)' }}
       >
         <div className="space-y-6">
           <div className="flex items-center justify-center xl:justify-start gap-2.5 px-1 pt-1">
@@ -412,9 +414,11 @@ export default function App() {
                   className={`relative w-full h-11 px-3 rounded-2xl flex items-center justify-center xl:justify-start gap-3 text-sm font-semibold transition cursor-pointer ${
                     active
                       ? 'bg-[var(--vibe-accent-soft)]'
-                      : 'text-[var(--vibe-text-muted)] hover:bg-[var(--vibe-surface-elevated)] hover:text-[var(--vibe-text)]'
+                      : 'hover:bg-[var(--vibe-surface-elevated)]'
                   }`}
-                  style={active ? { color: 'var(--vibe-accent)' } : undefined}
+                  style={{
+                    color: active ? 'var(--vibe-nav-active)' : 'var(--vibe-nav-inactive)',
+                  }}
                 >
                   <Icon className="w-5 h-5 shrink-0" />
                   <span className="hidden xl:inline truncate">{label}</span>
@@ -570,11 +574,11 @@ export default function App() {
                     return (
                       <div className="relative w-full h-full flex flex-col items-center justify-center p-8 text-center bg-[var(--vibe-chat-bg)] overflow-hidden">
                         {/* Theme Wallpaper & Gradient Backdrop */}
-                        {activePalette.wallpaper && (
+                        {resolvedHomeWallpaper && (
                           <div
                             className="pointer-events-none absolute inset-0 bg-cover bg-center"
                             style={{
-                              backgroundImage: `url(${activePalette.wallpaper})`,
+                              backgroundImage: `url(${resolvedHomeWallpaper})`,
                               opacity: activePalette.wallpaperOpacity ?? 0.28,
                             }}
                           />
@@ -705,7 +709,9 @@ export default function App() {
                   key={id}
                   onClick={() => setActiveTab(id)}
                   className="relative h-full min-w-[44px] flex flex-col items-center justify-center gap-0.5 active:scale-95 transition cursor-pointer"
-                  style={{ color: active ? 'var(--vibe-accent)' : 'var(--vibe-text-muted)' }}
+                  style={{
+                    color: active ? 'var(--vibe-nav-active)' : 'var(--vibe-nav-inactive)',
+                  }}
                 >
                   <Icon className="w-[21px] h-[21px]" />
                   <span className="text-[10px] font-semibold tracking-tight">{label}</span>

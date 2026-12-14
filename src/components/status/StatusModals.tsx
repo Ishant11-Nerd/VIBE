@@ -225,7 +225,7 @@ export const StatusViewerModal: React.FC<{
   status: DailyStatus;
   onClose: () => void;
 }> = ({ status, onClose }) => {
-  const { profile, statuses, profilesCache, notify } = useVibe();
+  const { profile, statuses, profilesCache, markLocalStatusSeen, notify } = useVibe();
   const liveStatus = useMemo(
     () => statuses.find((s) => s.id === status.id) || status,
     [statuses, status]
@@ -241,13 +241,15 @@ export const StatusViewerModal: React.FC<{
   const recordedStatusIdsRef = useRef<Set<string>>(new Set());
 
   // Record a unique non-owner view atomically (never counts status owner, never duplicates)
+  // and mark seen locally for the viewer's own story ring
   useEffect(() => {
     if (!profile) return;
+    markLocalStatusSeen(liveStatus.id);
     if (profile.uid === liveStatus.authorId) return;
     if (recordedStatusIdsRef.current.has(liveStatus.id)) return;
     recordedStatusIdsRef.current.add(liveStatus.id);
     void markStatusViewed(liveStatus.id, liveStatus.authorId, profile);
-  }, [liveStatus.id, liveStatus.authorId, profile]);
+  }, [liveStatus.id, liveStatus.authorId, profile, markLocalStatusSeen]);
 
   // Real-time viewer list subscription ONLY for the status owner (enforced in Firestore rules too)
   useEffect(() => {
@@ -334,10 +336,8 @@ export const StatusViewerModal: React.FC<{
     return Array.from(byUid.values());
   }, [isOwner, viewerRecords, uniqueNonOwnerIds, profilesCache, legacyProfiles, liveStatus.authorId]);
 
-  // Accurate non-owner view count (never counts author, deduplicated by distinct UID)
-  const accurateViewCount = isOwner
-    ? combinedViewers.length
-    : uniqueNonOwnerIds.length;
+  // Owner-only deduplicated view count (never computed or shown to non-owners)
+  const ownerViewCount = isOwner ? combinedViewers.length : 0;
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 backdrop-blur-md p-4">
@@ -415,7 +415,7 @@ export const StatusViewerModal: React.FC<{
           )}
         </div>
 
-        {/* Footer bar: interactive viewer drawer for owner, privacy-respecting count for other users */}
+        {/* Footer bar: STRICT PRIVACY — view count & viewer drawer rendered ONLY for the status owner */}
         <div className="relative z-10 p-4 bg-gradient-to-t from-black/75 via-black/45 to-transparent flex items-center justify-between text-xs text-white/90">
           {isOwner ? (
             <button
@@ -426,18 +426,12 @@ export const StatusViewerModal: React.FC<{
             >
               <Eye className="w-4 h-4" />
               <span>
-                {accurateViewCount} {accurateViewCount === 1 ? 'view' : 'views'}
+                {ownerViewCount} {ownerViewCount === 1 ? 'view' : 'views'}
               </span>
               <ChevronUp className="w-3.5 h-3.5 opacity-80" />
             </button>
           ) : (
-            <span
-              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-black/30 tabular-nums font-medium"
-              title="Unique views excluding status owner"
-            >
-              <Eye className="w-4 h-4" />
-              {accurateViewCount} {accurateViewCount === 1 ? 'view' : 'views'}
-            </span>
+            <span aria-hidden="true" />
           )}
           <span className="text-white/75">Disappears after 24h</span>
         </div>
@@ -445,12 +439,15 @@ export const StatusViewerModal: React.FC<{
         {/* Owner-only Slide-up Viewer List Sheet */}
         {isOwner && showViewersSheet && (
           <div className="absolute inset-0 z-20 flex flex-col justify-end bg-black/55 backdrop-blur-xs">
-            <div className="bg-[var(--vibe-surface)] text-[var(--vibe-text)] rounded-t-3xl max-h-[72%] flex flex-col border-t border-[var(--vibe-border)] shadow-2xl">
+            <div
+              className="text-[var(--vibe-text)] rounded-t-3xl max-h-[72%] flex flex-col border-t border-[var(--vibe-border)] shadow-2xl"
+              style={{ backgroundColor: 'var(--vibe-dialog-bg)' }}
+            >
               <div className="px-4 py-3.5 border-b border-[var(--vibe-border)] flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
                   <Users className="w-4 h-4" style={{ color: 'var(--vibe-accent)' }} />
                   <h4 className="text-sm font-bold font-display">
-                    Viewed by ({accurateViewCount})
+                    Viewed by ({ownerViewCount})
                   </h4>
                 </div>
                 <button

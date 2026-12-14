@@ -47,6 +47,7 @@ export const ConversationList: React.FC<ConversationListProps> = ({
     profilesCache,
     presenceNow,
     statuses,
+    seenStatusIds,
     activeThemeId,
     colorMode,
     notify,
@@ -222,7 +223,7 @@ export const ConversationList: React.FC<ConversationListProps> = ({
 
             {latestStatusesByAuthor.map((st) => {
               const isOwnStatus = st.authorId === profile?.uid;
-              const seen = isOwnStatus || (profile ? Boolean(st.viewedBy?.includes(profile.uid)) : false);
+              const seen = isOwnStatus || seenStatusIds.includes(st.id);
               const authorLabel = isOwnStatus ? 'My update' : st.authorName;
               return (
                 <button
@@ -269,7 +270,7 @@ export const ConversationList: React.FC<ConversationListProps> = ({
             onChange={(e) => setSearch(e.target.value)}
             placeholder="Search conversations"
             className="w-full h-11 pl-10 pr-3 rounded-xl text-base sm:text-sm placeholder:text-[var(--vibe-text-muted)] focus:outline-none focus:ring-2 focus:ring-[var(--vibe-accent)]"
-            style={{ backgroundColor: 'var(--vibe-input-bg)', color: 'var(--vibe-input-text)' }}
+            style={{ backgroundColor: 'var(--vibe-search-bg)', color: 'var(--vibe-input-text)' }}
           />
         </div>
 
@@ -403,7 +404,8 @@ export const ConversationList: React.FC<ConversationListProps> = ({
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full sm:max-w-xs rounded-t-3xl sm:rounded-3xl bg-[var(--vibe-surface)] border-t sm:border border-[var(--vibe-border)] p-5 pb-safe shadow-2xl space-y-1.5"
+            className="w-full sm:max-w-xs rounded-t-3xl sm:rounded-3xl border-t sm:border border-[var(--vibe-border)] p-5 pb-safe shadow-2xl space-y-1.5"
+            style={{ backgroundColor: 'var(--vibe-dialog-bg)' }}
           >
             <div className="w-10 h-1.5 bg-slate-300 dark:bg-slate-700 rounded-full mx-auto mb-3 sm:hidden" />
             <p className="text-xs font-semibold text-[var(--vibe-text-muted)] px-3 pb-2 truncate">

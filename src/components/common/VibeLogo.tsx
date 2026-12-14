@@ -1,4 +1,5 @@
 import React, { useEffect, useId, useState } from 'react';
+import { useResolvedMediaUrl } from '../../lib/media';
 import { resolveColorMode, ThemePalette } from '../../lib/themes';
 import { ColorMode, ThemeId } from '../../types/vibe';
 import { THEME_DECOR_META, ThemeDecorations } from '../themes/ThemeDecorations';
@@ -996,6 +997,8 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
     themeId === 'cyberpunk' ||
     themeId === 'custom';
 
+  const resolvedSplashWallpaper = useResolvedMediaUrl(palette?.wallpaper || '');
+
   return (
     <div
       className="fixed inset-0 z-50 flex flex-col items-center justify-center bg-[var(--vibe-app-bg)] text-[var(--vibe-text)] overflow-hidden"
@@ -1004,13 +1007,12 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
       }}
     >
       {/* Active theme subtle wallpaper */}
-      {palette?.wallpaper && (
+      {resolvedSplashWallpaper && (
         <div
-          className="pointer-events-none absolute inset-0"
+          className="pointer-events-none absolute inset-0 bg-cover bg-center"
           style={{
-            backgroundImage: palette.wallpaper,
-            backgroundSize: '360px 360px',
-            opacity: Math.min((palette.wallpaperOpacity || 0.25) * 0.75, 0.3),
+            backgroundImage: `url(${resolvedSplashWallpaper})`,
+            opacity: Math.min((palette?.wallpaperOpacity || 0.25) * 0.75, 0.3),
           }}
           aria-hidden="true"
         />

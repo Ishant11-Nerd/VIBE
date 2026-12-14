@@ -85,7 +85,7 @@ function patchManifest() {
     );
   }
 
-  // Register com.vibe.messaging://auth-callback deep link on MainActivity for optional web-auth fallback
+  // Register com.vibe.messaging://auth-callback and com.vibe.messaging://invite deep links on MainActivity
   if (!xml.includes('android:host="auth-callback"')) {
     const deepLinkFilter = `            <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
@@ -93,8 +93,23 @@ function patchManifest() {
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="com.vibe.messaging" android:host="auth-callback" />
             </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="com.vibe.messaging" android:host="invite" />
+            </intent-filter>
         </activity>`;
     xml = xml.replace('</activity>', deepLinkFilter);
+  } else if (!xml.includes('android:host="invite"')) {
+    const inviteFilter = `            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="com.vibe.messaging" android:host="invite" />
+            </intent-filter>
+        </activity>`;
+    xml = xml.replace('</activity>', inviteFilter);
   }
 
   // Move MAIN/LAUNCHER intent-filter into 15 selectable <activity-alias> entries for live homescreen icon switching
@@ -224,6 +239,9 @@ ${aliasMapInit}
 
     private final Object callActionLock = new Object();
     private String pendingCallActionJson = null;
+
+    private final Object inviteLock = new Object();
+    private String pendingInviteUsername = null;
 
     private final AtomicInteger notificationIdSeq = new AtomicInteger(1000);
     private final ExecutorService ioExecutor = Executors.newCachedThreadPool();
@@ -389,6 +407,15 @@ ${aliasMapInit}
             synchronized (authLock) {
                 String value = pendingAuthFragment;
                 pendingAuthFragment = null;
+                return value != null ? value : "";
+            }
+        }
+
+        @JavascriptInterface
+        public String consumePendingInviteUsername() {
+            synchronized (inviteLock) {
+                String value = pendingInviteUsername;
+                pendingInviteUsername = null;
                 return value != null ? value : "";
             }
         }
@@ -947,6 +974,7 @@ ${aliasMapInit}
 
         captureAuthIntent(getIntent());
         captureCallIntent(getIntent());
+        captureInviteIntent(getIntent());
     }
 
     @Override
@@ -989,6 +1017,9 @@ ${aliasMapInit}
         if (captureCallIntent(intent)) {
             dispatchJsEvent("vibe-native-call-action");
         }
+        if (captureInviteIntent(intent)) {
+            dispatchJsEvent("vibe-native-invite");
+        }
     }
 
     @Override
@@ -1002,6 +1033,9 @@ ${aliasMapInit}
         }
         if (hasPendingCallAction()) {
             dispatchJsEvent("vibe-native-call-action");
+        }
+        if (hasPendingInviteUsername()) {
+            dispatchJsEvent("vibe-native-invite");
         }
     }
 
@@ -1021,6 +1055,40 @@ ${aliasMapInit}
         synchronized (callActionLock) {
             return pendingCallActionJson != null && !pendingCallActionJson.isEmpty();
         }
+    }
+
+    private boolean hasPendingInviteUsername() {
+        synchronized (inviteLock) {
+            return pendingInviteUsername != null && !pendingInviteUsername.isEmpty();
+        }
+    }
+
+    private boolean captureInviteIntent(Intent intent) {
+        if (intent == null) return false;
+        Uri data = intent.getData();
+        if (data == null) return false;
+        String candidate = null;
+        if ("com.vibe.messaging".equals(data.getScheme()) && "invite".equals(data.getHost())) {
+            String path = data.getPath();
+            if (path != null && path.length() > 1) {
+                candidate = path.substring(1).split("/")[0];
+            } else {
+                candidate = data.getQueryParameter("u");
+            }
+        } else if ("https".equals(data.getScheme())) {
+            candidate = data.getQueryParameter("invite");
+        }
+        if (candidate != null) {
+            String clean = candidate.trim().toLowerCase().replaceAll("[^a-z0-9_]", "");
+            if (clean.length() >= 3 && clean.length() <= 24) {
+                synchronized (inviteLock) {
+                    pendingInviteUsername = clean;
+                }
+                setIntent(new Intent());
+                return true;
+            }
+        }
+        return false;
     }
 
     private boolean captureAuthIntent(Intent intent) {

@@ -211,7 +211,7 @@ export const ChatInfoDrawer: React.FC<ChatInfoDrawerProps> = ({
                   >
                     <span
                       className="w-6 h-6 rounded-full shrink-0 ring-1 ring-black/10"
-                      style={{ backgroundColor: t.swatches[0] }}
+                      style={{ backgroundColor: t.previewSwatches[0] }}
                     />
                     <span className="text-xs font-semibold truncate">{t.name}</span>
                   </button>

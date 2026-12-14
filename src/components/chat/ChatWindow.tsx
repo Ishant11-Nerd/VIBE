@@ -115,7 +115,8 @@ const ChatMessageMedia: React.FC<{ msg: Message; isMine: boolean }> = ({ msg, is
         download={isDataUrl ? msg.mediaName || 'vibe-photo.jpg' : undefined}
         rel={isDataUrl ? undefined : 'noreferrer'}
         onClick={(e) => e.stopPropagation()}
-        className="block mb-1.5"
+        className="block mb-1.5 rounded-xl overflow-hidden p-0.5"
+        style={{ backgroundColor: 'var(--vibe-media-bg)' }}
       >
         <img
           src={resolvedURL}
@@ -130,13 +131,18 @@ const ChatMessageMedia: React.FC<{ msg: Message; isMine: boolean }> = ({ msg, is
 
   if (msg.type === 'video') {
     return (
-      <video
-        src={resolvedURL}
-        controls
-        playsInline
-        onClick={(e) => e.stopPropagation()}
-        className="max-h-72 rounded-xl mb-1.5 w-full"
-      />
+      <div
+        className="rounded-xl overflow-hidden mb-1.5 p-0.5"
+        style={{ backgroundColor: 'var(--vibe-media-bg)' }}
+      >
+        <video
+          src={resolvedURL}
+          controls
+          playsInline
+          onClick={(e) => e.stopPropagation()}
+          className="max-h-72 rounded-xl w-full"
+        />
+      </div>
     );
   }
 
@@ -160,12 +166,13 @@ const ChatMessageMedia: React.FC<{ msg: Message; isMine: boolean }> = ({ msg, is
         download={isDataUrl ? msg.mediaName || 'attachment' : undefined}
         rel={isDataUrl ? undefined : 'noreferrer'}
         onClick={(e) => e.stopPropagation()}
-        className="flex items-center gap-2.5 p-2 rounded-xl bg-black/10 dark:bg-white/10 hover:opacity-90 transition"
+        className="flex items-center gap-2.5 p-2.5 rounded-xl hover:opacity-90 transition mb-1"
+        style={{ backgroundColor: 'var(--vibe-file-bg)' }}
       >
         <FileText className="w-5 h-5 shrink-0" />
         <div className="min-w-0">
           <p className="text-xs font-semibold truncate">{msg.mediaName}</p>
-          <p className="text-[10px] opacity-75">{formatBytes(msg.mediaSize)}</p>
+          <p className="vibe-msg-time opacity-75">{formatBytes(msg.mediaSize)}</p>
         </div>
       </a>
     );
@@ -964,6 +971,8 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
     ? daysUntilNextOccurrence(conversation.loveMode.anniversaryDate)
     : null;
 
+  const resolvedChatWallpaper = useResolvedMediaUrl(chatPalette.wallpaper || '');
+
   return (
     <div
       onTouchStart={handleContainerTouchStart}
@@ -971,11 +980,11 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
       className="relative h-full flex flex-col overflow-hidden bg-[var(--vibe-chat-bg)]"
     >
       {/* Chat Wallpaper Layer */}
-      {chatPalette.wallpaper && (
+      {resolvedChatWallpaper && (
         <div
           className="absolute inset-0 pointer-events-none bg-cover bg-center"
           style={{
-            backgroundImage: `url(${chatPalette.wallpaper})`,
+            backgroundImage: `url(${resolvedChatWallpaper})`,
             opacity: chatPalette.wallpaperOpacity ?? 0.35,
           }}
         />
@@ -1024,7 +1033,10 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
       )}
 
       {/* Top Chat Header (Safe-Area Aware for iPhone Notch / Dynamic Island) */}
-      <header className="relative z-10 pt-safe bg-[var(--vibe-surface)]/92 backdrop-blur-md border-b border-[var(--vibe-border)] shrink-0">
+      <header
+        className="relative z-10 pt-safe backdrop-blur-md border-b border-[var(--vibe-border)] shrink-0"
+        style={{ backgroundColor: 'var(--vibe-header-bg)', color: 'var(--vibe-header-text)' }}
+      >
         <div className="h-14 sm:h-16 px-2.5 sm:px-5 flex items-center justify-between gap-2">
           <div className="flex items-center gap-1.5 sm:gap-2.5 min-w-0">
             <button
@@ -1049,7 +1061,7 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
               />
               <div className="min-w-0">
                 <div className="flex items-center gap-1.5">
-                  <h2 className="text-sm sm:text-base font-bold truncate font-display">
+                  <h2 className="vibe-chat-header-title font-bold truncate">
                     {headerTitle}
                   </h2>
                   {isLoveMode && (
@@ -1059,7 +1071,7 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
                 <p className="text-[11px] sm:text-xs text-[var(--vibe-text-muted)] truncate">
                   {typingNames.length > 0 ? (
                     <span
-                      style={{ color: 'var(--vibe-accent)' }}
+                      style={{ color: 'var(--vibe-typing-color)' }}
                       className="font-medium inline-flex items-center gap-1.5"
                     >
                       <span className="truncate">
@@ -1070,15 +1082,15 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
                       <span className="inline-flex items-center gap-0.5 shrink-0" aria-hidden="true">
                         <span
                           className="w-1 h-1 rounded-full animate-vibe-typing-dot"
-                          style={{ backgroundColor: 'var(--vibe-accent)', animationDelay: '0ms' }}
+                          style={{ backgroundColor: 'var(--vibe-typing-color)', animationDelay: '0ms' }}
                         />
                         <span
                           className="w-1 h-1 rounded-full animate-vibe-typing-dot"
-                          style={{ backgroundColor: 'var(--vibe-accent)', animationDelay: '160ms' }}
+                          style={{ backgroundColor: 'var(--vibe-typing-color)', animationDelay: '160ms' }}
                         />
                         <span
                           className="w-1 h-1 rounded-full animate-vibe-typing-dot"
-                          style={{ backgroundColor: 'var(--vibe-accent)', animationDelay: '320ms' }}
+                          style={{ backgroundColor: 'var(--vibe-typing-color)', animationDelay: '320ms' }}
                         />
                       </span>
                     </span>
@@ -1367,9 +1379,15 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
                     )}
 
                     {msg.replyTo && !msg.deleted && (
-                      <div className="mb-2 px-2.5 py-1.5 rounded-xl bg-black/10 dark:bg-white/10 text-xs">
-                        <p className="font-semibold opacity-90 truncate">{msg.replyTo.senderName}</p>
-                        <p className="opacity-75 truncate">{msg.replyTo.text}</p>
+                      <div
+                        className="mb-2 px-2.5 py-1.5 rounded-xl border-l-2 vibe-msg-reply"
+                        style={{
+                          backgroundColor: 'var(--vibe-reply-bg)',
+                          borderLeftColor: 'var(--vibe-reply-border)',
+                        }}
+                      >
+                        <p className="font-semibold opacity-95 truncate">{msg.replyTo.senderName}</p>
+                        <p className="opacity-80 truncate">{msg.replyTo.text}</p>
                       </div>
                     )}
 
@@ -1393,7 +1411,11 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
                           msg.mediaURL && <ChatMessageMedia msg={msg} isMine={isMine} />}
 
                         {msg.text && (
-                          <p className="text-[15px] leading-relaxed whitespace-pre-wrap break-words">
+                          <p
+                            className={`whitespace-pre-wrap ${
+                              isMine ? 'vibe-msg-sent' : 'vibe-msg-recv'
+                            }`}
+                          >
                             {msg.text}
                           </p>
                         )}
@@ -1401,15 +1423,21 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
                     )}
 
                     {/* Message footer */}
-                    <div className="mt-1 flex items-center justify-end gap-1 text-[10px] opacity-70 tabular-nums">
+                    <div
+                      className="mt-1 flex items-center justify-end gap-1 vibe-msg-time opacity-80 tabular-nums shrink-0"
+                      style={!isMine ? { color: 'var(--vibe-msg-time)' } : undefined}
+                    >
                       {msg.edited && !msg.deleted && <span>Edited ·</span>}
-                      <span>{formatMessageTime(msg.createdAt)}</span>
+                      <span className="whitespace-nowrap">{formatMessageTime(msg.createdAt)}</span>
                       {isMine && !msg.deleted && (
                         <span className="ml-0.5 inline-flex items-center">
                           {msg._optimistic ? (
                             <Clock className="w-3 h-3" />
                           ) : otherMembersCount > 0 && readCount > 0 ? (
-                            <CheckCheck className="w-3.5 h-3.5 text-sky-300" />
+                            <CheckCheck
+                              className="w-3.5 h-3.5"
+                              style={{ color: 'var(--vibe-read-receipt)' }}
+                            />
                           ) : otherMembersCount > 0 && deliveredCount > 0 ? (
                             <CheckCheck className="w-3.5 h-3.5" />
                           ) : (
@@ -1439,8 +1467,11 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
                           className={`px-2.5 py-1 rounded-full text-xs flex items-center gap-1 border active:scale-95 transition cursor-pointer ${
                             reactedByMe
                               ? 'bg-[var(--vibe-accent-soft)] border-[var(--vibe-accent)]'
-                              : 'bg-[var(--vibe-surface)] border-[var(--vibe-border)]'
+                              : 'border-[var(--vibe-border)]'
                           }`}
+                          style={
+                            !reactedByMe ? { backgroundColor: 'var(--vibe-reaction-bg)' } : undefined
+                          }
                         >
                           <span>{emoji}</span>
                           {users.length > 1 && (
@@ -1503,7 +1534,8 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
       {showScrollBottom && (
         <button
           onClick={() => scrollToBottom(true)}
-          className="absolute right-4 bottom-24 z-20 w-11 h-11 rounded-full bg-[var(--vibe-surface)] border border-[var(--vibe-border)] shadow-md flex items-center justify-center active:scale-95 transition cursor-pointer"
+          className="absolute right-4 bottom-24 z-20 w-11 h-11 rounded-full border border-[var(--vibe-border)] shadow-md flex items-center justify-center active:scale-95 transition cursor-pointer"
+          style={{ backgroundColor: 'var(--vibe-fab-bg)', color: 'var(--vibe-fab-text)' }}
           aria-label="Scroll to latest message"
         >
           <ArrowDown className="w-4 h-4" />
@@ -1525,7 +1557,10 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
       )}
 
       {/* Composer Area (Mobile-Optimized Thumb Zone + Safe Area) */}
-      <div className="relative z-10 bg-[var(--vibe-surface)]/95 backdrop-blur-md border-t border-[var(--vibe-border)] px-2.5 sm:px-4 pt-2 pb-safe shrink-0">
+      <div
+        className="relative z-10 backdrop-blur-md border-t border-[var(--vibe-border)] px-2.5 sm:px-4 pt-2 pb-safe shrink-0"
+        style={{ backgroundColor: 'var(--vibe-composer-bg)' }}
+      >
         {/* Reply / Edit Banner */}
         {(replyTo || editingMsg) && (
           <div className="mb-2 px-3 py-2 rounded-2xl bg-[var(--vibe-surface-elevated)] flex items-center justify-between gap-2 text-xs">
@@ -1658,7 +1693,7 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
                 autoCapitalize="sentences"
                 autoComplete="on"
                 enterKeyHint="send"
-                className="w-full min-h-[44px] max-h-[136px] py-2.5 pl-4 pr-11 rounded-2xl text-base sm:text-sm leading-snug resize-none overflow-y-auto focus:outline-none focus:ring-2 focus:ring-[var(--vibe-accent)]"
+                className="w-full min-h-[44px] max-h-[136px] py-2.5 pl-4 pr-11 rounded-2xl vibe-composer-text resize-none overflow-y-auto focus:outline-none focus:ring-2 focus:ring-[var(--vibe-accent)]"
                 style={{
                   backgroundColor: 'var(--vibe-input-bg)',
                   color: 'var(--vibe-input-text)',
@@ -1693,7 +1728,7 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
               <button
                 type="submit"
                 className="min-w-[44px] min-h-[44px] rounded-2xl flex items-center justify-center shrink-0 active:scale-95 transition hover:opacity-90 cursor-pointer"
-                style={{ backgroundColor: 'var(--vibe-button-bg)', color: 'var(--vibe-button-text)' }}
+                style={{ backgroundColor: 'var(--vibe-send-bg)', color: 'var(--vibe-send-text)' }}
                 aria-label="Send message"
               >
                 <Send className="w-4 h-4" />
