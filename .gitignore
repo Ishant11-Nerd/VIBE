@@ -1,16 +1,39 @@
+# Dependencies & build outputs
 node_modules/
 build/
 dist/
 coverage/
+artifacts/
+release-assets/
+release-notes.md
+
+# OS & logs
 .DS_Store
+Thumbs.db
 *.log
-.env*
+
+# Environment variables & local secrets
+.env
+.env.*
 !.env.example
+
+# Native generated projects & build caches
 android/
 ios/
-artifacts/
+src-tauri/target/
+*.apk
+*.aab
+*.exe
+*.msi
+*.sig
+
+# Signing keys, certificates & private Firebase credentials (NEVER commit)
 *.keystore
 *.jks
 *.p12
+*.pem
+*.key
 *.mobileprovision
-
+google-services.json
+*firebase-adminsdk*.json
+*service-account*.json

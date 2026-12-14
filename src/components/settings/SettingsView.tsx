@@ -19,6 +19,7 @@ import {
   Volume2,
 } from 'lucide-react';
 import { useVibe } from '../../context/VibeContext';
+import { AppUpdaterState } from '../../hooks/useAppUpdater';
 import { firebaseProjectConfig } from '../../lib/firebase';
 import { compressImage, playNotificationChime, uploadMediaToStorage } from '../../lib/media';
 import {
@@ -34,12 +35,14 @@ import { Avatar } from '../common/Avatar';
 import { PWAInstallButton } from '../common/PWAInstallButton';
 import { useVibeLogoId, VIBE_LOGOS, VibeLogoId, VibeMark } from '../common/VibeLogo';
 import { ThemeStoreView } from '../themes/ThemeStoreView';
+import { ApplicationUpdatesSection } from './ApplicationUpdatesSection';
 
 interface SettingsViewProps {
   onSubViewChange?: (inSubView: boolean) => void;
+  updater?: AppUpdaterState;
 }
 
-export const SettingsView: React.FC<SettingsViewProps> = ({ onSubViewChange }) => {
+export const SettingsView: React.FC<SettingsViewProps> = ({ onSubViewChange, updater }) => {
   const { profile, settings, profilesCache, colorMode, setColorMode, logout, notify } = useVibe();
 
   const [displayName, setDisplayName] = useState(profile?.displayName || '');
@@ -604,6 +607,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onSubViewChange }) =
         )}
       </section>
 
+      {/* Application Updates */}
+      {updater && <ApplicationUpdatesSection updater={updater} />}
+
       {/* Storage & About */}
       <div className="grid sm:grid-cols-2 gap-4">
         <section className="rounded-3xl p-5 bg-[var(--vibe-surface)] border border-[var(--vibe-border)] space-y-3">
@@ -630,10 +636,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onSubViewChange }) =
           </div>
           <p className="text-xs text-[var(--vibe-text-muted)] leading-relaxed">
             Personal real-time messaging built on Cloud Firestore, Firebase Auth, Firebase Storage,
-            WebRTC P2P calling, and Progressive Web App standards.
+            WebRTC P2P calling, Android Capacitor, and Windows Tauri Desktop.
           </p>
           <p className="text-[11px] font-mono text-[var(--vibe-text-muted)]">
-            Project: {firebaseProjectConfig.projectId}
+            Version: v{updater?.installed.versionName || '1.0.0'} · Project:{' '}
+            {firebaseProjectConfig.projectId}
           </p>
         </section>
       </div>

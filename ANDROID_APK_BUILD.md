@@ -1,51 +1,48 @@
-# Building & Downloading the VIBE Android APK on GitHub
+# Building VIBE for Android (APK)
 
-This repository includes a dedicated Android **GitHub Actions** workflow (`.github/workflows/build-android-apk.yml`) powered by **Capacitor 7** with native **AndroidX Credential Manager** Google Sign-In, high-priority incoming call notifications (`vibe_calls`), predictive back navigation, and 15 selectable Chevron launcher icons.
+VIBE uses **Capacitor 7** to package the web application into a native Android APK (`com.vibe.messaging`) with native auto-updates, predictive back navigation, high-priority call notifications, and selectable launcher icons.
 
-## 1. Download Your Android APK
+## 1. Official Release Builds (Recommended)
 
-Every push to `main` / `master` or manual workflow run automatically builds `VIBE-debug.apk` (version `1.1.<run_number>`):
+Official signed Android APKs are built and published automatically alongside the Windows Desktop installer by `.github/workflows/release.yml` whenever you push a semantic version tag (`v1.0.0`, `v1.1.0`, `v2.0.0`, etc.):
 
-1. Push your latest code to GitHub.
-2. Open the **Actions** tab and select **Build Android APK**.
-3. Open the completed green run and scroll to **Artifacts** at the bottom.
-4. Download `VIBE-Android-APK-<number>`, unzip it, and install `VIBE-debug.apk` on your Android phone (enable *Install unknown apps* when prompted).
-5. Because `applicationId` remains `com.vibe.messaging` and `versionCode` increases automatically, installing the new APK upgrades VIBE in place without losing local state or account data.
+- Download the latest official APK from: `https://github.com/Ishant11-Nerd/VIBE/releases/latest`
+- All official APKs are signed with your persistent release keystore stored in GitHub Actions Secrets so every future update upgrades VIBE in place without wiping user data or Firebase authentication.
+- See [`RELEASE_GUIDE.md`](./RELEASE_GUIDE.md) for keystore setup and release tagging instructions.
 
-## 2. Configure Google Sign-In & Email/Password for Android APK (Required Once in Firebase Console)
+## 2. Branch CI Preview APKs
 
-VIBE uses native **AndroidX Credential Manager** (`GetSignInWithGoogleOption`) so Google Sign-In completes directly inside Android without launching Chrome or hitting a `404` redirect.
+Every push to `main` / `master` or manual run of **Actions -> Build Android APK** (`.github/workflows/build-android-apk.yml`) builds a preview APK and uploads it as a workflow artifact for testing.
 
-> **Why `[16] Account reauth failed.` happens:** Google Play Services checks that the installed APK's package name (`com.vibe.messaging`) AND signing certificate **SHA-1 / SHA-256** match an Android app registered in Firebase project `deep-collective-b6t0w`. If you install `VIBE-debug.apk` built on GitHub Actions without a persistent keystore secret, GitHub generates a brand-new random debug keystore (and new SHA-1) on every run.
+## 3. Consistent Release Signing Secrets
 
-1. Open **Firebase Console** → Project `deep-collective-b6t0w` → **Project Settings** → **Your apps** → **Add app** → **Android** (if `com.vibe.messaging` is not already listed).
-2. Enter Android package name: `com.vibe.messaging`.
-3. Add the **exact SHA-1 and SHA-256** fingerprints of the APK you actually install (never substitute debug fingerprints for release fingerprints):
-   - **From GitHub Actions:** Open the completed **Build Android APK** run summary—it prints the exact `Owner`, `SHA-1`, and `SHA-256` of every built APK (`VIBE-debug.apk` and `VIBE-release.apk`).
-   - **From the installed APK itself:** If Play Services rejects the certificate, VIBE reads the live installed APK certificate from Android `PackageManager` and displays its exact `SHA-1` & `SHA-256` with Copy buttons directly in the error card.
-   - **From a local keystore:**
-     ```bash
-     keytool -list -v -keystore your-vibe-release.jks -alias your-key-alias
-     ```
-4. Download the updated `google-services.json` from Firebase Console, base64-encode it (`base64 -w 0 google-services.json`), and save it as GitHub Actions secret `GOOGLE_SERVICES_JSON_BASE64`.
-5. In **Firebase Console → Authentication → Sign-in method**:
-   - Click **Google** → verify it is **Enabled** and Web SDK Client ID is `734344454875-0072pdupgu3jaq8v61lce5ocisf2hh9g.apps.googleusercontent.com`.
-   - Click **Email/Password** → toggle **Enable** ON → click **Save**.
+Configure these secrets in **GitHub -> Settings -> Secrets and variables -> Actions**:
 
-## 3. Consistent Release Signing (Required for Permanent Google Sign-In Across Updates)
-
-To preserve the same signing certificate across every future APK release (so Google Sign-In never breaks on updates and Android upgrades VIBE in place without reinstalling), configure your existing release keystore under **GitHub → Settings → Secrets and variables → Actions**:
 - `ANDROID_KEYSTORE_BASE64` — Base64-encoded `.jks` / `.keystore` file
 - `ANDROID_KEYSTORE_PASSWORD`
 - `ANDROID_KEY_ALIAS`
 - `ANDROID_KEY_PASSWORD`
-- `GOOGLE_SERVICES_JSON_BASE64` — Base64-encoded `google-services.json` from Firebase project `deep-collective-b6t0w`
-- *(Optional for consistent debug builds)* `ANDROID_DEBUG_KEYSTORE_BASE64` — Base64-encoded persistent `debug.keystore`
+- *(Optional)* `GOOGLE_SERVICES_JSON_BASE64` — Base64-encoded `google-services.json`
+- *(Optional for branch previews)* `ANDROID_DEBUG_KEYSTORE_BASE64` — Persistent `debug.keystore`
 
-> Never generate a new release keystore if you already distribute VIBE with an existing one; changing the signing key changes the SHA-1/SHA-256 and breaks in-place APK upgrades.
+> Never generate a new release keystore once users have installed a release APK—Android blocks in-place upgrades if the signing certificate changes.
 
-## 4. Publish Direct Download Link on GitHub Releases
+## 4. In-App Automatic Updates on Android
 
-- **From GitHub UI:** Go to **Actions → Build Android APK → Run workflow**, check **Publish a GitHub Release**, and click **Run workflow**.
-- **From Git:** Push a version tag (`git tag v1.1.0 && git push origin v1.1.0`).
+1. VIBE checks `https://api.github.com/repos/Ishant11-Nerd/VIBE/releases/latest` on launch, periodically, and when the user taps **Check for Updates** in **Settings -> Application Updates**.
+2. When a newer stable semantic version is found, VIBE displays the **NEW UPDATE AVAILABLE** popup with version details and release notes.
+3. Tapping **DOWNLOAD & UPDATE** downloads the APK natively with live progress, verifies its **SHA-256 checksum**, confirms package ID (`com.vibe.messaging`), version code, and signing certificate match, requests **Install unknown apps** permission if needed, and opens the Android system package installer via `FileProvider`.
 
+## 5. Local Android Build
+
+```bash
+npm install
+npm run android:prepare
+npm run android:apk
+```
+
+For a signed release build locally, export `VIBE_KEYSTORE_FILE`, `VIBE_KEYSTORE_PASSWORD`, `VIBE_KEY_ALIAS`, and `VIBE_KEY_PASSWORD`, then run:
+
+```bash
+cd android && ./gradlew assembleRelease
+```

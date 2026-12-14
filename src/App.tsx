@@ -14,6 +14,7 @@ import {
   X,
 } from 'lucide-react';
 import { useVibe } from './context/VibeContext';
+import { useAppUpdater } from './hooks/useAppUpdater';
 import { useMobileViewport } from './hooks/useMobileViewport';
 import { AuthOnboarding } from './components/auth/AuthOnboarding';
 import { db } from './lib/firebase';
@@ -52,6 +53,7 @@ import {
   StatusViewerModal,
 } from './components/status/StatusModals';
 import { THEME_DECOR_META, ThemeDecorations } from './components/themes/ThemeDecorations';
+import { UpdateModal } from './components/updates/UpdateModal';
 import { VIBE_THEMES } from './lib/themes';
 import { endCallSession } from './lib/webrtc';
 import { CallSession, DailyStatus, NavTab } from './types/vibe';
@@ -87,6 +89,7 @@ export default function App() {
   } = useVibe();
 
   const { keyboardOpen } = useMobileViewport();
+  const updater = useAppUpdater(Boolean(firebaseUser && firebaseUser.emailVerified && profile));
 
   const [splashDone, setSplashDone] = useState(false);
   const resolvedHomeWallpaper = useResolvedMediaUrl(activePalette.wallpaper || '');
@@ -226,7 +229,8 @@ export default function App() {
 
   // Android predictive back button / swipe-back coordination
   const canNavigateBack = Boolean(
-    viewingStatus ||
+    updater.modalOpen ||
+      viewingStatus ||
       showStatusCreator ||
       showStarred ||
       showNewGroup ||
@@ -253,6 +257,10 @@ export default function App() {
       }
 
       // 2. Close active global modals
+      if (updater.modalOpen) {
+        updater.dismissModal();
+        return;
+      }
       if (viewingStatus) {
         setViewingStatus(null);
         return;
@@ -296,6 +304,8 @@ export default function App() {
     window.addEventListener('vibe-android-back', onAndroidBack);
     return () => window.removeEventListener('vibe-android-back', onAndroidBack);
   }, [
+    updater.modalOpen,
+    updater.dismissModal,
     viewingStatus,
     showStatusCreator,
     showStarred,
@@ -682,7 +692,7 @@ export default function App() {
           )}
           {activeTab === 'settings' && (
             <div className="h-full pt-safe touch-scroll">
-              <SettingsView onSubViewChange={setInSettingsSubView} />
+              <SettingsView onSubViewChange={setInSettingsSubView} updater={updater} />
             </div>
           )}
         </div>
@@ -768,6 +778,19 @@ export default function App() {
       )}
 
       {activeCall && <ActiveCallModal config={activeCall} onEnded={() => setActiveCall(null)} />}
+
+      {updater.modalOpen && updater.latestRelease && (
+        <UpdateModal
+          installed={updater.installed}
+          release={updater.latestRelease}
+          progress={updater.downloadProgress}
+          onDownloadAndUpdate={() => void updater.startDownload()}
+          onNotNow={updater.dismissModal}
+          onCancelDownload={updater.cancelDownload}
+          onOpenInstallPermission={updater.openAndroidInstallPermission}
+          onRetryInstall={updater.retryAndroidInstall}
+        />
+      )}
 
       {/* Subtle Toast Stack */}
       {toasts.length > 0 && (

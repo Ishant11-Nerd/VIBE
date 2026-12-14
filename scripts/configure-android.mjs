@@ -50,6 +50,7 @@ function patchManifest() {
     '<uses-permission android:name="android.permission.POST_NOTIFICATIONS" />',
     '<uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />',
     '<uses-permission android:name="android.permission.WAKE_LOCK" />',
+    '<uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />',
     '<uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />',
     '<uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />',
     '<uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />',
@@ -153,7 +154,10 @@ import android.app.PendingIntent;
 import android.content.ComponentName;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
+import android.content.pm.Signature;
+import android.content.pm.SigningInfo;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Color;
@@ -162,6 +166,7 @@ import android.media.RingtoneManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.provider.Settings;
 import android.view.WindowManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebView;
@@ -170,24 +175,33 @@ import androidx.core.app.ActivityCompat;
 import androidx.core.app.NotificationCompat;
 import androidx.core.app.NotificationManagerCompat;
 import androidx.core.content.ContextCompat;
+import androidx.core.content.FileProvider;
 import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
 import com.getcapacitor.BridgeActivity;
+import java.io.File;
+import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.util.LinkedHashMap;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 public class MainActivity extends BridgeActivity {
     private static final int REQ_POST_NOTIFICATIONS = 9001;
+    private static final int REQ_INSTALL_APK = 9002;
     private static final int CALL_NOTIFICATION_ID = 77001;
+    private static final String TRUSTED_RELEASE_PREFIX = "https://github.com/Ishant11-Nerd/VIBE/releases/download/";
     private static final String PREFS_NAME = "vibe_android_prefs";
     private static final String KEY_NOTIF_ASKED = "notif_permission_asked";
     private static final String KEY_ACTIVE_LOGO = "active_chevron_logo_id";
@@ -208,6 +222,13 @@ ${aliasMapInit}
 
     private final Object inviteLock = new Object();
     private String pendingInviteUsername = null;
+
+    private final Object updateLock = new Object();
+    private String lastUpdateEventJson = null;
+    private File verifiedUpdateApkFile = null;
+    private final AtomicBoolean updateDownloadCancelled = new AtomicBoolean(false);
+    private final AtomicBoolean updateDownloadRunning = new AtomicBoolean(false);
+    private volatile boolean pendingInstallAfterPermission = false;
 
     private final AtomicInteger notificationIdSeq = new AtomicInteger(1000);
     private final ExecutorService ioExecutor = Executors.newCachedThreadPool();
@@ -343,6 +364,426 @@ ${aliasMapInit}
             presenceDatabaseId = null;
             presenceUid = null;
             presenceIdToken = null;
+        }
+
+        @JavascriptInterface
+        public String getInstalledAppInfo() {
+            return buildInstalledAppInfoJson().toString();
+        }
+
+        @JavascriptInterface
+        public boolean canRequestPackageInstalls() {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                return getPackageManager().canRequestPackageInstalls();
+            }
+            return true;
+        }
+
+        @JavascriptInterface
+        public void openInstallUnknownAppsSettings() {
+            runOnUiThread(() -> {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    pendingInstallAfterPermission = true;
+                    try {
+                        Intent intent = new Intent(
+                            Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                            Uri.parse("package:" + getPackageName())
+                        );
+                        startActivity(intent);
+                    } catch (Exception e) {
+                        emitUpdateEvent("error", 0, 0, 0, "Could not open Install unknown apps settings.", "settings_open_failed");
+                    }
+                } else {
+                    launchApkInstaller();
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void startApkUpdateDownload(
+            final String downloadUrl,
+            final String expectedSha256,
+            final long expectedVersionCode
+        ) {
+            beginNativeApkDownload(downloadUrl, expectedSha256, expectedVersionCode);
+        }
+
+        @JavascriptInterface
+        public void cancelApkUpdateDownload() {
+            updateDownloadCancelled.set(true);
+        }
+
+        @JavascriptInterface
+        public void installDownloadedApk() {
+            runOnUiThread(() -> launchApkInstaller());
+        }
+
+        @JavascriptInterface
+        public String consumeLastUpdateEvent() {
+            synchronized (updateLock) {
+                return lastUpdateEventJson != null ? lastUpdateEventJson : "";
+            }
+        }
+    }
+
+    private void emitUpdateEvent(
+        final String stage,
+        final int progress,
+        final long bytesDownloaded,
+        final long totalBytes,
+        final String message,
+        final String errorCode
+    ) {
+        try {
+            JSONObject obj = new JSONObject();
+            obj.put("stage", stage);
+            obj.put("progress", Math.max(0, Math.min(100, progress)));
+            obj.put("bytesDownloaded", bytesDownloaded);
+            obj.put("totalBytes", totalBytes);
+            obj.put("message", message != null ? message : "");
+            if (errorCode != null && !errorCode.isEmpty()) {
+                obj.put("errorCode", errorCode);
+            }
+            synchronized (updateLock) {
+                lastUpdateEventJson = obj.toString();
+            }
+            dispatchJsEvent("vibe-apk-update-progress");
+        } catch (Exception ignored) {
+            // ignore serialization failure
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private byte[] extractFirstCertBytes(final PackageInfo info) {
+        if (info == null) return null;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            SigningInfo signingInfo = info.signingInfo;
+            if (signingInfo != null) {
+                Signature[] sigs = signingInfo.hasMultipleSigners()
+                    ? signingInfo.getApkContentsSigners()
+                    : signingInfo.getSigningCertificateHistory();
+                if (sigs != null && sigs.length > 0) {
+                    return sigs[0].toByteArray();
+                }
+            }
+        } else if (info.signatures != null && info.signatures.length > 0) {
+            return info.signatures[0].toByteArray();
+        }
+        return null;
+    }
+
+    private static String sha256Hex(final byte[] data) {
+        if (data == null || data.length == 0) return "";
+        try {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            byte[] digest = md.digest(data);
+            StringBuilder sb = new StringBuilder(digest.length * 2);
+            for (byte b : digest) {
+                sb.append(String.format(Locale.US, "%02x", b & 0xFF));
+            }
+            return sb.toString();
+        } catch (Exception ignored) {
+            return "";
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private long getInstalledVersionCode(final PackageInfo info) {
+        if (info == null) return 0L;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            return info.getLongVersionCode();
+        }
+        return info.versionCode;
+    }
+
+    @SuppressWarnings("deprecation")
+    private PackageInfo getCurrentPackageInfoWithCert() {
+        try {
+            int flags = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+                ? PackageManager.GET_SIGNING_CERTIFICATES
+                : PackageManager.GET_SIGNATURES;
+            return getApplicationContext().getPackageManager().getPackageInfo(getPackageName(), flags);
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    private JSONObject buildInstalledAppInfoJson() {
+        JSONObject info = new JSONObject();
+        try {
+            PackageInfo pkgInfo = getCurrentPackageInfoWithCert();
+            info.put("packageName", getPackageName());
+            info.put("versionName", pkgInfo != null && pkgInfo.versionName != null ? pkgInfo.versionName : "1.0.0");
+            info.put("versionCode", getInstalledVersionCode(pkgInfo));
+            JSONArray abis = new JSONArray();
+            if (Build.SUPPORTED_ABIS != null) {
+                for (String abi : Build.SUPPORTED_ABIS) {
+                    abis.put(abi);
+                }
+            }
+            info.put("supportedAbis", abis);
+            info.put("signingCertSha256", sha256Hex(extractFirstCertBytes(pkgInfo)));
+        } catch (Exception ignored) {
+            // ignore
+        }
+        return info;
+    }
+
+    private static boolean isAllowedDownloadHost(final URL url) {
+        if (url == null || !"https".equalsIgnoreCase(url.getProtocol())) {
+            return false;
+        }
+        String host = url.getHost() != null ? url.getHost().toLowerCase(Locale.US) : "";
+        return host.equals("github.com")
+            || host.equals("objects.githubusercontent.com")
+            || host.equals("release-assets.githubusercontent.com")
+            || host.equals("github-releases.githubusercontent.com")
+            || host.endsWith(".githubusercontent.com");
+    }
+
+    private HttpURLConnection openTrustedDownloadConnection(final String initialUrl) throws Exception {
+        String current = initialUrl;
+        for (int hops = 0; hops < 6; hops++) {
+            URL url = new URL(current);
+            if (!isAllowedDownloadHost(url)) {
+                throw new SecurityException("Blocked redirect to untrusted download host.");
+            }
+            HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+            conn.setInstanceFollowRedirects(false);
+            conn.setConnectTimeout(15000);
+            conn.setReadTimeout(30000);
+            conn.setRequestProperty("User-Agent", "VIBE-Android-Updater");
+            int status = conn.getResponseCode();
+            if (status == HttpURLConnection.HTTP_MOVED_TEMP
+                || status == HttpURLConnection.HTTP_MOVED_PERM
+                || status == HttpURLConnection.HTTP_SEE_OTHER
+                || status == 307
+                || status == 308) {
+                String location = conn.getHeaderField("Location");
+                conn.disconnect();
+                if (location == null || location.trim().isEmpty()) {
+                    throw new IllegalStateException("Empty redirect location from GitHub.");
+                }
+                current = new URL(url, location).toString();
+                continue;
+            }
+            if (status != HttpURLConnection.HTTP_OK) {
+                conn.disconnect();
+                throw new IllegalStateException("Download server returned HTTP " + status);
+            }
+            return conn;
+        }
+        throw new IllegalStateException("Too many redirects while downloading update.");
+    }
+
+    @SuppressWarnings("deprecation")
+    private void beginNativeApkDownload(
+        final String downloadUrl,
+        final String expectedSha256,
+        final long expectedVersionCode
+    ) {
+        final String cleanUrl = downloadUrl != null ? downloadUrl.trim() : "";
+        final String cleanSha = expectedSha256 != null ? expectedSha256.trim().toLowerCase(Locale.US) : "";
+
+        if (!cleanUrl.toLowerCase(Locale.US).startsWith(TRUSTED_RELEASE_PREFIX.toLowerCase(Locale.US))) {
+            emitUpdateEvent("error", 0, 0, 0, "Blocked APK download from an untrusted source.", "untrusted_url");
+            return;
+        }
+        if (!cleanSha.matches("^[a-f0-9]{64}$")) {
+            emitUpdateEvent("error", 0, 0, 0, "Invalid or missing SHA-256 checksum for this release.", "invalid_checksum");
+            return;
+        }
+        if (!updateDownloadRunning.compareAndSet(false, true)) {
+            return;
+        }
+
+        updateDownloadCancelled.set(false);
+
+        ioExecutor.execute(() -> {
+            HttpURLConnection conn = null;
+            File updatesDir = new File(getCacheDir(), "updates");
+            if (!updatesDir.exists()) {
+                updatesDir.mkdirs();
+            }
+            File partFile = new File(updatesDir, "vibe-update.apk.part");
+            File finalFile = new File(updatesDir, "vibe-update.apk");
+
+            try {
+                if (partFile.exists()) partFile.delete();
+                if (finalFile.exists()) finalFile.delete();
+
+                emitUpdateEvent("downloading", 0, 0, 0, "Connecting to GitHub Releases...", null);
+                conn = openTrustedDownloadConnection(cleanUrl);
+                long totalBytes = conn.getContentLengthLong();
+                long downloaded = 0L;
+                int lastPct = -1;
+                long lastEmitTime = 0L;
+
+                MessageDigest sha256 = MessageDigest.getInstance("SHA-256");
+
+                try (InputStream is = conn.getInputStream();
+                     FileOutputStream fos = new FileOutputStream(partFile)) {
+                    byte[] buffer = new byte[16384];
+                    int read;
+                    while ((read = is.read(buffer)) != -1) {
+                        if (updateDownloadCancelled.get()) {
+                            partFile.delete();
+                            emitUpdateEvent("cancelled", 0, downloaded, totalBytes, "Update download cancelled.", "cancelled");
+                            return;
+                        }
+                        fos.write(buffer, 0, read);
+                        sha256.update(buffer, 0, read);
+                        downloaded += read;
+
+                        int pct = totalBytes > 0 ? (int) Math.min(99L, (downloaded * 100L) / totalBytes) : 0;
+                        long now = System.currentTimeMillis();
+                        if (pct != lastPct && (now - lastEmitTime >= 150 || pct == 99)) {
+                            lastPct = pct;
+                            lastEmitTime = now;
+                            emitUpdateEvent("downloading", pct, downloaded, totalBytes, "Downloading update...", null);
+                        }
+                    }
+                    fos.flush();
+                }
+
+                if (downloaded <= 0) {
+                    partFile.delete();
+                    emitUpdateEvent("error", 0, 0, 0, "Downloaded APK file is empty. Please try again.", "empty_file");
+                    return;
+                }
+
+                emitUpdateEvent("verifying", 100, downloaded, totalBytes > 0 ? totalBytes : downloaded, "Verifying SHA-256 checksum & APK compatibility...", null);
+
+                // 1. Constant-time SHA-256 checksum verification
+                byte[] actualDigest = sha256.digest();
+                StringBuilder hex = new StringBuilder(actualDigest.length * 2);
+                for (byte b : actualDigest) {
+                    hex.append(String.format(Locale.US, "%02x", b & 0xFF));
+                }
+                if (!MessageDigest.isEqual(
+                        hex.toString().getBytes(StandardCharsets.UTF_8),
+                        cleanSha.getBytes(StandardCharsets.UTF_8))) {
+                    partFile.delete();
+                    emitUpdateEvent("error", 0, 0, 0, "SHA-256 checksum verification failed. The downloaded file may be corrupted or tampered with.", "checksum_mismatch");
+                    return;
+                }
+
+                if (!partFile.renameTo(finalFile)) {
+                    partFile.delete();
+                    emitUpdateEvent("error", 0, 0, 0, "Could not prepare verified APK for installation.", "io_error");
+                    return;
+                }
+
+                // 2. Inspect APK archive: verify package ID, versionCode, and signing certificate match!
+                PackageManager pm = getApplicationContext().getPackageManager();
+                int archiveFlags = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+                    ? PackageManager.GET_SIGNING_CERTIFICATES
+                    : PackageManager.GET_SIGNATURES;
+                PackageInfo archiveInfo = pm.getPackageArchiveInfo(finalFile.getAbsolutePath(), archiveFlags);
+                if (archiveInfo == null) {
+                    finalFile.delete();
+                    emitUpdateEvent("error", 0, 0, 0, "Downloaded APK is invalid or incompatible with this Android device.", "invalid_apk");
+                    return;
+                }
+                if (!getPackageName().equals(archiveInfo.packageName)) {
+                    finalFile.delete();
+                    emitUpdateEvent("error", 0, 0, 0, "Security check failed: APK package ID does not match VIBE.", "package_mismatch");
+                    return;
+                }
+
+                PackageInfo installedInfo = getCurrentPackageInfoWithCert();
+                long installedCode = getInstalledVersionCode(installedInfo);
+                long archiveCode = getInstalledVersionCode(archiveInfo);
+                if (archiveCode < installedCode) {
+                    finalFile.delete();
+                    emitUpdateEvent("error", 0, 0, 0, "Blocked downgrade: downloaded APK version code is older than the installed version.", "downgrade_blocked");
+                    return;
+                }
+
+                String installedCert = sha256Hex(extractFirstCertBytes(installedInfo));
+                String archiveCert = sha256Hex(extractFirstCertBytes(archiveInfo));
+                if (!installedCert.isEmpty() && !archiveCert.isEmpty() && !installedCert.equals(archiveCert)) {
+                    finalFile.delete();
+                    emitUpdateEvent(
+                        "error",
+                        0,
+                        0,
+                        0,
+                        "Incompatible APK signature: this update was signed with a different certificate than the installed VIBE app. Updating in place requires the same signing certificate.",
+                        "signature_mismatch"
+                    );
+                    return;
+                }
+
+                synchronized (updateLock) {
+                    verifiedUpdateApkFile = finalFile;
+                }
+
+                runOnUiThread(() -> launchApkInstaller());
+            } catch (Exception e) {
+                if (partFile.exists()) partFile.delete();
+                if (finalFile.exists()) finalFile.delete();
+                String msg = e.getMessage() != null && !e.getMessage().isEmpty()
+                    ? e.getMessage()
+                    : "Download interrupted. Check your connection and try again.";
+                emitUpdateEvent("error", 0, 0, 0, msg, "download_failed");
+            } finally {
+                if (conn != null) conn.disconnect();
+                updateDownloadRunning.set(false);
+            }
+        });
+    }
+
+    private void launchApkInstaller() {
+        File apkFile;
+        synchronized (updateLock) {
+            apkFile = verifiedUpdateApkFile;
+        }
+        if (apkFile == null || !apkFile.exists()) {
+            emitUpdateEvent("error", 0, 0, 0, "No verified APK file found. Tap Download & Update to try again.", "missing_file");
+            return;
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !getPackageManager().canRequestPackageInstalls()) {
+            emitUpdateEvent(
+                "permission_required",
+                100,
+                apkFile.length(),
+                apkFile.length(),
+                "Allow VIBE to install updates in Android settings, then return here to finish installing.",
+                "install_permission_required"
+            );
+            return;
+        }
+
+        try {
+            Uri apkUri = FileProvider.getUriForFile(
+                this,
+                getPackageName() + ".fileprovider",
+                apkFile
+            );
+            Intent installIntent = new Intent(Intent.ACTION_VIEW);
+            installIntent.setDataAndType(apkUri, "application/vnd.android.package-archive");
+            installIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            installIntent.putExtra(Intent.EXTRA_RETURN_RESULT, true);
+            startActivityForResult(installIntent, REQ_INSTALL_APK);
+            emitUpdateEvent(
+                "installer_launched",
+                100,
+                apkFile.length(),
+                apkFile.length(),
+                "Android installer opened. Confirm installation to update VIBE while preserving your data.",
+                null
+            );
+        } catch (Exception e) {
+            emitUpdateEvent(
+                "error",
+                100,
+                apkFile.length(),
+                apkFile.length(),
+                "Could not launch Android package installer: " + (e.getMessage() != null ? e.getMessage() : "unknown error"),
+                "installer_failed"
+            );
         }
     }
 
@@ -779,8 +1220,40 @@ ${aliasMapInit}
     }
 
     @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQ_INSTALL_APK) {
+            if (resultCode == RESULT_CANCELED) {
+                emitUpdateEvent(
+                    "ready_to_install",
+                    100,
+                    0,
+                    0,
+                    "Installation was not completed. Tap Install Update whenever you are ready.",
+                    "install_cancelled"
+                );
+            }
+        }
+    }
+
+    @Override
     public void onResume() {
         super.onResume();
+        if (pendingInstallAfterPermission) {
+            pendingInstallAfterPermission = false;
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || getPackageManager().canRequestPackageInstalls()) {
+                launchApkInstaller();
+            } else {
+                emitUpdateEvent(
+                    "permission_required",
+                    100,
+                    0,
+                    0,
+                    "Install unknown apps permission is still disabled. Enable it to install the update.",
+                    "install_permission_required"
+                );
+            }
+        }
         if (hasPendingCallAction()) {
             dispatchJsEvent("vibe-native-call-action");
         }
@@ -942,7 +1415,30 @@ function patchColorsXml() {
     );
     fs.writeFileSync(stringsPath, stringsXml, 'utf8');
   }
-  console.log('✓ Updated Android values/colors.xml, ic_launcher_background.xml & app_name=VIBE');
+  // Ensure Capacitor FileProvider exposes cache-path "updates/" for secure content:// APK installs
+  const xmlDir = path.join(resDir, 'xml');
+  fs.mkdirSync(xmlDir, { recursive: true });
+  const filePathsPath = path.join(xmlDir, 'file_paths.xml');
+  if (fs.existsSync(filePathsPath)) {
+    let fp = fs.readFileSync(filePathsPath, 'utf8');
+    if (!fp.includes('path="updates/"')) {
+      fp = fp.replace(
+        '</paths>',
+        '    <cache-path name="vibe_updates" path="updates/" />\n</paths>'
+      );
+      fs.writeFileSync(filePathsPath, fp, 'utf8');
+    }
+  } else {
+    const defaultFp = `<?xml version="1.0" encoding="utf-8"?>
+<paths xmlns:android="http://schemas.android.com/apk/res/android">
+    <external-path name="my_images" path="." />
+    <cache-path name="my_cache_images" path="." />
+    <cache-path name="vibe_updates" path="updates/" />
+</paths>
+`;
+    fs.writeFileSync(filePathsPath, defaultFp, 'utf8');
+  }
+  console.log('✓ Updated Android values/colors.xml, ic_launcher_background.xml, file_paths.xml & app_name=VIBE');
 }
 
 // 5. Patch android/app/build.gradle for CI versioning & optional release signing
@@ -952,12 +1448,22 @@ function patchBuildGradle() {
   }
   let gradle = fs.readFileSync(buildGradlePath, 'utf8');
 
+  let defaultVersionName = '1.0.0';
+  let defaultVersionCode = '10';
+  try {
+    const vCfg = JSON.parse(fs.readFileSync(path.join(rootDir, 'version.json'), 'utf8'));
+    if (vCfg.versionName) defaultVersionName = String(vCfg.versionName);
+    if (vCfg.versionCode) defaultVersionCode = String(vCfg.versionCode);
+  } catch {
+    // Fallback to defaults if version.json is missing
+  }
+
   const parsedCode = Number.parseInt(
-    process.env.VIBE_VERSION_CODE || process.env.GITHUB_RUN_NUMBER || '1',
+    process.env.VIBE_VERSION_CODE || process.env.GITHUB_RUN_NUMBER || defaultVersionCode,
     10
   );
-  const versionCode = Number.isFinite(parsedCode) && parsedCode >= 1 ? parsedCode : 1;
-  const versionName = (process.env.VIBE_VERSION_NAME || '1.0.0').replace(/[^0-9A-Za-z._-]/g, '');
+  const versionCode = Number.isFinite(parsedCode) && parsedCode >= 1 ? parsedCode : 10;
+  const versionName = (process.env.VIBE_VERSION_NAME || defaultVersionName).replace(/[^0-9A-Za-z._-]/g, '');
 
   gradle = gradle.replace(/versionCode\s+\d+/, `versionCode ${versionCode}`);
   gradle = gradle.replace(/versionName\s+"[^"]*"/, `versionName "${versionName}"`);
