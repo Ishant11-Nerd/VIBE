@@ -107,7 +107,7 @@ export default function App() {
   const [notifDismissed, setNotifDismissed] = useState<boolean>(() => isNotificationPromptDismissed());
 
   useEffect(() => {
-    const timer = window.setTimeout(() => setSplashDone(true), 600);
+    const timer = window.setTimeout(() => setSplashDone(true), 1050);
     return () => window.clearTimeout(timer);
   }, []);
 
@@ -197,7 +197,14 @@ export default function App() {
   }
 
   if (!authReady || !splashDone || (firebaseUser && !profileLoaded)) {
-    return <SplashScreen />;
+    return (
+      <SplashScreen
+        themeId={activeThemeId}
+        mode={colorMode}
+        palette={activePalette}
+        floatingHeartsEnabled={settings?.floatingHeartsEnabled !== false}
+      />
+    );
   }
 
   if (!firebaseUser || !firebaseUser.emailVerified || !profile) {

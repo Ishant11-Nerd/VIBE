@@ -1,4 +1,7 @@
 import React, { useEffect, useId, useState } from 'react';
+import { ThemePalette } from '../../lib/themes';
+import { ColorMode, ThemeId } from '../../types/vibe';
+import { THEME_DECOR_META, ThemeDecorations } from '../themes/ThemeDecorations';
 
 export type VibeLogoId =
   | 'chevron-classic'
@@ -649,22 +652,435 @@ export const VibeMark: React.FC<{
   );
 };
 
-export const SplashScreen: React.FC = () => (
-  <div className="fixed inset-0 z-50 flex flex-col items-center justify-center bg-[var(--vibe-app-bg)] text-[var(--vibe-text)] overflow-hidden">
+interface SplashScreenProps {
+  themeId?: ThemeId;
+  mode?: ColorMode;
+  palette?: ThemePalette;
+  floatingHeartsEnabled?: boolean;
+}
+
+const SPLASH_LOGO_MOTION: Record<ThemeId, string> = {
+  default: 'animate-splash-default',
+  love: 'animate-splash-love',
+  midnight: 'animate-splash-midnight',
+  ocean: 'animate-splash-ocean',
+  sunset: 'animate-splash-sunset',
+  forest: 'animate-splash-forest',
+  lavender: 'animate-splash-lavender',
+  minimal: 'animate-splash-minimal',
+  cyberpunk: 'animate-splash-cyber',
+  custom: 'animate-splash-default',
+};
+
+const renderThemeEmblemAura = (themeId: ThemeId, mode: ColorMode, accentSecondary: string) => {
+  const isDark = mode === 'dark';
+
+  switch (themeId) {
+    case 'love':
+      return (
+        <>
+          <div
+            className="pointer-events-none absolute inset-[-22px] rounded-full border border-rose-400/40 animate-splash-ring"
+            aria-hidden="true"
+          />
+          <div
+            className="pointer-events-none absolute inset-[-22px] rounded-full border border-pink-300/35 animate-splash-ring"
+            style={{ animationDelay: '0.45s' }}
+            aria-hidden="true"
+          />
+          <div
+            className="pointer-events-none absolute -inset-7 rounded-full blur-2xl opacity-50 animate-vibe-glow"
+            style={{
+              background:
+                'radial-gradient(circle, rgba(244,63,94,0.55) 0%, rgba(251,113,133,0.18) 55%, transparent 75%)',
+            }}
+            aria-hidden="true"
+          />
+          <svg
+            className="pointer-events-none absolute -top-5 -right-5 w-5 h-5 text-rose-400/80 animate-vibe-float"
+            viewBox="0 0 24 24"
+            fill="currentColor"
+            aria-hidden="true"
+          >
+            <path d="M12 20.5s-7.2-4.6-9.1-9.1C1.4 7.8 4.1 4.5 7.4 4.5c2 0 3.7 1.1 4.6 2.7.9-1.6 2.6-2.7 4.6-2.7 3.3 0 6 3.3 4.5 6.9-1.9 4.5-9.1 9.1-9.1 9.1z" />
+          </svg>
+          <svg
+            className="pointer-events-none absolute -bottom-4 -left-5 w-3.5 h-3.5 text-pink-400/75 animate-vibe-float"
+            style={{ animationDelay: '1.2s' }}
+            viewBox="0 0 24 24"
+            fill="currentColor"
+            aria-hidden="true"
+          >
+            <path d="M12 20.5s-7.2-4.6-9.1-9.1C1.4 7.8 4.1 4.5 7.4 4.5c2 0 3.7 1.1 4.6 2.7.9-1.6 2.6-2.7 4.6-2.7 3.3 0 6 3.3 4.5 6.9-1.9 4.5-9.1 9.1-9.1 9.1z" />
+          </svg>
+        </>
+      );
+
+    case 'midnight':
+      return (
+        <>
+          <div
+            className="pointer-events-none absolute -inset-8 rounded-full blur-2xl opacity-45 animate-vibe-glow"
+            style={{
+              background:
+                'radial-gradient(circle, rgba(139,92,246,0.5) 0%, rgba(76,29,149,0.2) 55%, transparent 75%)',
+            }}
+            aria-hidden="true"
+          />
+          <svg
+            className="pointer-events-none absolute -inset-6 w-[calc(100%+48px)] h-[calc(100%+48px)] animate-splash-orbit"
+            viewBox="0 0 140 140"
+            fill="none"
+            aria-hidden="true"
+          >
+            <circle
+              cx="70"
+              cy="70"
+              r="58"
+              stroke={isDark ? 'rgba(196,181,253,0.34)' : 'rgba(109,40,217,0.26)'}
+              strokeWidth="1"
+              strokeDasharray="3 6"
+            />
+            <circle cx="70" cy="12" r="2.5" fill="#c4b5fd" />
+            <circle cx="122" cy="96" r="1.8" fill="#a78bfa" />
+          </svg>
+          <span className="pointer-events-none absolute -top-5 left-2 w-1.5 h-1.5 rounded-full bg-violet-300 animate-vibe-twinkle" />
+          <span
+            className="pointer-events-none absolute -bottom-3 -right-4 w-1.5 h-1.5 rounded-full bg-indigo-300 animate-vibe-twinkle"
+            style={{ animationDelay: '0.9s' }}
+          />
+        </>
+      );
+
+    case 'ocean':
+      return (
+        <>
+          <div
+            className="pointer-events-none absolute inset-[-20px] rounded-full border border-cyan-400/45 animate-splash-ring"
+            aria-hidden="true"
+          />
+          <div
+            className="pointer-events-none absolute inset-[-20px] rounded-full border border-teal-300/35 animate-splash-ring"
+            style={{ animationDelay: '0.55s' }}
+            aria-hidden="true"
+          />
+          <div
+            className="pointer-events-none absolute -inset-7 rounded-full blur-2xl opacity-45 animate-vibe-glow"
+            style={{
+              background:
+                'radial-gradient(circle, rgba(34,211,238,0.48) 0%, rgba(14,165,233,0.18) 55%, transparent 75%)',
+            }}
+            aria-hidden="true"
+          />
+          <span className="pointer-events-none absolute -bottom-5 left-3 w-2 h-2 rounded-full border border-cyan-300/70 animate-vibe-bubble" />
+          <span
+            className="pointer-events-none absolute -bottom-4 right-2 w-1.5 h-1.5 rounded-full bg-teal-300/60 animate-vibe-bubble"
+            style={{ animationDelay: '1.1s' }}
+          />
+        </>
+      );
+
+    case 'sunset':
+      return (
+        <>
+          <div
+            className="pointer-events-none absolute -inset-9 rounded-full blur-2xl opacity-55 animate-vibe-glow"
+            style={{
+              background:
+                'radial-gradient(circle, rgba(251,146,60,0.58) 0%, rgba(236,72,153,0.28) 52%, transparent 75%)',
+            }}
+            aria-hidden="true"
+          />
+          <div
+            className="pointer-events-none absolute -inset-4 rounded-full p-[1.5px] opacity-80 animate-splash-orbit"
+            style={{
+              background: 'conic-gradient(from 180deg, #fb923c, #ec4899, #a855f7, #fb923c)',
+              WebkitMask: 'linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0)',
+              WebkitMaskComposite: 'xor',
+              maskComposite: 'exclude',
+            }}
+            aria-hidden="true"
+          />
+        </>
+      );
+
+    case 'forest':
+      return (
+        <>
+          <div
+            className="pointer-events-none absolute -inset-8 rounded-full blur-2xl opacity-45 animate-vibe-glow"
+            style={{
+              background:
+                'radial-gradient(circle, rgba(74,222,128,0.44) 0%, rgba(21,128,61,0.18) 58%, transparent 76%)',
+            }}
+            aria-hidden="true"
+          />
+          <div
+            className="pointer-events-none absolute -inset-3.5 rounded-[28px] border border-emerald-400/30 animate-vibe-float"
+            aria-hidden="true"
+          />
+          <span className="pointer-events-none absolute -top-4 -left-4 w-2 h-2 rounded-full bg-emerald-300 shadow-[0_0_10px_#4ade80] animate-vibe-firefly" />
+          <span
+            className="pointer-events-none absolute -bottom-3 -right-5 w-1.5 h-1.5 rounded-full bg-lime-300 shadow-[0_0_8px_#a3e635] animate-vibe-firefly"
+            style={{ animationDelay: '1.3s' }}
+          />
+        </>
+      );
+
+    case 'lavender':
+      return (
+        <>
+          <div
+            className="pointer-events-none absolute -inset-9 rounded-full blur-2xl opacity-50 animate-vibe-glow"
+            style={{
+              background:
+                'radial-gradient(circle, rgba(192,132,252,0.52) 0%, rgba(232,121,249,0.2) 56%, transparent 76%)',
+            }}
+            aria-hidden="true"
+          />
+          <div
+            className="pointer-events-none absolute -inset-4 rounded-full border border-purple-300/35 animate-splash-ring"
+            aria-hidden="true"
+          />
+          <div
+            className="pointer-events-none absolute -inset-3 rounded-[26px] border border-fuchsia-300/25 rotate-6 animate-vibe-float"
+            aria-hidden="true"
+          />
+        </>
+      );
+
+    case 'minimal':
+      return (
+        <>
+          <svg
+            className="pointer-events-none absolute -inset-6 w-[calc(100%+48px)] h-[calc(100%+48px)]"
+            viewBox="0 0 140 140"
+            fill="none"
+            aria-hidden="true"
+          >
+            <rect
+              x="16"
+              y="16"
+              width="108"
+              height="108"
+              rx="28"
+              stroke="var(--vibe-border)"
+              strokeWidth="1"
+            />
+            <line x1="70" y1="4" x2="70" y2="16" stroke="var(--vibe-text-muted)" strokeWidth="1" opacity="0.45" />
+            <line x1="70" y1="124" x2="70" y2="136" stroke="var(--vibe-text-muted)" strokeWidth="1" opacity="0.45" />
+            <line x1="4" y1="70" x2="16" y2="70" stroke="var(--vibe-text-muted)" strokeWidth="1" opacity="0.45" />
+            <line x1="124" y1="70" x2="136" y2="70" stroke="var(--vibe-text-muted)" strokeWidth="1" opacity="0.45" />
+          </svg>
+        </>
+      );
+
+    case 'cyberpunk':
+      return (
+        <>
+          <div
+            className="pointer-events-none absolute -inset-8 rounded-full blur-2xl opacity-55 animate-vibe-glow"
+            style={{
+              background:
+                'radial-gradient(circle, rgba(56,189,248,0.52) 0%, rgba(168,85,247,0.34) 55%, transparent 76%)',
+            }}
+            aria-hidden="true"
+          />
+          <svg
+            className="pointer-events-none absolute -inset-5 w-[calc(100%+40px)] h-[calc(100%+40px)]"
+            viewBox="0 0 132 132"
+            fill="none"
+            aria-hidden="true"
+          >
+            <path d="M14 34 V14 H34" stroke="#38bdf8" strokeWidth="2.5" strokeLinecap="square" />
+            <path d="M98 14 H118 V34" stroke="#a855f7" strokeWidth="2.5" strokeLinecap="square" />
+            <path d="M118 98 V118 H98" stroke="#38bdf8" strokeWidth="2.5" strokeLinecap="square" />
+            <path d="M34 118 H14 V98" stroke="#a855f7" strokeWidth="2.5" strokeLinecap="square" />
+          </svg>
+          <div className="pointer-events-none absolute inset-0 z-20 rounded-[22px] overflow-hidden" aria-hidden="true">
+            <div
+              className="w-full h-1/2 animate-splash-cyber-scan"
+              style={{
+                background:
+                  'linear-gradient(180deg, transparent 0%, rgba(56,189,248,0.42) 50%, transparent 100%)',
+              }}
+            />
+          </div>
+        </>
+      );
+
+    case 'custom':
+      return (
+        <>
+          <div
+            className="pointer-events-none absolute -inset-8 rounded-full blur-2xl opacity-45 animate-vibe-glow"
+            style={{
+              background:
+                'radial-gradient(circle, var(--vibe-accent) 0%, var(--vibe-bubble-me) 50%, transparent 75%)',
+            }}
+            aria-hidden="true"
+          />
+          <div
+            className="pointer-events-none absolute inset-[-18px] rounded-full border animate-splash-ring"
+            style={{ borderColor: 'var(--vibe-accent)', opacity: 0.4 }}
+            aria-hidden="true"
+          />
+          <svg
+            className="pointer-events-none absolute -inset-5 w-[calc(100%+40px)] h-[calc(100%+40px)] animate-splash-orbit"
+            viewBox="0 0 132 132"
+            fill="none"
+            aria-hidden="true"
+          >
+            <circle
+              cx="66"
+              cy="66"
+              r="56"
+              stroke="var(--vibe-accent)"
+              strokeOpacity="0.32"
+              strokeWidth="1.2"
+              strokeDasharray="10 8"
+            />
+          </svg>
+        </>
+      );
+
+    case 'default':
+    default:
+      return (
+        <>
+          <div
+            className="pointer-events-none absolute -inset-8 rounded-full blur-2xl opacity-40 animate-vibe-glow"
+            style={{
+              background: `radial-gradient(circle, var(--vibe-accent) 0%, ${accentSecondary}33 55%, transparent 76%)`,
+            }}
+            aria-hidden="true"
+          />
+          <div
+            className="pointer-events-none absolute inset-[-18px] rounded-full border border-sky-400/35 animate-splash-ring"
+            aria-hidden="true"
+          />
+          <svg
+            className="pointer-events-none absolute -inset-6 w-[calc(100%+48px)] h-[calc(100%+48px)] animate-splash-orbit"
+            viewBox="0 0 140 140"
+            fill="none"
+            aria-hidden="true"
+          >
+            <circle
+              cx="70"
+              cy="70"
+              r="58"
+              stroke="var(--vibe-accent)"
+              strokeOpacity="0.3"
+              strokeWidth="1.2"
+              strokeDasharray="6 8"
+            />
+            <circle cx="70" cy="12" r="2.8" fill={accentSecondary} />
+          </svg>
+        </>
+      );
+  }
+};
+
+export const SplashScreen: React.FC<SplashScreenProps> = ({
+  themeId = 'default',
+  mode = 'dark',
+  palette,
+  floatingHeartsEnabled = true,
+}) => {
+  const meta = THEME_DECOR_META[themeId] || THEME_DECOR_META.default;
+  const logoMotion = SPLASH_LOGO_MOTION[themeId] || 'animate-splash-default';
+  const isGradientTitle =
+    themeId === 'love' ||
+    themeId === 'sunset' ||
+    themeId === 'ocean' ||
+    themeId === 'cyberpunk' ||
+    themeId === 'custom';
+
+  return (
     <div
-      className="pointer-events-none absolute w-80 h-80 rounded-full blur-3xl opacity-25 animate-vibe-glow"
+      className="fixed inset-0 z-50 flex flex-col items-center justify-center bg-[var(--vibe-app-bg)] text-[var(--vibe-text)] overflow-hidden"
       style={{
-        background: 'radial-gradient(circle, var(--vibe-accent) 0%, transparent 70%)',
+        backgroundImage: palette?.gradientBg,
       }}
-    />
-    <div className="relative z-10 flex flex-col items-center gap-4 animate-heart-burst">
-      <VibeMark size={68} className="shadow-xl rounded-[18px]" />
-      <div className="text-center">
-        <h1 className="text-2xl font-extrabold tracking-tight font-display">VIBE</h1>
-        <p className="text-xs text-[var(--vibe-text-muted)] mt-1">
-          Personal messaging, crafted for closeness
-        </p>
+    >
+      {/* Active theme subtle wallpaper */}
+      {palette?.wallpaper && (
+        <div
+          className="pointer-events-none absolute inset-0"
+          style={{
+            backgroundImage: palette.wallpaper,
+            backgroundSize: '360px 360px',
+            opacity: Math.min((palette.wallpaperOpacity || 0.25) * 0.75, 0.3),
+          }}
+          aria-hidden="true"
+        />
+      )}
+
+      {/* Full ambient theme artwork (vines/hearts, constellations, ocean waves, horizon sun, ferns, grid, etc.) */}
+      <ThemeDecorations
+        themeId={themeId}
+        mode={mode}
+        variant="stage"
+        floatingHeartsEnabled={floatingHeartsEnabled}
+      />
+
+      {/* Center logo & themed identity */}
+      <div className="relative z-10 flex flex-col items-center gap-5 px-6">
+        <div className={`relative flex items-center justify-center ${logoMotion}`}>
+          {renderThemeEmblemAura(themeId, mode, meta.accentSecondary)}
+          <div
+            className="relative z-10 rounded-[22px] p-[2px]"
+            style={{
+              background:
+                themeId === 'minimal'
+                  ? 'var(--vibe-border)'
+                  : meta.storyGradient,
+              boxShadow:
+                themeId === 'minimal'
+                  ? '0 10px 28px rgba(15, 23, 42, 0.14)'
+                  : '0 18px 42px -8px color-mix(in srgb, var(--vibe-accent) 45%, transparent)',
+            }}
+          >
+            <div className="rounded-[20px] overflow-hidden bg-[var(--vibe-surface)]">
+              <VibeMark size={72} />
+            </div>
+          </div>
+        </div>
+
+        <div className="text-center max-w-xs animate-splash-text">
+          <h1
+            className={`text-2xl font-extrabold font-display ${
+              themeId === 'minimal'
+                ? 'tracking-[0.26em]'
+                : themeId === 'cyberpunk'
+                  ? 'tracking-[0.2em]'
+                  : 'tracking-tight'
+            }`}
+            style={
+              isGradientTitle
+                ? {
+                    backgroundImage: meta.storyGradient,
+                    WebkitBackgroundClip: 'text',
+                    WebkitTextFillColor: 'transparent',
+                  }
+                : undefined
+            }
+          >
+            VIBE
+          </h1>
+          <p className="text-xs text-[var(--vibe-text-muted)] mt-1.5 leading-relaxed">
+            {meta.homeQuote}
+          </p>
+
+          {/* Subtle theme-colored loading shimmer bar */}
+          <div className="mt-4 mx-auto h-[3px] w-24 rounded-full overflow-hidden bg-[var(--vibe-border)]">
+            <div
+              className="h-full w-full rounded-full animate-splash-progress"
+              style={{ background: meta.storyGradient }}
+            />
+          </div>
+        </div>
       </div>
     </div>
-  </div>
-);
+  );
+};

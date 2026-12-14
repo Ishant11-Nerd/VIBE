@@ -106,6 +106,47 @@ export const VibeProvider: React.FC<{ children: React.ReactNode }> = ({ children
       return 'dark';
     }
   });
+  const [localThemeId, setLocalThemeId] = useState<ThemeId>(() => {
+    try {
+      const saved = localStorage.getItem('vibe_theme_id') as ThemeId | null;
+      const valid: ThemeId[] = [
+        'default',
+        'love',
+        'midnight',
+        'ocean',
+        'sunset',
+        'forest',
+        'lavender',
+        'minimal',
+        'cyberpunk',
+        'custom',
+      ];
+      return saved && valid.includes(saved) ? saved : 'default';
+    } catch {
+      return 'default';
+    }
+  });
+  const [localFontFamily, setLocalFontFamily] = useState<FontFamilyId>(() => {
+    try {
+      const saved = localStorage.getItem('vibe_font_family') as FontFamilyId | null;
+      const valid: FontFamilyId[] = ['jakarta', 'dm', 'manrope', 'fraunces', 'jetbrains'];
+      return saved && valid.includes(saved) ? saved : 'jakarta';
+    } catch {
+      return 'jakarta';
+    }
+  });
+  const [localCustomTheme, setLocalCustomTheme] = useState<CustomThemeConfig>(() => {
+    try {
+      const raw = localStorage.getItem('vibe_custom_theme');
+      if (raw) {
+        const parsed = JSON.parse(raw) as Partial<CustomThemeConfig>;
+        return { ...DEFAULT_CUSTOM_THEME, ...parsed };
+      }
+    } catch {
+      // Ignore malformed cached custom theme
+    }
+    return DEFAULT_CUSTOM_THEME;
+  });
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [inviteUsername, setInviteUsername] = useState<string | null>(() => {
     const params = new URLSearchParams(window.location.search);
@@ -214,6 +255,30 @@ export const VibeProvider: React.FC<{ children: React.ReactNode }> = ({ children
             setLocalColorMode(s.mode);
             try {
               localStorage.setItem('vibe_color_mode', s.mode);
+            } catch {
+              // Ignore storage quota errors
+            }
+          }
+          if (s.activeThemeId) {
+            setLocalThemeId(s.activeThemeId);
+            try {
+              localStorage.setItem('vibe_theme_id', s.activeThemeId);
+            } catch {
+              // Ignore storage quota errors
+            }
+          }
+          if (s.fontFamily) {
+            setLocalFontFamily(s.fontFamily);
+            try {
+              localStorage.setItem('vibe_font_family', s.fontFamily);
+            } catch {
+              // Ignore storage quota errors
+            }
+          }
+          if (s.customTheme) {
+            setLocalCustomTheme(s.customTheme);
+            try {
+              localStorage.setItem('vibe_custom_theme', JSON.stringify(s.customTheme));
             } catch {
               // Ignore storage quota errors
             }
@@ -356,10 +421,10 @@ export const VibeProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, [uid, !!profile]);
 
   // Apply real global + per-chat theme to document
-  const effectiveThemeId: ThemeId = activeThemeOverride || settings?.activeThemeId || 'default';
+  const effectiveThemeId: ThemeId = activeThemeOverride || settings?.activeThemeId || localThemeId;
   const effectiveMode: ColorMode = settings?.mode || localColorMode;
-  const effectiveFont: FontFamilyId = settings?.fontFamily || 'jakarta';
-  const effectiveCustom: CustomThemeConfig = settings?.customTheme || DEFAULT_CUSTOM_THEME;
+  const effectiveFont: FontFamilyId = settings?.fontFamily || localFontFamily;
+  const effectiveCustom: CustomThemeConfig = settings?.customTheme || localCustomTheme;
 
   const setColorMode = useCallback(
     async (nextMode: ColorMode) => {
