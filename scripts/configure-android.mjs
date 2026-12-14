@@ -285,7 +285,7 @@ ${aliasMapInit}
 
     private static String sanitizeField(final String raw) {
         if (raw == null) return null;
-        String clean = raw.replaceAll("[^a-zA-Z0-9._()\\-]", "");
+        String clean = raw.replaceAll("[^a-zA-Z0-9._()-]", "");
         return clean.isEmpty() ? null : clean;
     }
 
