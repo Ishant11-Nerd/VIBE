@@ -165,10 +165,7 @@ export function buildApkAuthCallbackUrl(
   return `${APK_CALLBACK_SCHEME}#${fragment.toString()}`;
 }
 
-export async function signInWithNativeGoogleIdToken(idToken: string): Promise<boolean> {
-  if (!idToken || !idToken.trim()) {
-    throw new Error('Google did not return a valid sign-in token. Please try again.');
-  }
+export function clearNativeAuthState(): void {
   memoryAuthState = '';
   try {
     sessionStorage.removeItem(STATE_STORAGE_KEY);
@@ -176,7 +173,15 @@ export async function signInWithNativeGoogleIdToken(idToken: string): Promise<bo
   } catch {
     // ignore
   }
-  const credential = GoogleAuthProvider.credential(idToken.trim());
+}
+
+export async function signInWithNativeGoogleIdToken(idToken: string): Promise<boolean> {
+  const cleaned = (idToken || '').trim();
+  if (!cleaned || cleaned.split('.').length !== 3) {
+    throw new Error('Google did not return a valid sign-in token. Please try again.');
+  }
+  clearNativeAuthState();
+  const credential = GoogleAuthProvider.credential(cleaned);
   await signInWithCredential(auth, credential);
   return true;
 }
@@ -186,9 +191,9 @@ export async function completeNativeGoogleSignIn(rawHash: string): Promise<boole
   if (!cleaned) return false;
 
   const params = new URLSearchParams(cleaned);
-  const idToken = params.get('idToken') || '';
-  const accessToken = params.get('accessToken') || '';
-  const returnedState = params.get('state') || '';
+  const idToken = (params.get('idToken') || '').trim();
+  const accessToken = (params.get('accessToken') || '').trim();
+  const returnedState = (params.get('state') || '').trim();
 
   let expectedState = memoryAuthState;
   if (!expectedState) {
@@ -202,7 +207,9 @@ export async function completeNativeGoogleSignIn(rawHash: string): Promise<boole
     }
   }
 
-  if (expectedState && returnedState && expectedState !== returnedState) {
+  // Require matching CSRF state when an expected state was stored
+  if (expectedState && (!returnedState || expectedState !== returnedState)) {
+    clearNativeAuthState();
     throw new Error('Sign-in session expired or mismatched. Please tap Continue with Google again.');
   }
 
@@ -210,13 +217,7 @@ export async function completeNativeGoogleSignIn(rawHash: string): Promise<boole
     throw new Error('Google did not return a valid sign-in token. Please try again.');
   }
 
-  memoryAuthState = '';
-  try {
-    sessionStorage.removeItem(STATE_STORAGE_KEY);
-    localStorage.removeItem(STATE_STORAGE_KEY);
-  } catch {
-    // ignore
-  }
+  clearNativeAuthState();
 
   const credential = GoogleAuthProvider.credential(idToken || null, accessToken || null);
   await signInWithCredential(auth, credential);

@@ -10,6 +10,8 @@ import {
   where,
 } from 'firebase/firestore';
 import { auth, db, firebaseProjectConfig, handleFirestoreError, OperationType } from '../lib/firebase';
+import { isSessionRevocationError } from '../lib/authHelpers';
+import { clearNativeAuthState } from '../lib/nativeAuth';
 import {
   applyThemeToDocument,
   DEFAULT_CUSTOM_THEME,
@@ -358,36 +360,54 @@ export const VibeProvider: React.FC<{ children: React.ReactNode }> = ({ children
     };
   }, [notify]);
 
-  // Auth listener
+  const lastUidRef = useRef<string | null>(null);
+
+  const resetAccountState = useCallback(() => {
+    setProfile(null);
+    setSettings(null);
+    setConversations([]);
+    setMemberStates({});
+    setProfilesCache({});
+    setActiveConversationId(null);
+    setFriends([]);
+    setIncomingRequests([]);
+    setOutgoingRequests([]);
+    setStarredMessages([]);
+    setMemories([]);
+    setMemorySpaces([]);
+    setStatuses([]);
+    setSeenStatusIds([]);
+    setIncomingCall(null);
+    setActiveThemeOverride(null);
+    lastConvTimestampRef.current = {};
+    seenStatusIdsRef.current = null;
+    seenRequestIdsRef.current = null;
+    presenceTokenRef.current = null;
+    if (lastAlertedCallIdRef.current) {
+      dismissIncomingCallAlert(lastAlertedCallIdRef.current);
+      lastAlertedCallIdRef.current = null;
+    }
+  }, []);
+
+  // Auth listener with full cross-account state isolation on sign-out or UID switch
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, (user) => {
+      const nextUid = user?.uid ?? null;
+      const prevUid = lastUidRef.current;
+      if (prevUid !== nextUid) {
+        resetAccountState();
+        lastUidRef.current = nextUid;
+      }
       setFirebaseUser(user);
       setAuthReady(true);
       if (!user) {
-        setProfile(null);
         setProfileLoaded(true);
-        setSettings(null);
-        setConversations([]);
-        setMemberStates({});
-        setFriends([]);
-        setIncomingRequests([]);
-        setOutgoingRequests([]);
-        setStarredMessages([]);
-        setMemories([]);
-        setMemorySpaces([]);
-        setStatuses([]);
-        setSeenStatusIds([]);
-        setIncomingCall(null);
-        if (lastAlertedCallIdRef.current) {
-          dismissIncomingCallAlert(lastAlertedCallIdRef.current);
-          lastAlertedCallIdRef.current = null;
-        }
       } else {
         setProfileLoaded(false);
       }
     });
     return unsub;
-  }, []);
+  }, [resetAccountState]);
 
   const uid = firebaseUser?.uid;
   const isVerified = firebaseUser?.emailVerified === true;
@@ -537,8 +557,19 @@ export const VibeProvider: React.FC<{ children: React.ReactNode }> = ({ children
           uid,
           token
         );
-      } catch {
-        // Ignore transient token fetch errors
+      } catch (err) {
+        if (cancelled) return;
+        if (isSessionRevocationError(err)) {
+          notify('Your session expired. Please sign in again.', 'error');
+          presenceTokenRef.current = null;
+          try {
+            bridge?.clearPresenceCredentials?.();
+          } catch {
+            // ignore
+          }
+          clearNativeAuthState();
+          void signOut(auth);
+        }
       }
     };
 
@@ -548,7 +579,7 @@ export const VibeProvider: React.FC<{ children: React.ReactNode }> = ({ children
       cancelled = true;
       window.clearInterval(refreshTimer);
     };
-  }, [firebaseUser, uid, !!profile]);
+  }, [firebaseUser, uid, !!profile, notify]);
 
   // Instant presence lifecycle: 12s foreground heartbeat + immediate keepalive REST commit on background/close
   useEffect(() => {
@@ -1105,18 +1136,18 @@ export const VibeProvider: React.FC<{ children: React.ReactNode }> = ({ children
     } catch {
       // Ignore bridge errors
     }
-    if (lastAlertedCallIdRef.current) {
-      dismissIncomingCallAlert(lastAlertedCallIdRef.current);
-      lastAlertedCallIdRef.current = null;
-    }
+    clearNativeAuthState();
     if (uid) {
       sendPresenceKeepalive(uid, false, presenceTokenRef.current);
-      await updatePresence(uid, false);
+      try {
+        await updatePresence(uid, false);
+      } catch {
+        // Best-effort offline update even if token is already expired
+      }
     }
-    presenceTokenRef.current = null;
-    setActiveThemeOverride(null);
+    resetAccountState();
     await signOut(auth);
-  }, [uid]);
+  }, [uid, resetAccountState]);
 
   return (
     <VibeContext.Provider

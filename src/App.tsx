@@ -121,6 +121,17 @@ export default function App() {
     return () => window.clearTimeout(timer);
   }, []);
 
+  // Reset chat/modal/call UI state whenever the active user changes or signs out
+  useEffect(() => {
+    setSelectedChatId(null);
+    setInSettingsSubView(false);
+    setShowNewGroup(false);
+    setShowStarred(false);
+    setShowStatusCreator(false);
+    setViewingStatus(null);
+    setActiveCall(null);
+  }, [firebaseUser?.uid]);
+
   // Keep VibeContext informed of which chat is actively visible so notifications trigger accurately
   useEffect(() => {
     setActiveConversationId(activeTab === 'chats' ? selectedChatId : null);

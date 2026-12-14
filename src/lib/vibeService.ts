@@ -81,6 +81,12 @@ export async function completeUserOnboarding(params: {
   bio: string;
   initialMode?: ColorMode;
 }): Promise<void> {
+  // Guard against double-submission or duplicate profile initialization for an existing account
+  const existingProfile = await getDoc(doc(db, 'users', params.uid));
+  if (existingProfile.exists()) {
+    return;
+  }
+
   const cleanUsername = sanitizeUsername(params.username);
   if (!VIBE_PATTERNS.USERNAME.test(cleanUsername)) {
     throw new Error('Username must be 3–24 lowercase letters, numbers, or underscores.');

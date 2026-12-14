@@ -271,13 +271,12 @@ ${aliasMapInit}
             runOnUiThread(() -> {
                 try {
                     CredentialManager credentialManager = CredentialManager.create(MainActivity.this);
-                    GetSignInWithGoogleOption.Builder optionBuilder =
-                        new GetSignInWithGoogleOption.Builder(safeClientId);
-                    if (!safeState.isEmpty()) {
-                        optionBuilder.setNonce(safeState);
-                    }
+                    // Do NOT pass an unhashed raw nonce here: Firebase JS GoogleAuthProvider.credential(idToken)
+                    // does not take a rawNonce and can reject tokens carrying an unexpected nonce claim.
+                    GetSignInWithGoogleOption googleSignInOption =
+                        new GetSignInWithGoogleOption.Builder(safeClientId).build();
                     GetCredentialRequest request = new GetCredentialRequest.Builder()
-                        .addCredentialOption(optionBuilder.build())
+                        .addCredentialOption(googleSignInOption)
                         .build();
 
                     credentialManager.getCredentialAsync(
@@ -310,22 +309,57 @@ ${aliasMapInit}
 
                             @Override
                             public void onError(@NonNull GetCredentialException e) {
-                                if (e instanceof GetCredentialCancellationException) {
+                                final String rawMsg = e.getMessage() != null ? e.getMessage().trim() : "";
+                                final String lowerMsg = rawMsg.toLowerCase();
+
+                                // IMPORTANT: Google Play Services often wraps OAuth / SHA-1 / reauth rejections
+                                // (e.g. "[16] Account reauth failed", "28444", "Caller is not authorized",
+                                // "Caller has been temporarily blocked", "10:") inside GetCredentialCancellationException.
+                                // Check for real configuration, network, and Play Services failures FIRST so they
+                                // are never falsely displayed as "Google sign-in was cancelled".
+                                final boolean isConfigError =
+                                    lowerMsg.contains("28444")
+                                    || lowerMsg.contains("developer console is not set up")
+                                    || lowerMsg.contains("developer_error")
+                                    || lowerMsg.contains("10:")
+                                    || lowerMsg.contains("[16]")
+                                    || lowerMsg.contains("16:")
+                                    || lowerMsg.contains("reauth failed")
+                                    || lowerMsg.contains("caller is not authorized")
+                                    || lowerMsg.contains("caller has been temporarily blocked")
+                                    || lowerMsg.contains("not authorized")
+                                    || lowerMsg.contains("sha-1")
+                                    || lowerMsg.contains("sha1")
+                                    || lowerMsg.contains("invalid_client")
+                                    || lowerMsg.contains("misconfigured");
+
+                                final boolean isNetworkError =
+                                    lowerMsg.contains("network")
+                                    || lowerMsg.contains("offline")
+                                    || lowerMsg.contains("timeout")
+                                    || lowerMsg.contains("timed out")
+                                    || lowerMsg.contains("unable to resolve")
+                                    || lowerMsg.contains("connection");
+
+                                final boolean isPlayServicesError =
+                                    lowerMsg.contains("play services")
+                                    || lowerMsg.contains("gms")
+                                    || lowerMsg.contains("provider");
+
+                                // Only treat as genuine user cancellation if no config/network/Play Services error marker is present
+                                if (e instanceof GetCredentialCancellationException
+                                    && !isConfigError
+                                    && !isNetworkError
+                                    && !isPlayServicesError) {
                                     deliverGoogleResult(null, "cancelled", "Google sign-in was cancelled.");
                                     return;
                                 }
 
-                                final String rawMsg = e.getMessage() != null ? e.getMessage() : "";
-                                final boolean isConfigError =
-                                    rawMsg.contains("28444")
-                                    || rawMsg.contains("Developer")
-                                    || rawMsg.contains("SHA")
-                                    || rawMsg.contains("10:")
-                                    || rawMsg.contains("DEVELOPER_ERROR");
-
                                 // Optional verified web-auth fallback ONLY if an explicitly configured
-                                // custom HTTPS origin is reachable with HTTP 200 (never opens a 404 page)
-                                if (preferredWebOrigin != null && preferredWebOrigin.startsWith("https://")) {
+                                // custom HTTPS origin responds with HTTP 200 HTML (never opens a 404 page)
+                                if (!isNetworkError
+                                    && preferredWebOrigin != null
+                                    && preferredWebOrigin.startsWith("https://")) {
                                     String trimmed = preferredWebOrigin.replaceAll("/+$", "");
                                     if (isVerifiedVibeAuthOrigin(trimmed)) {
                                         String authUrl = trimmed + "/?vibe_apk_auth=1&state=" + Uri.encode(safeState);
@@ -335,17 +369,30 @@ ${aliasMapInit}
                                     }
                                 }
 
-                                if (e instanceof NoCredentialException) {
-                                    deliverGoogleResult(
-                                        null,
-                                        "no_credential",
-                                        "No Google account is available on this device or Google Play Services needs an update. Add a Google account in Android Settings and try again."
-                                    );
-                                } else if (isConfigError) {
+                                if (isConfigError) {
+                                    String detail = rawMsg.isEmpty() ? "" : " [" + rawMsg.substring(0, Math.min(rawMsg.length(), 120)) + "]";
                                     deliverGoogleResult(
                                         null,
                                         "sha1_not_configured",
-                                        "Google Sign-In is not authorized for this APK signing certificate yet. Add the Android app (com.vibe.messaging) and its SHA-1 / SHA-256 fingerprint in Firebase Console > Project Settings."
+                                        "Google Sign-In was rejected by Google Play Services for this APK certificate. Add Android app com.vibe.messaging with this APK's SHA-1 & SHA-256 fingerprints in Firebase Console > Project Settings > Your apps." + detail
+                                    );
+                                } else if (isNetworkError) {
+                                    deliverGoogleResult(
+                                        null,
+                                        "network_error",
+                                        "Network error during Google Sign-In. Check your internet connection and try again."
+                                    );
+                                } else if (e instanceof NoCredentialException) {
+                                    deliverGoogleResult(
+                                        null,
+                                        "no_credential",
+                                        "No eligible Google account was found on this device. Add a Google account in Android Settings and ensure Google Play Services is up to date."
+                                    );
+                                } else if (isPlayServicesError) {
+                                    deliverGoogleResult(
+                                        null,
+                                        "play_services_error",
+                                        "Google Play Services is unavailable or outdated on this device. Update Google Play Services and try again."
                                     );
                                 } else {
                                     deliverGoogleResult(
@@ -353,7 +400,7 @@ ${aliasMapInit}
                                         "auth_failed",
                                         rawMsg.isEmpty()
                                             ? "Google Sign-In failed. Check your internet connection and Google Play Services."
-                                            : "Google Sign-In failed: " + rawMsg
+                                            : "Google Sign-In failed: " + rawMsg.substring(0, Math.min(rawMsg.length(), 160))
                                     );
                                 }
                             }
