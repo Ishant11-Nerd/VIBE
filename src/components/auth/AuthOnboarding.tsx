@@ -1,14 +1,10 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   createUserWithEmailAndPassword,
-  GoogleAuthProvider,
-  getRedirectResult,
   reload,
   sendEmailVerification,
   sendPasswordResetEmail,
   signInWithEmailAndPassword,
-  signInWithPopup,
-  signInWithRedirect,
   updateProfile,
 } from 'firebase/auth';
 import {
@@ -18,8 +14,6 @@ import {
   Camera,
   Check,
   CheckCircle2,
-  Copy,
-  ExternalLink,
   Eye,
   EyeOff,
   Heart,
@@ -34,25 +28,13 @@ import {
   User as UserIcon,
 } from 'lucide-react';
 import {
-  classifyNativeGoogleError,
   evaluatePasswordRequirements,
   mapAuthError,
   validateEmail,
   validatePasswordForSignup,
 } from '../../lib/authHelpers';
-import { auth, googleProvider } from '../../lib/firebase';
+import { auth } from '../../lib/firebase';
 import { compressImage, uploadMediaToStorage, useResolvedMediaUrl } from '../../lib/media';
-import {
-  ApkSigningInfo,
-  buildApkAuthCallbackUrl,
-  completeNativeGoogleSignIn,
-  consumePendingNativeAuthHash,
-  consumePendingNativeGoogleResult,
-  getNativeApkSigningInfo,
-  isNativeAndroidApp,
-  signInWithNativeGoogleIdToken,
-  startNativeGoogleSignIn,
-} from '../../lib/nativeAuth';
 import {
   completeUserOnboarding,
   isUsernameAvailable,
@@ -61,152 +43,6 @@ import {
 import { useVibe } from '../../context/VibeContext';
 import { VibeMark } from '../common/VibeLogo';
 import { ThemeDecorations } from '../themes/ThemeDecorations';
-
-export const ApkGoogleAuthBridge: React.FC<{ state: string }> = ({ state }) => {
-  const { resolvedColorMode, activeThemeId } = useVibe();
-  const [busy, setBusy] = useState(false);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [callbackUrl, setCallbackUrl] = useState<string | null>(null);
-
-  const finishWithTokens = (idToken: string, accessToken: string) => {
-    if (!idToken && !accessToken) {
-      setErrorMsg('Google did not return a sign-in token. Please try again.');
-      return;
-    }
-    const deepLink = buildApkAuthCallbackUrl(idToken, accessToken, state);
-    setCallbackUrl(deepLink);
-    window.location.href = deepLink;
-  };
-
-  useEffect(() => {
-    let active = true;
-    void (async () => {
-      try {
-        const redirectResult = await getRedirectResult(auth);
-        if (!active || !redirectResult) return;
-        const cred = GoogleAuthProvider.credentialFromResult(redirectResult);
-        finishWithTokens(cred?.idToken || '', cred?.accessToken || '');
-      } catch (err) {
-        if (!active) return;
-        const msg = err instanceof Error ? err.message : 'Google sign-in failed.';
-        setErrorMsg(msg);
-      }
-    })();
-    return () => {
-      active = false;
-    };
-  }, [state]);
-
-  const handleBridgeSignIn = async () => {
-    setErrorMsg(null);
-    setBusy(true);
-    const provider = new GoogleAuthProvider();
-    provider.setCustomParameters({ prompt: 'select_account' });
-    try {
-      const result = await signInWithPopup(auth, provider);
-      const cred = GoogleAuthProvider.credentialFromResult(result);
-      finishWithTokens(cred?.idToken || '', cred?.accessToken || '');
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Google sign-in failed.';
-      if (
-        msg.includes('popup-blocked') ||
-        msg.includes('operation-not-supported-in-this-environment')
-      ) {
-        try {
-          await signInWithRedirect(auth, provider);
-          return;
-        } catch (redirectErr) {
-          setErrorMsg(
-            redirectErr instanceof Error ? redirectErr.message : 'Google sign-in failed.'
-          );
-        }
-      } else if (msg.includes('popup-closed-by-user')) {
-        setErrorMsg('Sign-in window was closed. Tap Continue with Google to try again.');
-      } else {
-        setErrorMsg(msg);
-      }
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  return (
-    <div className="relative min-h-screen flex items-center justify-center p-6 pt-safe pb-safe bg-[var(--vibe-app-bg)] text-[var(--vibe-text)] overflow-hidden">
-      <ThemeDecorations themeId={activeThemeId} mode={resolvedColorMode} variant="auth" />
-      <div className="relative z-10 max-w-md w-full rounded-3xl p-8 bg-[var(--vibe-surface)] border border-[var(--vibe-border)] shadow-xl text-center">
-        <div className="flex items-center justify-center gap-3 mb-6">
-          <VibeMark size={42} />
-          <span className="text-xl font-extrabold font-display tracking-tight">VIBE</span>
-        </div>
-
-        <h1 className="text-2xl font-bold font-display">
-          {callbackUrl ? 'Signed in to Google' : 'Sign in to VIBE Android'}
-        </h1>
-        <p className="mt-2 text-sm text-[var(--vibe-text-muted)] leading-relaxed">
-          {callbackUrl
-            ? 'Returning you to the VIBE app now. If it does not open automatically, tap the button below.'
-            : 'Choose your Google account below to finish signing into the VIBE Android app securely.'}
-        </p>
-
-        {errorMsg && (
-          <div className="mt-4 rounded-xl p-3 text-xs bg-rose-500/10 text-rose-600 dark:text-rose-400 leading-relaxed text-left">
-            {errorMsg}
-          </div>
-        )}
-
-        {callbackUrl ? (
-          <div className="mt-6 space-y-3">
-            <a
-              href={callbackUrl}
-              className="w-full h-12 rounded-xl text-sm font-semibold flex items-center justify-center gap-2 transition hover:opacity-90"
-              style={{ backgroundColor: 'var(--vibe-accent)', color: 'var(--vibe-accent-text)' }}
-            >
-              <span>Open VIBE App</span>
-              <ExternalLink className="w-4 h-4" />
-            </a>
-            <button
-              type="button"
-              onClick={() => {
-                setCallbackUrl(null);
-                void handleBridgeSignIn();
-              }}
-              className="w-full h-11 rounded-xl text-xs font-medium border border-[var(--vibe-border)] hover:bg-[var(--vibe-surface-elevated)] transition cursor-pointer"
-            >
-              Use a different Google account
-            </button>
-          </div>
-        ) : (
-          <button
-            type="button"
-            onClick={() => void handleBridgeSignIn()}
-            disabled={busy}
-            className="mt-6 w-full h-12 rounded-xl border border-[var(--vibe-border)] bg-[var(--vibe-app-bg)] hover:bg-[var(--vibe-surface-elevated)] text-sm font-semibold flex items-center justify-center gap-3 transition cursor-pointer disabled:opacity-50"
-          >
-            <svg className="w-5 h-5" viewBox="0 0 24 24" aria-hidden="true">
-              <path
-                fill="#4285F4"
-                d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"
-              />
-              <path
-                fill="#34A853"
-                d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"
-              />
-              <path
-                fill="#FBBC05"
-                d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z"
-              />
-              <path
-                fill="#EA4335"
-                d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z"
-              />
-            </svg>
-            <span>{busy ? 'Opening Google...' : 'Continue with Google'}</span>
-          </button>
-        )}
-      </div>
-    </div>
-  );
-};
 
 export const AuthOnboarding: React.FC = () => {
   const {
@@ -231,15 +67,13 @@ export const AuthOnboarding: React.FC = () => {
   const [showPassword, setShowPassword] = useState(false);
 
   const [busyAction, setBusyAction] = useState<
-    'google' | 'email' | 'reset' | 'verify' | 'resend' | 'profile' | null
+    'email' | 'reset' | 'verify' | 'resend' | 'profile' | null
   >(null);
   const isBusy = busyAction !== null;
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [infoMsg, setInfoMsg] = useState<string | null>(null);
-  const [apkCertDiagnostic, setApkCertDiagnostic] = useState<ApkSigningInfo | null>(null);
   const [resetCooldown, setResetCooldown] = useState(0);
   const [verifyCooldown, setVerifyCooldown] = useState(0);
-  const nativeAuthInFlightRef = useRef(false);
 
   const passwordCheck = evaluatePasswordRequirements(password);
   const passwordsMatch = confirmPassword.length > 0 && password === confirmPassword;
@@ -278,153 +112,11 @@ export const AuthOnboarding: React.FC = () => {
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
   const resolvedAvatarPreview = useResolvedMediaUrl(photoURL || firebaseUser?.photoURL || '');
 
-  useEffect(() => {
-    if (!isNativeAndroidApp()) return;
-    let active = true;
-
-    const processPendingNativeGoogle = async () => {
-      if (nativeAuthInFlightRef.current) return;
-      const result = consumePendingNativeGoogleResult();
-      if (!result) return;
-
-      if (result.idToken) {
-        nativeAuthInFlightRef.current = true;
-        setErrorMsg(null);
-        setInfoMsg('Signing into VIBE...');
-        setBusyAction('google');
-        try {
-          const signedIn = await signInWithNativeGoogleIdToken(result.idToken);
-          if (active && signedIn) {
-            setInfoMsg(null);
-            notify('Signed in with Google', 'success');
-          }
-        } catch (err) {
-          if (!active) return;
-          setInfoMsg(null);
-          setErrorMsg(mapAuthError(err).message);
-        } finally {
-          nativeAuthInFlightRef.current = false;
-          if (active) setBusyAction(null);
-        }
-        return;
-      }
-
-      if (result.errorCode === 'fallback_browser') {
-        setBusyAction(null);
-        setErrorMsg(null);
-        setInfoMsg(
-          result.errorMessage ||
-            'Finish choosing your Google account in the browser — you will return to VIBE automatically.'
-        );
-        return;
-      }
-
-      // Defensive re-classification: ensures genuine Play Services / SHA-1 / network errors
-      // are never misreported as user cancellations even on older APK builds
-      setBusyAction(null);
-      setInfoMsg(null);
-      const extractSigningInfo = (): ApkSigningInfo | null => {
-        if (result.sha1 || result.sha256) {
-          return {
-            packageName: result.packageName || 'com.vibe.messaging',
-            buildType: result.buildType || 'unknown',
-            sha1: result.sha1 || '',
-            sha256: result.sha256 || '',
-          };
-        }
-        return getNativeApkSigningInfo();
-      };
-
-      if (result.errorCode === 'cancelled') {
-        const reclassified = classifyNativeGoogleError('cancellation', result.errorMessage || '');
-        setApkCertDiagnostic(
-          reclassified.code === 'sha1_not_configured' ? extractSigningInfo() : null
-        );
-        setErrorMsg(reclassified.message);
-        return;
-      }
-      if (result.errorCode === 'sha1_not_configured' && result.errorMessage) {
-        setApkCertDiagnostic(extractSigningInfo());
-        setErrorMsg(result.errorMessage);
-        return;
-      }
-      if (result.errorMessage || result.errorCode) {
-        const reclassified = classifyNativeGoogleError(
-          result.errorCode || '',
-          result.errorMessage || ''
-        );
-        setApkCertDiagnostic(
-          reclassified.code === 'sha1_not_configured' ? extractSigningInfo() : null
-        );
-        setErrorMsg(
-          reclassified.code === 'auth_failed' && result.errorMessage
-            ? result.errorMessage
-            : reclassified.message
-        );
-      }
-    };
-
-    const processPendingAuth = async () => {
-      if (nativeAuthInFlightRef.current) return;
-      const hash = consumePendingNativeAuthHash();
-      if (!hash) return;
-      nativeAuthInFlightRef.current = true;
-      setErrorMsg(null);
-      setInfoMsg('Completing Google sign-in...');
-      setBusyAction('google');
-      try {
-        const signedIn = await completeNativeGoogleSignIn(hash);
-        if (active && signedIn) {
-          setInfoMsg(null);
-          notify('Signed in with Google', 'success');
-        }
-      } catch (err) {
-        if (!active) return;
-        setInfoMsg(null);
-        setErrorMsg(mapAuthError(err).message);
-      } finally {
-        nativeAuthInFlightRef.current = false;
-        if (active) setBusyAction(null);
-      }
-    };
-
-    void processPendingNativeGoogle();
-    void processPendingAuth();
-
-    const onNativeGoogleResult = () => {
-      void processPendingNativeGoogle();
-    };
-    const onNativeAuth = () => {
-      void processPendingAuth();
-    };
-    window.addEventListener('vibe-native-google-result', onNativeGoogleResult);
-    window.addEventListener('vibe-native-auth', onNativeAuth);
-    return () => {
-      active = false;
-      window.removeEventListener('vibe-native-google-result', onNativeGoogleResult);
-      window.removeEventListener('vibe-native-auth', onNativeAuth);
-    };
-  }, [notify]);
-
-  // Handle any pending web redirect result (e.g., mobile browser fallback)
-  useEffect(() => {
-    if (isNativeAndroidApp()) return;
-    let active = true;
-    void getRedirectResult(auth).catch((err) => {
-      if (!active) return;
-      setErrorMsg(mapAuthError(err).message);
-    });
-    return () => {
-      active = false;
-    };
-  }, []);
-
   const handleEmailAuth = async (e: React.FormEvent) => {
     e.preventDefault();
     if (isBusy) return;
     setErrorMsg(null);
     setInfoMsg(null);
-    setApkCertDiagnostic(null);
 
     const emailValidation = validateEmail(email);
     if (!emailValidation.valid) {
@@ -492,56 +184,6 @@ export const AuthOnboarding: React.FC = () => {
       }
     } catch (err) {
       setErrorMsg(mapAuthError(err).message);
-    } finally {
-      setBusyAction(null);
-    }
-  };
-
-  const handleGoogleSignIn = async () => {
-    if (isBusy) return;
-    setErrorMsg(null);
-    setInfoMsg(null);
-    setApkCertDiagnostic(null);
-    if (isNativeAndroidApp()) {
-      setBusyAction('google');
-      const { launched, mode } = startNativeGoogleSignIn();
-      if (launched && mode === 'native') {
-        setInfoMsg('Choose your Google account to continue.');
-      } else if (launched && mode === 'browser') {
-        setBusyAction(null);
-        setInfoMsg(
-          'Finish choosing your Google account in the browser — you will return to VIBE automatically.'
-        );
-      } else {
-        setBusyAction(null);
-        setErrorMsg(
-          'Native Google Sign-In bridge is unavailable in this build. Use Email & Password below or update to the latest VIBE APK.'
-        );
-      }
-      return;
-    }
-    setBusyAction('google');
-    try {
-      await signInWithPopup(auth, googleProvider);
-      notify('Signed in with Google', 'success');
-    } catch (err) {
-      const code = String((err as { code?: string })?.code || '');
-      const raw = err instanceof Error ? err.message : '';
-      if (
-        code === 'auth/popup-blocked' ||
-        code === 'auth/operation-not-supported-in-this-environment' ||
-        raw.includes('popup-blocked') ||
-        raw.includes('operation-not-supported-in-this-environment')
-      ) {
-        try {
-          await signInWithRedirect(auth, googleProvider);
-          return;
-        } catch (redirectErr) {
-          setErrorMsg(mapAuthError(redirectErr).message);
-        }
-      } else {
-        setErrorMsg(mapAuthError(err).message);
-      }
     } finally {
       setBusyAction(null);
     }
@@ -1008,67 +650,15 @@ export const AuthOnboarding: React.FC = () => {
           </h2>
           <p className="mt-2 text-sm text-[var(--vibe-text-muted)] leading-relaxed">
             {authMode === 'signup'
-              ? 'Sign up with email or Google to sync chats, custom themes, and shared memories.'
+              ? 'Create your account with email and password to sync chats, custom themes, and shared memories.'
               : authMode === 'reset'
                 ? 'Enter your email address and we will send you a password reset link.'
-                : 'Sign in with Google or email & password to pick up right where you left off.'}
+                : 'Sign in with your email and password to pick up right where you left off.'}
           </p>
-
-          {/* Primary Google Sign-In button */}
-          {authMode !== 'reset' && (
-            <>
-              <button
-                type="button"
-                onClick={() => void handleGoogleSignIn()}
-                disabled={isBusy}
-                className="mt-6 w-full h-12 rounded-2xl font-semibold text-sm flex items-center justify-center gap-3 shadow-md transition hover:opacity-95 active:scale-[0.99] cursor-pointer disabled:opacity-50"
-                style={{ backgroundColor: 'var(--vibe-accent)', color: 'var(--vibe-accent-text)' }}
-              >
-                {busyAction === 'google' ? (
-                  <>
-                    <Loader2 className="w-4 h-4 animate-spin" />
-                    <span>Connecting to Google...</span>
-                  </>
-                ) : (
-                  <>
-                    <span className="w-7 h-7 rounded-lg bg-white flex items-center justify-center shrink-0">
-                      <svg className="w-4 h-4" viewBox="0 0 24 24" aria-hidden="true">
-                        <path
-                          fill="#4285F4"
-                          d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"
-                        />
-                        <path
-                          fill="#34A853"
-                          d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"
-                        />
-                        <path
-                          fill="#FBBC05"
-                          d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z"
-                        />
-                        <path
-                          fill="#EA4335"
-                          d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z"
-                        />
-                      </svg>
-                    </span>
-                    <span>Continue with Google</span>
-                  </>
-                )}
-              </button>
-
-              <div className="my-5 flex items-center gap-3">
-                <div className="h-px flex-1 bg-[var(--vibe-border)]" />
-                <span className="text-[11px] font-semibold uppercase tracking-wider text-[var(--vibe-text-muted)]">
-                  or with email
-                </span>
-                <div className="h-px flex-1 bg-[var(--vibe-border)]" />
-              </div>
-            </>
-          )}
 
           {/* Mode Toggle Tabs */}
           {authMode !== 'reset' && (
-            <div className="grid grid-cols-2 p-1 rounded-xl bg-[var(--vibe-app-bg)] border border-[var(--vibe-border)] mb-4">
+            <div className="mt-6 grid grid-cols-2 p-1 rounded-xl bg-[var(--vibe-app-bg)] border border-[var(--vibe-border)] mb-4">
               <button
                 type="button"
                 disabled={isBusy}
@@ -1076,7 +666,6 @@ export const AuthOnboarding: React.FC = () => {
                   setAuthMode('signin');
                   setErrorMsg(null);
                   setInfoMsg(null);
-                  setApkCertDiagnostic(null);
                 }}
                 className={`h-9 rounded-lg text-xs font-semibold transition cursor-pointer ${
                   authMode === 'signin'
@@ -1093,7 +682,6 @@ export const AuthOnboarding: React.FC = () => {
                   setAuthMode('signup');
                   setErrorMsg(null);
                   setInfoMsg(null);
-                  setApkCertDiagnostic(null);
                 }}
                 className={`h-9 rounded-lg text-xs font-semibold transition cursor-pointer ${
                   authMode === 'signup'
@@ -1316,7 +904,8 @@ export const AuthOnboarding: React.FC = () => {
             <button
               type="submit"
               disabled={isBusy || (authMode === 'reset' && resetCooldown > 0)}
-              className="w-full h-11 rounded-xl text-sm font-semibold border border-[var(--vibe-border)] bg-[var(--vibe-app-bg)] hover:bg-[var(--vibe-surface-elevated)] transition flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+              className="w-full h-12 rounded-2xl text-sm font-semibold shadow-md transition hover:opacity-95 active:scale-[0.99] flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+              style={{ backgroundColor: 'var(--vibe-accent)', color: 'var(--vibe-accent-text)' }}
             >
               {busyAction === 'email' || busyAction === 'reset' ? (
                 <>
@@ -1333,12 +922,12 @@ export const AuthOnboarding: React.FC = () => {
                 <>
                   <span>
                     {authMode === 'signup'
-                      ? 'Create Account with Email'
+                      ? 'Create Account'
                       : authMode === 'reset'
                         ? resetCooldown > 0
                           ? `Resend available in ${resetCooldown}s`
                           : 'Send Password Reset Link'
-                        : 'Sign In with Email'}
+                        : 'Sign In'}
                   </span>
                   <ArrowRight className="w-4 h-4" />
                 </>
@@ -1364,56 +953,10 @@ export const AuthOnboarding: React.FC = () => {
           {errorMsg && (
             <div
               role="alert"
-              className="mt-4 rounded-xl p-3.5 text-xs bg-rose-500/10 text-rose-600 dark:text-rose-400 space-y-2.5 leading-relaxed"
+              className="mt-4 rounded-xl p-3.5 text-xs bg-rose-500/10 text-rose-600 dark:text-rose-400 flex items-start gap-2 leading-relaxed"
             >
-              <div className="flex items-start gap-2">
-                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-                <span>{errorMsg}</span>
-              </div>
-              {apkCertDiagnostic && (apkCertDiagnostic.sha1 || apkCertDiagnostic.sha256) && (
-                <div className="rounded-lg bg-black/5 dark:bg-white/5 border border-rose-500/20 p-2.5 space-y-1.5 text-[11px] text-[var(--vibe-text)]">
-                  <div className="flex items-center justify-between gap-2 font-semibold">
-                    <span>Installed APK Certificate ({apkCertDiagnostic.packageName})</span>
-                    <span className="uppercase text-[10px] opacity-80">
-                      {apkCertDiagnostic.buildType}
-                    </span>
-                  </div>
-                  {apkCertDiagnostic.sha1 && (
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-mono break-all text-[10px]">
-                        SHA-1: {apkCertDiagnostic.sha1}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          void navigator.clipboard?.writeText(apkCertDiagnostic.sha1);
-                          notify('SHA-1 copied', 'success');
-                        }}
-                        className="shrink-0 px-2 py-1 rounded-md border border-[var(--vibe-border)] bg-[var(--vibe-surface)] text-[10px] font-semibold inline-flex items-center gap-1 cursor-pointer"
-                      >
-                        <Copy className="w-3 h-3" /> Copy
-                      </button>
-                    </div>
-                  )}
-                  {apkCertDiagnostic.sha256 && (
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-mono break-all text-[10px]">
-                        SHA-256: {apkCertDiagnostic.sha256}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          void navigator.clipboard?.writeText(apkCertDiagnostic.sha256);
-                          notify('SHA-256 copied', 'success');
-                        }}
-                        className="shrink-0 px-2 py-1 rounded-md border border-[var(--vibe-border)] bg-[var(--vibe-surface)] text-[10px] font-semibold inline-flex items-center gap-1 cursor-pointer"
-                      >
-                        <Copy className="w-3 h-3" /> Copy
-                      </button>
-                    </div>
-                  )}
-                </div>
-              )}
+              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+              <span>{errorMsg}</span>
             </div>
           )}
           {infoMsg && (

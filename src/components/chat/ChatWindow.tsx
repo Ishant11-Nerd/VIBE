@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   collection,
   documentId,
@@ -58,6 +58,7 @@ import {
   uploadMediaToStorage,
   useResolvedMediaUrl,
 } from '../../lib/media';
+import { isNativeAndroidApp } from '../../lib/nativeAuth';
 import { LITTLE_LOVE_MESSAGES, resolvePalette } from '../../lib/themes';
 import {
   cancelScheduledMessage,
@@ -528,14 +529,30 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
     }
   };
 
-  // Auto-expand multiline textarea smoothly up to ~5 lines, then scroll internally
-  useEffect(() => {
+  const isMobileComposer = useMemo(() => {
+    if (typeof window === 'undefined') return false;
+    if (isNativeAndroidApp()) return true;
+    const coarsePointer = window.matchMedia?.('(pointer: coarse)')?.matches ?? false;
+    const noHover = window.matchMedia?.('(hover: none)')?.matches ?? false;
+    const mobileUA = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '');
+    const touchNarrow = navigator.maxTouchPoints > 0 && window.innerWidth < 1024;
+    return coarsePointer || noHover || mobileUA || touchNarrow;
+  }, []);
+
+  // Auto-expand multiline textarea smoothly up to ~6 lines, then scroll internally
+  const resizeComposer = useCallback(() => {
     const el = inputRef.current;
     if (!el) return;
-    el.style.height = 'auto';
-    const nextHeight = Math.min(Math.max(el.scrollHeight, 44), 136);
+    el.style.height = '0px';
+    const maxHeight = 148;
+    const nextHeight = Math.min(Math.max(el.scrollHeight, 44), maxHeight);
     el.style.height = `${nextHeight}px`;
-  }, [draft]);
+    el.style.overflowY = el.scrollHeight > maxHeight ? 'auto' : 'hidden';
+  }, []);
+
+  useLayoutEffect(() => {
+    resizeComposer();
+  }, [draft, resizeComposer]);
 
   // Allow Android back button to dismiss chat-local sheets/drawers before leaving conversation
   useEffect(() => {
@@ -788,14 +805,8 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
     scrollToBottom(true);
   };
 
-  const handleFileUpload = async (
-    e: React.ChangeEvent<HTMLInputElement>,
-    kind: 'image' | 'video' | 'file'
-  ) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    setShowAttachSheet(false);
-    if (!file || !profile) return;
+  const uploadMediaFile = async (file: File, kind: 'image' | 'video' | 'file') => {
+    if (!profile) return;
     if (file.size > 50 * 1024 * 1024) {
       notify('Please select a file under 50 MB.', 'error');
       return;
@@ -804,14 +815,23 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
     setUploadProgress(5);
     try {
       const resolvedKind = kind === 'video' || isVideoFile(file) ? 'video' : kind;
-      const payloadBlob = resolvedKind === 'image' ? await compressImage(file, 1440, 0.82) : file;
+      const preserveOriginalImage =
+        resolvedKind === 'image' &&
+        (file.type === 'image/gif' ||
+          file.type === 'image/webp' ||
+          (file.type === 'image/png' && file.size < 1.5 * 1024 * 1024));
+      const payloadBlob =
+        resolvedKind === 'image' && !preserveOriginalImage
+          ? await compressImage(file, 1440, 0.82)
+          : file;
       const mime =
-        resolvedKind === 'image' && file.type !== 'image/gif'
+        resolvedKind === 'image' && !preserveOriginalImage
           ? 'image/jpeg'
           : resolvedKind === 'video'
             ? file.type || 'video/mp4'
             : file.type || 'application/octet-stream';
-      const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_');
+      const rawName = file.name || `sticker_${Date.now()}.${mime.split('/')[1] || 'png'}`;
+      const safeName = rawName.replace(/[^a-zA-Z0-9._-]/g, '_');
       const url = await uploadMediaToStorage(
         payloadBlob,
         `conversations/${conversation.id}/${Date.now()}_${safeName}`,
@@ -825,7 +845,7 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
         type: resolvedKind,
         text: '',
         mediaURL: url,
-        mediaName: file.name,
+        mediaName: rawName,
         mediaSize: payloadBlob.size,
         mediaMime: mime,
       });
@@ -840,6 +860,33 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
       notify(msg, 'error');
     } finally {
       setUploadProgress(null);
+    }
+  };
+
+  const handleFileUpload = async (
+    e: React.ChangeEvent<HTMLInputElement>,
+    kind: 'image' | 'video' | 'file'
+  ) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    setShowAttachSheet(false);
+    if (!file) return;
+    await uploadMediaFile(file, kind);
+  };
+
+  const handleComposerPaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    const items = e.clipboardData?.items;
+    if (!items) return;
+    for (let i = 0; i < items.length; i++) {
+      const item = items[i];
+      if (item.kind === 'file' && item.type.startsWith('image/')) {
+        const file = item.getAsFile();
+        if (file) {
+          e.preventDefault();
+          void uploadMediaFile(file, 'image');
+          return;
+        }
+      }
     }
   };
 
@@ -1654,7 +1701,7 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
             </div>
           </div>
         ) : (
-          <form onSubmit={handleSendText} className="flex items-end gap-1.5 pb-1">
+          <div className="flex items-end gap-1.5 pb-1">
             {/* Unified + Attachment Trigger (Accessible on both iOS & Android!) */}
             <button
               type="button"
@@ -1676,7 +1723,9 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
                 value={draft}
                 onChange={(e) => handleDraftChange(e.target.value)}
                 onKeyDown={(e) => {
-                  // Respect active IME composition (Gboard / CJK / predictive text)
+                  // On mobile/touch keyboards (Android APK, iOS, mobile web), Return/Enter always creates a new line
+                  if (isMobileComposer) return;
+                  // Respect active IME composition (CJK / predictive text)
                   if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                   if (e.key === 'Enter' && !e.shiftKey) {
                     e.preventDefault();
@@ -1686,14 +1735,16 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
                   }
                 }}
                 onFocus={() => setShowEmojiPicker(false)}
+                onPaste={handleComposerPaste}
                 placeholder={isLoveMode ? 'Write something sweet...' : 'Message...'}
                 maxLength={4000}
+                inputMode="text"
                 spellCheck
                 autoCorrect="on"
                 autoCapitalize="sentences"
                 autoComplete="on"
-                enterKeyHint="send"
-                className="w-full min-h-[44px] max-h-[136px] py-2.5 pl-4 pr-11 rounded-2xl vibe-composer-text resize-none overflow-y-auto focus:outline-none focus:ring-2 focus:ring-[var(--vibe-accent)]"
+                enterKeyHint={isMobileComposer ? 'enter' : 'send'}
+                className="w-full min-h-[44px] max-h-[148px] py-2.5 pl-4 pr-11 rounded-2xl vibe-composer-text resize-none overflow-y-hidden focus:outline-none focus:ring-2 focus:ring-[var(--vibe-accent)]"
                 style={{
                   backgroundColor: 'var(--vibe-input-bg)',
                   color: 'var(--vibe-input-text)',
@@ -1726,7 +1777,8 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
 
             {draft.trim() ? (
               <button
-                type="submit"
+                type="button"
+                onClick={() => void handleSendText()}
                 className="min-w-[44px] min-h-[44px] rounded-2xl flex items-center justify-center shrink-0 active:scale-95 transition hover:opacity-90 cursor-pointer"
                 style={{ backgroundColor: 'var(--vibe-send-bg)', color: 'var(--vibe-send-text)' }}
                 aria-label="Send message"
@@ -1744,7 +1796,7 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
                 <Mic className="w-5 h-5" />
               </button>
             )}
-          </form>
+          </div>
         )}
       </div>
 

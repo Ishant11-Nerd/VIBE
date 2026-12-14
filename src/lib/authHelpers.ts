@@ -210,7 +210,7 @@ export function mapAuthError(err: unknown): MappedAuthError {
     return {
       category: 'duplicate_email',
       message:
-        'An account already exists with this email address. Switch to Sign In or continue with Google.',
+        'An account already exists with this email address. Switch to Sign In or use Forgot password.',
     };
   }
 

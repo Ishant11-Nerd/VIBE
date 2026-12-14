@@ -15,7 +15,7 @@ export default defineConfig(() => {
         includeAssets: ['icon.svg', 'apple-touch-icon.png', 'pwa-192x192.png', 'pwa-512x512.png', 'pwa-maskable-512x512.png'],
         manifest: {
           id: '/',
-          name: 'VIBE Messaging',
+          name: 'VIBE',
           short_name: 'VIBE',
           description: 'Personal real-time messaging with customizable themes, Love Mode, shared memories, and voice/video calling.',
           theme_color: '#2563eb',

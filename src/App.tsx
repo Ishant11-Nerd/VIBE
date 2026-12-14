@@ -15,12 +15,11 @@ import {
 } from 'lucide-react';
 import { useVibe } from './context/VibeContext';
 import { useMobileViewport } from './hooks/useMobileViewport';
-import { ApkGoogleAuthBridge, AuthOnboarding } from './components/auth/AuthOnboarding';
+import { AuthOnboarding } from './components/auth/AuthOnboarding';
 import { db } from './lib/firebase';
 import { useResolvedMediaUrl } from './lib/media';
 import {
   consumePendingNativeCallAction,
-  isApkAuthBridgeMode,
   setAndroidCanGoBack,
 } from './lib/nativeAuth';
 import {
@@ -357,17 +356,6 @@ export default function App() {
       targetUid,
     });
   };
-
-  const apkAuthBridge = useMemo(() => isApkAuthBridgeMode(), []);
-
-  if (apkAuthBridge.active) {
-    return (
-      <>
-        <OfflineIndicator />
-        <ApkGoogleAuthBridge state={apkAuthBridge.state} />
-      </>
-    );
-  }
 
   if (!authReady || !splashDone || (firebaseUser && !profileLoaded)) {
     return (

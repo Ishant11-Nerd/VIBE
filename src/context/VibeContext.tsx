@@ -11,7 +11,6 @@ import {
 } from 'firebase/firestore';
 import { auth, db, firebaseProjectConfig, handleFirestoreError, OperationType } from '../lib/firebase';
 import { isSessionRevocationError } from '../lib/authHelpers';
-import { clearNativeAuthState } from '../lib/nativeAuth';
 import {
   applyThemeToDocument,
   DEFAULT_CUSTOM_THEME,
@@ -567,7 +566,6 @@ export const VibeProvider: React.FC<{ children: React.ReactNode }> = ({ children
           } catch {
             // ignore
           }
-          clearNativeAuthState();
           void signOut(auth);
         }
       }
@@ -1136,7 +1134,6 @@ export const VibeProvider: React.FC<{ children: React.ReactNode }> = ({ children
     } catch {
       // Ignore bridge errors
     }
-    clearNativeAuthState();
     if (uid) {
       sendPresenceKeepalive(uid, false, presenceTokenRef.current);
       try {

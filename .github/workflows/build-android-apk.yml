@@ -13,8 +13,12 @@ on:
       - master
   workflow_dispatch:
     inputs:
+      release_label:
+        description: "Release APK label (e.g. VIBE V1, VIBE V2)"
+        required: false
+        default: "VIBE V1"
       version_name:
-        description: "App version name (e.g. 1.0.0)"
+        description: "App version name (e.g. 1.0.0, 2.0.0)"
         required: false
         default: ""
       create_release:
@@ -81,24 +85,41 @@ jobs:
             npm install --legacy-peer-deps --no-audit --no-fund
           fi
 
-      - name: Build VIBE web bundle
+      - name: Resolve release label and version
         env:
-          VITE_WEB_AUTH_URL: ${{ vars.VIBE_WEB_AUTH_URL }}
+          INPUT_RELEASE_LABEL: ${{ inputs.release_label }}
+          INPUT_VERSION_NAME: ${{ inputs.version_name }}
+        run: |
+          if [ -n "$INPUT_RELEASE_LABEL" ]; then
+            RELEASE_LABEL="$INPUT_RELEASE_LABEL"
+          elif [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            MAJOR="${GITHUB_REF_NAME#v}"
+            MAJOR="${MAJOR%%.*}"
+            RELEASE_LABEL="VIBE V${MAJOR}"
+          else
+            RELEASE_LABEL="VIBE V1"
+          fi
+
+          if [ -n "$INPUT_VERSION_NAME" ]; then
+            VERSION_NAME="$INPUT_VERSION_NAME"
+          elif [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            VERSION_NAME="${GITHUB_REF_NAME#v}"
+          else
+            VERSION_NAME="1.0.0"
+          fi
+
+          echo "VIBE_RELEASE_LABEL=$RELEASE_LABEL" >> "$GITHUB_ENV"
+          echo "VIBE_VERSION_NAME=$VERSION_NAME" >> "$GITHUB_ENV"
+          echo "VIBE_VERSION_CODE=${GITHUB_RUN_NUMBER}" >> "$GITHUB_ENV"
+          echo "Release file: ${RELEASE_LABEL}.apk (Android app name: VIBE, versionName: ${VERSION_NAME}, versionCode: ${GITHUB_RUN_NUMBER})"
+
+      - name: Build VIBE web bundle
         run: npm run build
 
       - name: Prepare Capacitor Android project
         env:
-          INPUT_VERSION_NAME: ${{ inputs.version_name }}
           GOOGLE_SERVICES_B64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
         run: |
-          export VIBE_VERSION_CODE="${GITHUB_RUN_NUMBER}"
-          if [ -n "$INPUT_VERSION_NAME" ]; then
-            export VIBE_VERSION_NAME="$INPUT_VERSION_NAME"
-          elif [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
-            export VIBE_VERSION_NAME="${GITHUB_REF_NAME#v}"
-          else
-            export VIBE_VERSION_NAME="1.1.${GITHUB_RUN_NUMBER}"
-          fi
           rm -rf android
           npx cap add android
           npx cap sync android
@@ -121,7 +142,7 @@ jobs:
           cd android
           ./gradlew assembleDebug --no-daemon --stacktrace
           mkdir -p ../artifacts
-          cp app/build/outputs/apk/debug/app-debug.apk ../artifacts/VIBE-debug.apk
+          cp app/build/outputs/apk/debug/app-debug.apk "../artifacts/${VIBE_RELEASE_LABEL}.apk"
 
       - name: Build Signed Release APK (optional)
         env:
@@ -131,7 +152,7 @@ jobs:
           VIBE_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           if [ -z "$KEYSTORE_B64" ]; then
-            echo "No release keystore configured; skipping signed release APK."
+            echo "No release keystore configured; keeping debug build as ${VIBE_RELEASE_LABEL}.apk."
             exit 0
           fi
           KEYSTORE_PATH="${{ runner.temp }}/vibe-release.keystore"
@@ -141,13 +162,13 @@ jobs:
           cd android
           ./gradlew assembleRelease --no-daemon --stacktrace
           mkdir -p ../artifacts
-          cp app/build/outputs/apk/release/app-release.apk ../artifacts/VIBE-release.apk
+          cp app/build/outputs/apk/release/app-release.apk "../artifacts/${VIBE_RELEASE_LABEL}.apk"
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v7
         with:
-          name: VIBE-Android-APK-${{ github.run_number }}
-          path: artifacts/*.apk
+          name: ${{ env.VIBE_RELEASE_LABEL }}
+          path: artifacts/${{ env.VIBE_RELEASE_LABEL }}.apk
           retention-days: 30
           if-no-files-found: error
 
@@ -155,59 +176,36 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v') || inputs.create_release == true || github.event.inputs.create_release == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-          INPUT_VERSION_NAME: ${{ inputs.version_name }}
         run: |
           if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
             TAG="${GITHUB_REF_NAME}"
           else
-            VER="${INPUT_VERSION_NAME:-1.0.0}"
+            VER="${VIBE_VERSION_NAME:-1.0.0}"
             VER="${VER#v}"
             TAG="v${VER}-build.${GITHUB_RUN_NUMBER}"
           fi
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" artifacts/*.apk --clobber
+            gh release upload "$TAG" "artifacts/${VIBE_RELEASE_LABEL}.apk" --clobber
           else
-            gh release create "$TAG" artifacts/*.apk \
-              --title "VIBE ${TAG} (Android APK)" \
+            gh release create "$TAG" "artifacts/${VIBE_RELEASE_LABEL}.apk" \
+              --title "${VIBE_RELEASE_LABEL} (${TAG})" \
               --generate-notes
           fi
 
-      - name: Write download & signing fingerprint summary
-        env:
-          HAS_RELEASE_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
-          HAS_DEBUG_KEYSTORE: ${{ secrets.ANDROID_DEBUG_KEYSTORE_BASE64 != '' }}
+      - name: Write download summary
         run: |
           {
-            echo "### VIBE Android APK Built Successfully"
-            echo "Download **VIBE-Android-APK-${{ github.run_number }}** from the **Artifacts** section below."
+            echo "### ${VIBE_RELEASE_LABEL} Android APK Built Successfully"
+            echo "Download **${VIBE_RELEASE_LABEL}** (\`${VIBE_RELEASE_LABEL}.apk\`) from the **Artifacts** section below."
             echo ""
-            echo "#### APK Signing Certificates & Fingerprints (Package: \`com.vibe.messaging\`)"
-            for apk in artifacts/*.apk; do
-              [ -f "$apk" ] || continue
-              NAME="$(basename "$apk")"
-              SIZE="$(du -h "$apk" | cut -f1)"
-              if [[ "$NAME" == *"release"* ]]; then
-                SIGN_MODE="Persistent Release Keystore (\`ANDROID_KEYSTORE_BASE64\`)"
-              elif [ "$HAS_DEBUG_KEYSTORE" = "true" ]; then
-                SIGN_MODE="Persistent Debug Keystore (\`ANDROID_DEBUG_KEYSTORE_BASE64\`)"
-              else
-                SIGN_MODE="Ephemeral CI Debug Keystore (NEW SHA-1 generated on every build!)"
-              fi
-              echo "- **${NAME}** (${SIZE}) — ${SIGN_MODE}"
-              CERT_INFO="$(keytool -printcert -jarfile "$apk" 2>/dev/null || true)"
-              OWNER="$(echo "$CERT_INFO" | grep -E 'Owner:' | head -n1 | sed 's/^[[:space:]]*//')"
-              SHA1="$(echo "$CERT_INFO" | grep -E 'SHA1:' | head -n1 | sed 's/^[[:space:]]*//')"
-              SHA256="$(echo "$CERT_INFO" | grep -E 'SHA256:' | head -n1 | sed 's/^[[:space:]]*//')"
-              [ -n "$OWNER" ] && echo "  - \`$OWNER\`"
-              [ -n "$SHA1" ] && echo "  - \`$SHA1\`"
-              [ -n "$SHA256" ] && echo "  - \`$SHA256\`"
-            done
-            echo ""
-            if [ "$HAS_RELEASE_KEYSTORE" != "true" ] && [ "$HAS_DEBUG_KEYSTORE" != "true" ]; then
-              echo "> **WARNING (Ephemeral Debug Keystore):** No persistent keystore secret is configured. GitHub Actions generated a temporary debug keystore for this run only—its SHA-1/SHA-256 will change on the next build. For permanent Google Sign-In, upload your existing release keystore to GitHub Secrets (\`ANDROID_KEYSTORE_BASE64\`, \`ANDROID_KEYSTORE_PASSWORD\`, \`ANDROID_KEY_ALIAS\`, \`ANDROID_KEY_PASSWORD\`) and install \`VIBE-release.apk\`."
-            else
-              echo "> Register the **SHA-1** and **SHA-256** fingerprints of the exact APK you install under **Firebase Console → Project Settings → Your apps → Android (\`com.vibe.messaging\`)**."
+            if [ -f "artifacts/${VIBE_RELEASE_LABEL}.apk" ]; then
+              SIZE="$(du -h "artifacts/${VIBE_RELEASE_LABEL}.apk" | cut -f1)"
+              echo "- **Release File:** \`${VIBE_RELEASE_LABEL}.apk\` (${SIZE})"
+              echo "- **App Name (visible to users):** \`VIBE\`"
+              echo "- **Version:** \`${VIBE_VERSION_NAME}\` (code \`${VIBE_VERSION_CODE}\`)"
+              echo "- **Package:** \`com.vibe.messaging\`"
             fi
           } >> "$GITHUB_STEP_SUMMARY"
           cat "$GITHUB_STEP_SUMMARY"
+
 
