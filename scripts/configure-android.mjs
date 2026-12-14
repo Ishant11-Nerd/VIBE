@@ -169,7 +169,11 @@ import android.app.PendingIntent;
 import android.content.ComponentName;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
+import android.content.pm.Signature;
+import android.content.pm.SigningInfo;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Color;
@@ -207,7 +211,9 @@ import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.util.LinkedHashMap;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -581,6 +587,71 @@ ${aliasMapInit}
             presenceUid = null;
             presenceIdToken = null;
         }
+
+        @JavascriptInterface
+        public String getApkSigningInfo() {
+            return buildApkSigningInfoJson().toString();
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private byte[] getInstalledApkCertBytes() {
+        try {
+            PackageManager pm = getApplicationContext().getPackageManager();
+            String pkg = getApplicationContext().getPackageName();
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                PackageInfo info = pm.getPackageInfo(pkg, PackageManager.GET_SIGNING_CERTIFICATES);
+                SigningInfo signingInfo = info.signingInfo;
+                if (signingInfo != null) {
+                    Signature[] sigs = signingInfo.hasMultipleSigners()
+                        ? signingInfo.getApkContentsSigners()
+                        : signingInfo.getSigningCertificateHistory();
+                    if (sigs != null && sigs.length > 0) {
+                        return sigs[0].toByteArray();
+                    }
+                }
+            } else {
+                PackageInfo info = pm.getPackageInfo(pkg, PackageManager.GET_SIGNATURES);
+                if (info.signatures != null && info.signatures.length > 0) {
+                    return info.signatures[0].toByteArray();
+                }
+            }
+        } catch (Exception ignored) {
+            // Unable to inspect package signing certificate
+        }
+        return null;
+    }
+
+    private static String computeCertDigest(final byte[] certBytes, final String algorithm) {
+        if (certBytes == null || certBytes.length == 0) return "";
+        try {
+            MessageDigest md = MessageDigest.getInstance(algorithm);
+            byte[] digest = md.digest(certBytes);
+            StringBuilder sb = new StringBuilder(digest.length * 3);
+            for (int i = 0; i < digest.length; i++) {
+                if (i > 0) sb.append(':');
+                sb.append(String.format(Locale.US, "%02X", digest[i] & 0xFF));
+            }
+            return sb.toString();
+        } catch (Exception ignored) {
+            return "";
+        }
+    }
+
+    private JSONObject buildApkSigningInfoJson() {
+        JSONObject info = new JSONObject();
+        try {
+            String pkg = getApplicationContext().getPackageName();
+            boolean isDebug = (getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0;
+            byte[] certBytes = getInstalledApkCertBytes();
+            info.put("packageName", pkg);
+            info.put("buildType", isDebug ? "debug" : "release");
+            info.put("sha1", computeCertDigest(certBytes, "SHA-1"));
+            info.put("sha256", computeCertDigest(certBytes, "SHA-256"));
+        } catch (Exception ignored) {
+            // ignore serialization failure
+        }
+        return info;
     }
 
     private void deliverGoogleResult(final String idToken, final String errorCode, final String errorMessage) {
@@ -589,6 +660,13 @@ ${aliasMapInit}
             if (idToken != null) obj.put("idToken", idToken);
             if (errorCode != null) obj.put("errorCode", errorCode);
             if (errorMessage != null) obj.put("errorMessage", errorMessage);
+            if ("sha1_not_configured".equals(errorCode)) {
+                JSONObject signing = buildApkSigningInfoJson();
+                obj.put("packageName", signing.optString("packageName", ""));
+                obj.put("buildType", signing.optString("buildType", ""));
+                obj.put("sha1", signing.optString("sha1", ""));
+                obj.put("sha256", signing.optString("sha256", ""));
+            }
             String serialized = obj.toString();
             synchronized (authLock) {
                 pendingGoogleResultJson = serialized;
@@ -1306,9 +1384,75 @@ function patchBuildGradle() {
   console.log(`✓ Configured android/app/build.gradle (v${versionName}, code ${versionCode}, Credential Manager enabled)`);
 }
 
+// 6. Verify google-services.json alignment if present (never fabricates or alters project config)
+function verifyGoogleServicesJson() {
+  const gsPath = path.join(appDir, 'google-services.json');
+  const expectedConfigPath = path.join(rootDir, 'firebase-applet-config.json');
+  let expectedProjectId = 'deep-collective-b6t0w';
+  let expectedWebClientId = '';
+  try {
+    const cfg = JSON.parse(fs.readFileSync(expectedConfigPath, 'utf8'));
+    if (cfg.projectId) expectedProjectId = cfg.projectId;
+    if (cfg.oAuthClientId) expectedWebClientId = cfg.oAuthClientId;
+  } catch {
+    // Use default expected project ID
+  }
+
+  if (!fs.existsSync(gsPath)) {
+    console.log(
+      `ℹ No android/app/google-services.json bundled (optional for Credential Manager, required if adding FCM). Make sure com.vibe.messaging + APK SHA-1/SHA-256 are registered in Firebase project "${expectedProjectId}".`
+    );
+    return;
+  }
+
+  try {
+    const gs = JSON.parse(fs.readFileSync(gsPath, 'utf8'));
+    const actualProjectId = gs?.project_info?.project_id || '';
+    if (actualProjectId !== expectedProjectId) {
+      console.warn(
+        `⚠ google-services.json project_id mismatch: found "${actualProjectId}", expected "${expectedProjectId}". Download a fresh google-services.json from Firebase project "${expectedProjectId}".`
+      );
+    }
+    const clients = Array.isArray(gs?.client) ? gs.client : [];
+    const vibeClient = clients.find(
+      (c) => c?.client_info?.android_client_info?.package_name === 'com.vibe.messaging'
+    );
+    if (!vibeClient) {
+      console.warn(
+        '⚠ google-services.json does not contain an Android app entry for package "com.vibe.messaging".'
+      );
+      return;
+    }
+    const oauthClients = Array.isArray(vibeClient.oauth_client) ? vibeClient.oauth_client : [];
+    const androidOauthHashes = oauthClients
+      .filter((o) => o?.client_type === 1 && o?.android_info?.certificate_hash)
+      .map((o) => String(o.android_info.certificate_hash).toLowerCase());
+    const webClientIds = oauthClients
+      .filter((o) => o?.client_type === 3 && o?.client_id)
+      .map((o) => String(o.client_id));
+
+    console.log(
+      `✓ Verified google-services.json for project "${actualProjectId}" & package "com.vibe.messaging" (${androidOauthHashes.length} Android SHA-1 OAuth client(s), ${webClientIds.length} Web OAuth client(s))`
+    );
+    if (androidOauthHashes.length === 0) {
+      console.warn(
+        '⚠ google-services.json has 0 Android OAuth clients (client_type=1). Add SHA-1 & SHA-256 in Firebase Console and re-download google-services.json.'
+      );
+    }
+    if (expectedWebClientId && !webClientIds.includes(expectedWebClientId)) {
+      console.warn(
+        `⚠ Web OAuth client "${expectedWebClientId}" from firebase-applet-config.json was not listed inside google-services.json oauth_client.`
+      );
+    }
+  } catch (err) {
+    console.warn(`⚠ Could not parse android/app/google-services.json: ${err.message}`);
+  }
+}
+
 patchManifest();
 patchMainActivity();
 copyLauncherIcons();
 patchColorsXml();
 patchBuildGradle();
+verifyGoogleServicesJson();
 console.log('✓ Android project configuration complete.');

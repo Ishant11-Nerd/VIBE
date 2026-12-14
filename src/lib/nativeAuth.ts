@@ -6,10 +6,21 @@ const STATE_STORAGE_KEY = 'vibe_native_auth_state';
 
 let memoryAuthState = '';
 
+export interface ApkSigningInfo {
+  packageName: string;
+  buildType: 'debug' | 'release' | string;
+  sha1: string;
+  sha256: string;
+}
+
 export interface NativeGoogleResult {
   idToken?: string;
   errorCode?: string;
   errorMessage?: string;
+  packageName?: string;
+  buildType?: string;
+  sha1?: string;
+  sha256?: string;
 }
 
 export interface NativeCallActionPayload {
@@ -20,6 +31,7 @@ export interface NativeCallActionPayload {
 interface VibeAndroidBridgeApi {
   startNativeGoogleSignIn?: (webClientId: string, preferredWebOrigin: string, state: string) => void;
   consumePendingGoogleResult?: () => string;
+  getApkSigningInfo?: () => string;
   startGoogleAuth?: (state: string, preferredOrigin: string) => void;
   openAuthUrl?: (url: string) => void;
   consumePendingAuthFragment?: () => string;
@@ -257,3 +269,24 @@ export function consumePendingNativeCallAction(): NativeCallActionPayload | null
   }
   return null;
 }
+
+export function getNativeApkSigningInfo(): ApkSigningInfo | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.VibeAndroidBridge?.getApkSigningInfo?.();
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<ApkSigningInfo>;
+    if (parsed && (parsed.sha1 || parsed.sha256)) {
+      return {
+        packageName: parsed.packageName || 'com.vibe.messaging',
+        buildType: parsed.buildType || 'unknown',
+        sha1: parsed.sha1 || '',
+        sha256: parsed.sha256 || '',
+      };
+    }
+  } catch {
+    // ignore
+  }
+  return null;
+}
+

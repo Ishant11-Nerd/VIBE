@@ -18,6 +18,7 @@ import {
   Camera,
   Check,
   CheckCircle2,
+  Copy,
   ExternalLink,
   Eye,
   EyeOff,
@@ -42,10 +43,12 @@ import {
 import { auth, googleProvider } from '../../lib/firebase';
 import { compressImage, uploadMediaToStorage, useResolvedMediaUrl } from '../../lib/media';
 import {
+  ApkSigningInfo,
   buildApkAuthCallbackUrl,
   completeNativeGoogleSignIn,
   consumePendingNativeAuthHash,
   consumePendingNativeGoogleResult,
+  getNativeApkSigningInfo,
   isNativeAndroidApp,
   signInWithNativeGoogleIdToken,
   startNativeGoogleSignIn,
@@ -233,6 +236,7 @@ export const AuthOnboarding: React.FC = () => {
   const isBusy = busyAction !== null;
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [infoMsg, setInfoMsg] = useState<string | null>(null);
+  const [apkCertDiagnostic, setApkCertDiagnostic] = useState<ApkSigningInfo | null>(null);
   const [resetCooldown, setResetCooldown] = useState(0);
   const [verifyCooldown, setVerifyCooldown] = useState(0);
   const nativeAuthInFlightRef = useRef(false);
@@ -319,12 +323,28 @@ export const AuthOnboarding: React.FC = () => {
       // are never misreported as user cancellations even on older APK builds
       setBusyAction(null);
       setInfoMsg(null);
+      const extractSigningInfo = (): ApkSigningInfo | null => {
+        if (result.sha1 || result.sha256) {
+          return {
+            packageName: result.packageName || 'com.vibe.messaging',
+            buildType: result.buildType || 'unknown',
+            sha1: result.sha1 || '',
+            sha256: result.sha256 || '',
+          };
+        }
+        return getNativeApkSigningInfo();
+      };
+
       if (result.errorCode === 'cancelled') {
         const reclassified = classifyNativeGoogleError('cancellation', result.errorMessage || '');
+        setApkCertDiagnostic(
+          reclassified.code === 'sha1_not_configured' ? extractSigningInfo() : null
+        );
         setErrorMsg(reclassified.message);
         return;
       }
       if (result.errorCode === 'sha1_not_configured' && result.errorMessage) {
+        setApkCertDiagnostic(extractSigningInfo());
         setErrorMsg(result.errorMessage);
         return;
       }
@@ -332,6 +352,9 @@ export const AuthOnboarding: React.FC = () => {
         const reclassified = classifyNativeGoogleError(
           result.errorCode || '',
           result.errorMessage || ''
+        );
+        setApkCertDiagnostic(
+          reclassified.code === 'sha1_not_configured' ? extractSigningInfo() : null
         );
         setErrorMsg(
           reclassified.code === 'auth_failed' && result.errorMessage
@@ -401,6 +424,7 @@ export const AuthOnboarding: React.FC = () => {
     if (isBusy) return;
     setErrorMsg(null);
     setInfoMsg(null);
+    setApkCertDiagnostic(null);
 
     const emailValidation = validateEmail(email);
     if (!emailValidation.valid) {
@@ -477,6 +501,7 @@ export const AuthOnboarding: React.FC = () => {
     if (isBusy) return;
     setErrorMsg(null);
     setInfoMsg(null);
+    setApkCertDiagnostic(null);
     if (isNativeAndroidApp()) {
       setBusyAction('google');
       const { launched, mode } = startNativeGoogleSignIn();
@@ -1051,6 +1076,7 @@ export const AuthOnboarding: React.FC = () => {
                   setAuthMode('signin');
                   setErrorMsg(null);
                   setInfoMsg(null);
+                  setApkCertDiagnostic(null);
                 }}
                 className={`h-9 rounded-lg text-xs font-semibold transition cursor-pointer ${
                   authMode === 'signin'
@@ -1067,6 +1093,7 @@ export const AuthOnboarding: React.FC = () => {
                   setAuthMode('signup');
                   setErrorMsg(null);
                   setInfoMsg(null);
+                  setApkCertDiagnostic(null);
                 }}
                 className={`h-9 rounded-lg text-xs font-semibold transition cursor-pointer ${
                   authMode === 'signup'
@@ -1337,10 +1364,56 @@ export const AuthOnboarding: React.FC = () => {
           {errorMsg && (
             <div
               role="alert"
-              className="mt-4 rounded-xl p-3.5 text-xs bg-rose-500/10 text-rose-600 dark:text-rose-400 flex items-start gap-2 leading-relaxed"
+              className="mt-4 rounded-xl p-3.5 text-xs bg-rose-500/10 text-rose-600 dark:text-rose-400 space-y-2.5 leading-relaxed"
             >
-              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-              <span>{errorMsg}</span>
+              <div className="flex items-start gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>{errorMsg}</span>
+              </div>
+              {apkCertDiagnostic && (apkCertDiagnostic.sha1 || apkCertDiagnostic.sha256) && (
+                <div className="rounded-lg bg-black/5 dark:bg-white/5 border border-rose-500/20 p-2.5 space-y-1.5 text-[11px] text-[var(--vibe-text)]">
+                  <div className="flex items-center justify-between gap-2 font-semibold">
+                    <span>Installed APK Certificate ({apkCertDiagnostic.packageName})</span>
+                    <span className="uppercase text-[10px] opacity-80">
+                      {apkCertDiagnostic.buildType}
+                    </span>
+                  </div>
+                  {apkCertDiagnostic.sha1 && (
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-mono break-all text-[10px]">
+                        SHA-1: {apkCertDiagnostic.sha1}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void navigator.clipboard?.writeText(apkCertDiagnostic.sha1);
+                          notify('SHA-1 copied', 'success');
+                        }}
+                        className="shrink-0 px-2 py-1 rounded-md border border-[var(--vibe-border)] bg-[var(--vibe-surface)] text-[10px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <Copy className="w-3 h-3" /> Copy
+                      </button>
+                    </div>
+                  )}
+                  {apkCertDiagnostic.sha256 && (
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-mono break-all text-[10px]">
+                        SHA-256: {apkCertDiagnostic.sha256}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void navigator.clipboard?.writeText(apkCertDiagnostic.sha256);
+                          notify('SHA-256 copied', 'success');
+                        }}
+                        className="shrink-0 px-2 py-1 rounded-md border border-[var(--vibe-border)] bg-[var(--vibe-surface)] text-[10px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <Copy className="w-3 h-3" /> Copy
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           )}
           {infoMsg && (

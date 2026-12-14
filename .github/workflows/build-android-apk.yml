@@ -173,23 +173,41 @@ jobs:
           fi
 
       - name: Write download & signing fingerprint summary
+        env:
+          HAS_RELEASE_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
+          HAS_DEBUG_KEYSTORE: ${{ secrets.ANDROID_DEBUG_KEYSTORE_BASE64 != '' }}
         run: |
           {
             echo "### VIBE Android APK Built Successfully"
             echo "Download **VIBE-Android-APK-${{ github.run_number }}** from the **Artifacts** section below."
             echo ""
-            echo "#### APK Signing Fingerprints (for Firebase Console → Android app \`com.vibe.messaging\`)"
+            echo "#### APK Signing Certificates & Fingerprints (Package: \`com.vibe.messaging\`)"
             for apk in artifacts/*.apk; do
               [ -f "$apk" ] || continue
-              echo "- **$(basename "$apk")** ($(du -h "$apk" | cut -f1))"
+              NAME="$(basename "$apk")"
+              SIZE="$(du -h "$apk" | cut -f1)"
+              if [[ "$NAME" == *"release"* ]]; then
+                SIGN_MODE="Persistent Release Keystore (\`ANDROID_KEYSTORE_BASE64\`)"
+              elif [ "$HAS_DEBUG_KEYSTORE" = "true" ]; then
+                SIGN_MODE="Persistent Debug Keystore (\`ANDROID_DEBUG_KEYSTORE_BASE64\`)"
+              else
+                SIGN_MODE="Ephemeral CI Debug Keystore (NEW SHA-1 generated on every build!)"
+              fi
+              echo "- **${NAME}** (${SIZE}) — ${SIGN_MODE}"
               CERT_INFO="$(keytool -printcert -jarfile "$apk" 2>/dev/null || true)"
+              OWNER="$(echo "$CERT_INFO" | grep -E 'Owner:' | head -n1 | sed 's/^[[:space:]]*//')"
               SHA1="$(echo "$CERT_INFO" | grep -E 'SHA1:' | head -n1 | sed 's/^[[:space:]]*//')"
               SHA256="$(echo "$CERT_INFO" | grep -E 'SHA256:' | head -n1 | sed 's/^[[:space:]]*//')"
+              [ -n "$OWNER" ] && echo "  - \`$OWNER\`"
               [ -n "$SHA1" ] && echo "  - \`$SHA1\`"
               [ -n "$SHA256" ] && echo "  - \`$SHA256\`"
             done
             echo ""
-            echo "> **Important for Google Sign-In:** Register the SHA-1 & SHA-256 above under Firebase Console → Project Settings → Your apps → Android (\`com.vibe.messaging\`). To keep the fingerprint identical across future builds, configure \`ANDROID_KEYSTORE_BASE64\` (release) or \`ANDROID_DEBUG_KEYSTORE_BASE64\` (debug) in GitHub Repository Secrets."
+            if [ "$HAS_RELEASE_KEYSTORE" != "true" ] && [ "$HAS_DEBUG_KEYSTORE" != "true" ]; then
+              echo "> **WARNING (Ephemeral Debug Keystore):** No persistent keystore secret is configured. GitHub Actions generated a temporary debug keystore for this run only—its SHA-1/SHA-256 will change on the next build. For permanent Google Sign-In, upload your existing release keystore to GitHub Secrets (\`ANDROID_KEYSTORE_BASE64\`, \`ANDROID_KEYSTORE_PASSWORD\`, \`ANDROID_KEY_ALIAS\`, \`ANDROID_KEY_PASSWORD\`) and install \`VIBE-release.apk\`."
+            else
+              echo "> Register the **SHA-1** and **SHA-256** fingerprints of the exact APK you install under **Firebase Console → Project Settings → Your apps → Android (\`com.vibe.messaging\`)**."
+            fi
           } >> "$GITHUB_STEP_SUMMARY"
           cat "$GITHUB_STEP_SUMMARY"
 
