@@ -7,7 +7,7 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::process::Command;
 use tauri::{Emitter, Manager, WebviewWindow};
-use url::Url;
+use reqwest::Url;
 
 const TRUSTED_RELEASE_PREFIX: &str = "https://github.com/Ishant11-Nerd/VIBE/releases/download/";
 

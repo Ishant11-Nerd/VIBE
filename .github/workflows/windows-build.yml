@@ -1,0 +1,154 @@
+name: Build VIBE Windows Installer
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Semantic version for the Windows installer (leave blank to use version.json, e.g. 1.0.0)"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  build-windows-nsis:
+    name: Build VIBE Windows NSIS Installer (.exe)
+    runs-on: windows-latest
+    timeout-minutes: 35
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+
+      - name: Set up Rust stable toolchain (MSVC)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "./src-tauri -> target"
+
+      - name: Ensure NSIS (makensis) is installed
+        shell: pwsh
+        run: |
+          if (-not (Get-Command makensis -ErrorAction SilentlyContinue)) {
+            $nsisDefault = "C:\Program Files (x86)\NSIS"
+            if (Test-Path "$nsisDefault\makensis.exe") {
+              "$nsisDefault" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+            } else {
+              choco install nsis -y
+              "$nsisDefault" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+            }
+          }
+          Write-Host "NSIS verified."
+
+      - name: Install Node.js dependencies
+        shell: pwsh
+        run: |
+          if (Test-Path package-lock.json) {
+            npm ci --legacy-peer-deps --no-audit --no-fund
+          } else {
+            npm install --legacy-peer-deps --no-audit --no-fund
+          }
+
+      - name: Resolve version and sync manifests
+        shell: pwsh
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          $versionJson = Get-Content -Raw "version.json" | ConvertFrom-Json
+          $rawVersion = if ([string]::IsNullOrWhiteSpace($env:INPUT_VERSION)) {
+            $versionJson.versionName
+          } else {
+            $env:INPUT_VERSION.Trim()
+          }
+          $cleanVersion = $rawVersion -replace '^[vV]', ''
+          if ($cleanVersion -notmatch '^\d+\.\d+\.\d+$') {
+            Write-Error "Invalid semantic version '$rawVersion'. Expected format: MAJOR.MINOR.PATCH (for example 1.0.0)."
+            exit 1
+          }
+
+          $parts = $cleanVersion.Split('.')
+          $versionCode = [int]$parts[0] * 10000 + [int]$parts[1] * 100 + [int]$parts[2]
+          if ($versionCode -lt $versionJson.versionCode) {
+            $versionCode = $versionJson.versionCode
+          }
+
+          node scripts/sync-version.mjs "$cleanVersion" "$versionCode"
+
+          "VIBE_VERSION=$cleanVersion" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          Write-Host "Building VIBE Windows Desktop Installer v$cleanVersion (Firebase project intact, NSIS target)"
+
+      - name: Run TypeScript check and updater verification tests
+        shell: pwsh
+        run: |
+          npm run lint
+          npm run test:updater
+
+      - name: Build VIBE Windows NSIS Installer (.exe)
+        shell: pwsh
+        run: npx --yes @tauri-apps/cli@2 build --bundles nsis --verbose
+
+      - name: Stage Windows installer and generate SHA256SUMS.txt
+        shell: pwsh
+        run: |
+          $nsisDir = "src-tauri\target\release\bundle\nsis"
+          $installer = Get-ChildItem -Path $nsisDir -Filter "*.exe" | Select-Object -First 1
+          if (-not $installer) {
+            Write-Error "Expected NSIS .exe installer was not found in $nsisDir."
+            exit 1
+          }
+
+          New-Item -ItemType Directory -Force -Path "artifacts" | Out-Null
+          $outName = "VIBE-v$($env:VIBE_VERSION)-windows-setup.exe"
+          $outPath = Join-Path "artifacts" $outName
+          Copy-Item -Path $installer.FullName -Destination $outPath -Force
+
+          $hash = (Get-FileHash -Path $outPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          $sumLine = "$hash  $outName`n"
+          $utf8NoBom = New-Object System.Text.UTF8Encoding $false
+          $sumPath = Join-Path (Resolve-Path "artifacts").Path "SHA256SUMS.txt"
+          [System.IO.File]::WriteAllText($sumPath, $sumLine, $utf8NoBom)
+
+          $sizeMb = [Math]::Round((Get-Item $outPath).Length / 1MB, 2)
+          Write-Host "Built: $outName ($sizeMb MB)"
+          Write-Host "SHA-256: $hash"
+
+          "VIBE_WIN_FILE=$outName" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "VIBE_WIN_SHA256=$hash" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "VIBE_WIN_SIZE_MB=$sizeMb" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Upload Windows installer and SHA256SUMS.txt artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: vibe-windows-v${{ env.VIBE_VERSION }}
+          path: |
+            artifacts/VIBE-v${{ env.VIBE_VERSION }}-windows-setup.exe
+            artifacts/SHA256SUMS.txt
+          retention-days: 30
+          if-no-files-found: error
+
+      - name: Write build summary
+        shell: pwsh
+        run: |
+          $bt = [char]96
+          $lines = @(
+            "### VIBE Windows Desktop Installer Built Successfully",
+            "",
+            "- **Installer:** $bt$($env:VIBE_WIN_FILE)$bt ($($env:VIBE_WIN_SIZE_MB) MB)",
+            "- **Checksum File:** ${bt}SHA256SUMS.txt${bt}",
+            "- **SHA-256:** $bt$($env:VIBE_WIN_SHA256)$bt",
+            "- **Version:** ${bt}v$($env:VIBE_VERSION)${bt}",
+            "- **Packaging:** Tauri v2 + NSIS (${bt}currentUser${bt}, LZMA)",
+            "",
+            "> Download the **vibe-windows-v$($env:VIBE_VERSION)** artifact below, unzip it, and attach $bt$($env:VIBE_WIN_FILE)$bt (and add its SHA-256 line to your release checksums) to your existing GitHub Release ${bt}v$($env:VIBE_VERSION)${bt} without touching the existing Android APK."
+          )
+          ($lines -join "`n") + "`n" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
