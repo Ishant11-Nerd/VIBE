@@ -4,13 +4,11 @@ import {
   BellOff,
   Bookmark,
   Heart,
-  Moon,
   MoreVertical,
   Pin,
   Plus,
   Search,
   Star,
-  Sun,
   Trash2,
   Users,
 } from 'lucide-react';
@@ -51,7 +49,6 @@ export const ConversationList: React.FC<ConversationListProps> = ({
     statuses,
     activeThemeId,
     colorMode,
-    toggleColorMode,
     notify,
   } = useVibe();
 
@@ -60,6 +57,7 @@ export const ConversationList: React.FC<ConversationListProps> = ({
   const [actionConv, setActionConv] = useState<Conversation | null>(null);
 
   const blockedIds = settings?.blockedUserIds || [];
+  const homeEffectsEnabled = settings?.homeEffectsEnabled !== false;
   const decorMeta = THEME_DECOR_META[activeThemeId] || THEME_DECOR_META.default;
   const hour = new Date().getHours();
   const greeting = hour < 12 ? 'Good morning' : hour < 18 ? 'Good afternoon' : 'Good evening';
@@ -146,14 +144,21 @@ export const ConversationList: React.FC<ConversationListProps> = ({
   const actionMeta = actionConv ? memberStates[actionConv.id] : undefined;
 
   return (
-    <div className="h-full flex flex-col bg-[var(--vibe-surface)] border-r border-[var(--vibe-border)]">
+    <div
+      className="h-full flex flex-col border-r border-[var(--vibe-border)]"
+      style={{ backgroundColor: 'var(--vibe-surface)' }}
+    >
       {/* Theme-Decorated Homescreen Header + Story Strip */}
-      <div className="relative overflow-hidden shrink-0 border-b border-[var(--vibe-border)]/70">
+      <div
+        className="relative overflow-hidden shrink-0 border-b border-[var(--vibe-border)]/70"
+        style={{ backgroundColor: 'var(--vibe-header-bg)', color: 'var(--vibe-header-text)' }}
+      >
         <ThemeDecorations
           themeId={activeThemeId}
           mode={colorMode}
           variant="header"
           floatingHeartsEnabled={settings?.floatingHeartsEnabled !== false}
+          effectsEnabled={homeEffectsEnabled}
         />
 
         {/* Header (Safe-Area Aware for iOS & Android) */}
@@ -167,24 +172,12 @@ export const ConversationList: React.FC<ConversationListProps> = ({
                 <h1 className="text-xl font-extrabold font-display tracking-tight truncate leading-tight">
                   Chats
                 </h1>
-                <p className="text-[11px] text-[var(--vibe-text-muted)] truncate">
+                <p className="text-[11px] opacity-75 truncate">
                   {greetingName ? `${greeting}, ${greetingName}` : greeting}
                 </p>
               </div>
             </div>
             <div className="flex items-center gap-1 shrink-0">
-              <button
-                onClick={() => void toggleColorMode()}
-                className="min-w-[44px] min-h-[44px] rounded-xl active:scale-95 hover:bg-[var(--vibe-surface-elevated)]/80 flex items-center justify-center transition cursor-pointer"
-                title={colorMode === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
-                aria-label={colorMode === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
-              >
-                {colorMode === 'dark' ? (
-                  <Sun className="w-[18px] h-[18px] text-amber-300" />
-                ) : (
-                  <Moon className="w-[18px] h-[18px]" />
-                )}
-              </button>
               <button
                 onClick={onOpenStarred}
                 className="min-w-[44px] min-h-[44px] rounded-xl active:scale-95 hover:bg-[var(--vibe-surface-elevated)]/80 flex items-center justify-center transition cursor-pointer"
@@ -196,7 +189,7 @@ export const ConversationList: React.FC<ConversationListProps> = ({
               <button
                 onClick={onOpenNewGroup}
                 className="min-h-[40px] px-3 rounded-xl text-xs font-semibold flex items-center gap-1.5 active:scale-95 transition hover:opacity-90 cursor-pointer"
-                style={{ backgroundColor: 'var(--vibe-accent-soft)', color: 'var(--vibe-accent)' }}
+                style={{ backgroundColor: 'var(--vibe-button-bg)', color: 'var(--vibe-button-text)' }}
                 title="Create group chat"
               >
                 <Users className="w-4 h-4" />
@@ -216,20 +209,21 @@ export const ConversationList: React.FC<ConversationListProps> = ({
               <div className="relative p-[4px]">
                 <Avatar src={profile?.photoURL} name={profile?.displayName || 'You'} size="md" />
                 <span
-                  className="absolute bottom-0.5 right-0.5 w-5 h-5 rounded-full flex items-center justify-center ring-2 ring-[var(--vibe-surface)]"
-                  style={{ backgroundColor: 'var(--vibe-accent)', color: 'var(--vibe-accent-text)' }}
+                  className="absolute bottom-0.5 right-0.5 w-5 h-5 rounded-full flex items-center justify-center ring-2 ring-[var(--vibe-header-bg)]"
+                  style={{ backgroundColor: 'var(--vibe-button-bg)', color: 'var(--vibe-button-text)' }}
                 >
                   <Plus className="w-3 h-3" />
                 </span>
               </div>
-              <span className="w-full text-[11px] font-medium leading-[1.2] text-center text-[var(--vibe-text-muted)] line-clamp-2 break-words">
+              <span className="w-full text-[11px] font-medium leading-[1.2] text-center opacity-75 line-clamp-2 break-words">
                 Your story
               </span>
             </button>
 
             {latestStatusesByAuthor.map((st) => {
-              const seen = profile ? st.viewedBy?.includes(profile.uid) : false;
-              const authorLabel = st.authorId === profile?.uid ? 'My update' : st.authorName;
+              const isOwnStatus = st.authorId === profile?.uid;
+              const seen = isOwnStatus || (profile ? Boolean(st.viewedBy?.includes(profile.uid)) : false);
+              const authorLabel = isOwnStatus ? 'My update' : st.authorName;
               return (
                 <button
                   key={st.id}
@@ -238,12 +232,17 @@ export const ConversationList: React.FC<ConversationListProps> = ({
                   title={authorLabel}
                 >
                   <div
-                    className="p-[2px] rounded-full"
+                    className={`p-[2px] rounded-full ${
+                      !seen && homeEffectsEnabled ? 'animate-vibe-ring-pulse' : ''
+                    }`}
                     style={{
                       background: seen ? 'var(--vibe-border)' : decorMeta.storyGradient,
                     }}
                   >
-                    <div className="p-[2px] rounded-full bg-[var(--vibe-surface)]">
+                    <div
+                      className="p-[2px] rounded-full"
+                      style={{ backgroundColor: 'var(--vibe-header-bg)' }}
+                    >
                       <Avatar src={st.authorPhotoURL} name={st.authorName} size="md" />
                     </div>
                   </div>
@@ -260,13 +259,17 @@ export const ConversationList: React.FC<ConversationListProps> = ({
       {/* Search & Filter Tabs */}
       <div className="px-4 pt-3 pb-3 space-y-2.5 shrink-0">
         <div className="relative">
-          <Search className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-[var(--vibe-text-muted)]" />
+          <Search
+            className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2"
+            style={{ color: 'var(--vibe-icon)' }}
+          />
           <input
             type="text"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder="Search conversations"
-            className="w-full h-11 pl-10 pr-3 rounded-xl bg-[var(--vibe-surface-elevated)] text-base sm:text-sm placeholder:text-[var(--vibe-text-muted)] focus:outline-none focus:ring-2 focus:ring-[var(--vibe-accent)]"
+            className="w-full h-11 pl-10 pr-3 rounded-xl text-base sm:text-sm placeholder:text-[var(--vibe-text-muted)] focus:outline-none focus:ring-2 focus:ring-[var(--vibe-accent)]"
+            style={{ backgroundColor: 'var(--vibe-input-bg)', color: 'var(--vibe-input-text)' }}
           />
         </div>
 
@@ -277,7 +280,7 @@ export const ConversationList: React.FC<ConversationListProps> = ({
               onClick={() => setFilter(tab)}
               className={`flex-1 min-h-[36px] text-xs font-semibold rounded-lg capitalize transition cursor-pointer whitespace-nowrap ${
                 filter === tab
-                  ? 'bg-[var(--vibe-surface)] text-[var(--vibe-text)] shadow-xs'
+                  ? 'bg-[var(--vibe-card-bg)] text-[var(--vibe-text)] shadow-xs'
                   : 'text-[var(--vibe-text-muted)] hover:text-[var(--vibe-text)]'
               }`}
             >
@@ -288,7 +291,7 @@ export const ConversationList: React.FC<ConversationListProps> = ({
       </div>
 
       {/* Conversations List */}
-      <div className="flex-1 overflow-y-auto touch-scroll px-2 pb-24 lg:pb-4 space-y-0.5">
+      <div className="flex-1 overflow-y-auto touch-scroll px-2 pb-24 lg:pb-4 space-y-1">
         {filteredConversations.length === 0 ? (
           <div className="px-6 py-12 text-center">
             <p className="text-sm font-semibold">
@@ -315,11 +318,12 @@ export const ConversationList: React.FC<ConversationListProps> = ({
             return (
               <div
                 key={conv.id}
-                className={`relative group rounded-2xl transition flex items-center ${
+                className={`relative group rounded-2xl transition-all duration-200 flex items-center ${
                   isSelected
-                    ? 'bg-[var(--vibe-accent-soft)]'
+                    ? 'bg-[var(--vibe-accent-soft)] ring-1 ring-[var(--vibe-accent)]/25'
                     : 'hover:bg-[var(--vibe-surface-elevated)] active:bg-[var(--vibe-surface-elevated)]'
-                }`}
+                } ${homeEffectsEnabled && !isSelected ? 'hover:translate-x-[2px]' : ''}`}
+                style={!isSelected ? { backgroundColor: 'var(--vibe-card-bg)' } : undefined}
               >
                 <button
                   onClick={() => onSelect(conv.id)}

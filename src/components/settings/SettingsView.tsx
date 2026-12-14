@@ -5,11 +5,16 @@ import {
   Bell,
   Camera,
   Check,
+  ChevronRight,
   HardDrive,
   Info,
   LogOut,
+  Monitor,
+  Moon,
+  Palette,
   Shield,
   Sparkles,
+  Sun,
   User as UserIcon,
   Volume2,
 } from 'lucide-react';
@@ -22,13 +27,20 @@ import {
   requestAppNotificationPermission,
   sendAppNotification,
 } from '../../lib/notifications';
+import { FONT_OPTIONS, FONT_SIZE_OPTIONS, VIBE_THEMES } from '../../lib/themes';
 import { updatePrivateSettings, updateUserProfileFields } from '../../lib/vibeService';
+import { ColorMode } from '../../types/vibe';
 import { Avatar } from '../common/Avatar';
 import { PWAInstallButton } from '../common/PWAInstallButton';
 import { useVibeLogoId, VIBE_LOGOS, VibeLogoId, VibeMark } from '../common/VibeLogo';
+import { ThemeStoreView } from '../themes/ThemeStoreView';
 
-export const SettingsView: React.FC = () => {
-  const { profile, settings, profilesCache, logout, notify } = useVibe();
+interface SettingsViewProps {
+  onSubViewChange?: (inSubView: boolean) => void;
+}
+
+export const SettingsView: React.FC<SettingsViewProps> = ({ onSubViewChange }) => {
+  const { profile, settings, profilesCache, colorMode, setColorMode, logout, notify } = useVibe();
 
   const [displayName, setDisplayName] = useState(profile?.displayName || '');
   const [bio, setBio] = useState(profile?.bio || '');
@@ -36,6 +48,23 @@ export const SettingsView: React.FC = () => {
   const [uploadingAvatar, setUploadingAvatar] = useState(false);
   const [notifPerm, setNotifPerm] = useState<AppNotificationStatus>(() => getNotificationStatus());
   const [activeLogoId, setActiveLogoId] = useVibeLogoId();
+  const [subView, setSubView] = useState<'root' | 'themes'>('root');
+
+  useEffect(() => {
+    onSubViewChange?.(subView !== 'root');
+    return () => onSubViewChange?.(false);
+  }, [subView, onSubViewChange]);
+
+  useEffect(() => {
+    const onSettingsBack = (e: Event) => {
+      if (subView !== 'root') {
+        e.preventDefault();
+        setSubView('root');
+      }
+    };
+    window.addEventListener('vibe-settings-back', onSettingsBack);
+    return () => window.removeEventListener('vibe-settings-back', onSettingsBack);
+  }, [subView]);
 
   useEffect(() => {
     const syncPerm = () => setNotifPerm(getNotificationStatus());
@@ -130,13 +159,23 @@ export const SettingsView: React.FC = () => {
   };
 
   const blockedIds = settings?.blockedUserIds || [];
+  const activeThemeName =
+    VIBE_THEMES.find((t) => t.id === (settings?.activeThemeId || 'default'))?.name || 'Default';
+  const activeFontLabel =
+    FONT_OPTIONS.find((f) => f.id === (settings?.fontFamily || 'jakarta'))?.label || 'Plus Jakarta Sans';
+  const activeSizeLabel =
+    FONT_SIZE_OPTIONS.find((s) => s.id === (settings?.fontSize || 'md'))?.label || 'Default';
+
+  if (subView === 'themes') {
+    return <ThemeStoreView onBack={() => setSubView('root')} />;
+  }
 
   return (
     <div className="h-full w-full overflow-y-auto overflow-x-hidden px-3.5 sm:px-8 py-5 sm:py-6 max-w-4xl mx-auto space-y-6 pb-24 lg:pb-8">
       <div>
         <h1 className="text-2xl font-bold font-display tracking-tight">Settings</h1>
         <p className="text-sm text-[var(--vibe-text-muted)] mt-1">
-          Account, app logo, privacy, notifications, and storage preferences.
+          Account, appearance &amp; themes, privacy, notifications, and storage preferences.
         </p>
       </div>
 
@@ -214,21 +253,90 @@ export const SettingsView: React.FC = () => {
         </form>
       </section>
 
-      {/* Chevron Art-Style App & Homescreen Icon Picker (15 Styles) */}
-      <section className="rounded-3xl p-4 sm:p-6 bg-[var(--vibe-surface)] border border-[var(--vibe-border)] space-y-4">
-        <div className="flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2 text-sm font-bold">
-            <Sparkles className="w-4 h-4 shrink-0" style={{ color: 'var(--vibe-accent)' }} />
-            <span>App &amp; Homescreen Icon</span>
-          </div>
-          <span className="text-xs font-medium text-[var(--vibe-text-muted)]">
-            {VIBE_LOGOS.length} Chevron styles
-          </span>
+      {/* Appearance & Personalization (Themes, Mode, Typography & App Icon) */}
+      <section className="rounded-3xl p-4 sm:p-6 bg-[var(--vibe-surface)] border border-[var(--vibe-border)] space-y-5">
+        <div className="flex items-center gap-2 text-sm font-bold">
+          <Palette className="w-4 h-4 shrink-0" style={{ color: 'var(--vibe-accent)' }} />
+          <span>Appearance &amp; Personalization</span>
         </div>
-        <p className="text-xs text-[var(--vibe-text-muted)] leading-relaxed">
-          Choose your favorite Chevron art style. Updates both the in-app logo and your Android
-          homescreen icon automatically.
-        </p>
+
+        {/* Themes & Studio Entry Row */}
+        <button
+          type="button"
+          onClick={() => setSubView('themes')}
+          className="w-full p-4 rounded-2xl border border-[var(--vibe-border)] bg-[var(--vibe-app-bg)] hover:border-[var(--vibe-accent)]/60 flex items-center justify-between gap-3 text-left transition active:scale-[0.99] cursor-pointer"
+        >
+          <div className="flex items-center gap-3 min-w-0">
+            <div
+              className="w-11 h-11 rounded-2xl flex items-center justify-center shrink-0"
+              style={{ backgroundColor: 'var(--vibe-accent-soft)', color: 'var(--vibe-accent)' }}
+            >
+              <Palette className="w-5 h-5" />
+            </div>
+            <div className="min-w-0">
+              <p className="text-sm font-bold">Themes</p>
+              <p className="text-xs text-[var(--vibe-text-muted)] truncate mt-0.5">
+                {activeThemeName} · {colorMode === 'system' ? 'System' : colorMode === 'dark' ? 'Dark' : 'Light'} · {activeFontLabel} ({activeSizeLabel})
+              </p>
+            </div>
+          </div>
+          <ChevronRight className="w-5 h-5 text-[var(--vibe-text-muted)] shrink-0" />
+        </button>
+
+        {/* Quick Light / Dark / System Mode Switch */}
+        <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+          <div>
+            <p className="text-sm font-semibold">Theme Mode</p>
+            <p className="text-xs text-[var(--vibe-text-muted)]">
+              Match your device automatically or pick Light / Dark
+            </p>
+          </div>
+          <div className="inline-flex p-1 rounded-xl bg-[var(--vibe-app-bg)] border border-[var(--vibe-border)]">
+            {(
+              [
+                { id: 'light', label: 'Light', Icon: Sun },
+                { id: 'dark', label: 'Dark', Icon: Moon },
+                { id: 'system', label: 'System', Icon: Monitor },
+              ] as { id: ColorMode; label: string; Icon: React.FC<{ className?: string }> }[]
+            ).map(({ id, label, Icon }) => {
+              const active = colorMode === id;
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => void setColorMode(id)}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer ${
+                    active ? 'shadow-xs' : 'text-[var(--vibe-text-muted)]'
+                  }`}
+                  style={
+                    active
+                      ? { backgroundColor: 'var(--vibe-button-bg)', color: 'var(--vibe-button-text)' }
+                      : undefined
+                  }
+                >
+                  <Icon className="w-3.5 h-3.5" />
+                  {label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Divider + App & Homescreen Icon Picker */}
+        <div className="pt-4 border-t border-[var(--vibe-border)] space-y-3">
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2 text-sm font-bold">
+              <Sparkles className="w-4 h-4 shrink-0" style={{ color: 'var(--vibe-accent)' }} />
+              <span>App &amp; Homescreen Icon</span>
+            </div>
+            <span className="text-xs font-medium text-[var(--vibe-text-muted)]">
+              {VIBE_LOGOS.length} Chevron styles
+            </span>
+          </div>
+          <p className="text-xs text-[var(--vibe-text-muted)] leading-relaxed">
+            Choose your favorite Chevron art style. Updates both the in-app logo and your Android
+            homescreen icon automatically.
+          </p>
 
         <div className="grid grid-cols-3 sm:grid-cols-5 gap-2.5">
           {VIBE_LOGOS.map((logo) => {
@@ -263,6 +371,7 @@ export const SettingsView: React.FC = () => {
               </button>
             );
           })}
+        </div>
         </div>
       </section>
 

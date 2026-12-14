@@ -4,6 +4,13 @@ interface NativeNotificationBridge {
   getNotificationPermissionStatus?: () => string;
   requestNotificationPermission?: () => void;
   showLocalNotification?: (title: string, body: string, channelType: string) => void;
+  showIncomingCallNotification?: (
+    callId: string,
+    callerName: string,
+    kind: string,
+    callerPhotoUrl: string
+  ) => void;
+  dismissIncomingCallNotification?: (callId: string) => void;
 }
 
 const PROMPT_DISMISSED_KEY = 'vibe_notif_prompt_dismissed';
@@ -111,6 +118,92 @@ export function sendAppNotification(params: {
     }
   }
   return false;
+}
+
+const activeWebCallNotifications = new Map<string, Notification>();
+
+export function showIncomingCallAlert(params: {
+  callId: string;
+  callerName: string;
+  kind: 'voice' | 'video';
+  callerPhotoURL?: string;
+}): boolean {
+  const androidBridge = getAndroidBridge();
+  if (androidBridge && typeof androidBridge.showIncomingCallNotification === 'function') {
+    try {
+      androidBridge.showIncomingCallNotification(
+        params.callId,
+        params.callerName || 'VIBE Contact',
+        params.kind,
+        params.callerPhotoURL || ''
+      );
+      return true;
+    } catch {
+      // Fallback below
+    }
+  }
+
+  if (
+    typeof window !== 'undefined' &&
+    typeof Notification !== 'undefined' &&
+    Notification.permission === 'granted'
+  ) {
+    try {
+      const existing = activeWebCallNotifications.get(params.callId);
+      existing?.close();
+      const notif = new Notification(
+        `Incoming ${params.kind === 'video' ? 'Video' : 'Voice'} Call`,
+        {
+          body: `${params.callerName || 'Someone'} is calling you on VIBE`,
+          icon: params.callerPhotoURL || '/pwa-192x192.png',
+          badge: '/pwa-192x192.png',
+          tag: `call_${params.callId}`,
+          requireInteraction: true,
+        }
+      );
+      notif.onclick = () => {
+        window.focus();
+        notif.close();
+      };
+      activeWebCallNotifications.set(params.callId, notif);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+export function dismissIncomingCallAlert(callId?: string): void {
+  const androidBridge = getAndroidBridge();
+  if (androidBridge && typeof androidBridge.dismissIncomingCallNotification === 'function') {
+    try {
+      androidBridge.dismissIncomingCallNotification(callId || '');
+    } catch {
+      // ignore bridge errors
+    }
+  }
+
+  if (callId) {
+    const existing = activeWebCallNotifications.get(callId);
+    if (existing) {
+      try {
+        existing.close();
+      } catch {
+        // ignore
+      }
+      activeWebCallNotifications.delete(callId);
+    }
+  } else {
+    activeWebCallNotifications.forEach((n) => {
+      try {
+        n.close();
+      } catch {
+        // ignore
+      }
+    });
+    activeWebCallNotifications.clear();
+  }
 }
 
 export function isNotificationPromptDismissed(): boolean {

@@ -89,6 +89,7 @@ jobs:
       - name: Prepare Capacitor Android project
         env:
           INPUT_VERSION_NAME: ${{ inputs.version_name }}
+          GOOGLE_SERVICES_B64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
         run: |
           export VIBE_VERSION_CODE="${GITHUB_RUN_NUMBER}"
           if [ -n "$INPUT_VERSION_NAME" ]; then
@@ -96,11 +97,15 @@ jobs:
           elif [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
             export VIBE_VERSION_NAME="${GITHUB_REF_NAME#v}"
           else
-            export VIBE_VERSION_NAME="1.0.${GITHUB_RUN_NUMBER}"
+            export VIBE_VERSION_NAME="1.1.${GITHUB_RUN_NUMBER}"
           fi
           rm -rf android
           npx cap add android
           npx cap sync android
+          if [ -n "$GOOGLE_SERVICES_B64" ]; then
+            echo "$GOOGLE_SERVICES_B64" | base64 --decode > android/app/google-services.json
+            echo "✓ Installed google-services.json from repository secret"
+          fi
           node scripts/configure-android.mjs
           chmod +x android/gradlew
 

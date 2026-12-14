@@ -1,12 +1,12 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { motion } from 'motion/react';
+import { doc, getDoc } from 'firebase/firestore';
 import {
   Bell,
   Bookmark,
   Heart,
   MessageCircle,
   Moon,
-  Palette,
   Settings as SettingsIcon,
   Sun,
   UserPlus,
@@ -16,9 +16,15 @@ import {
 import { useVibe } from './context/VibeContext';
 import { useMobileViewport } from './hooks/useMobileViewport';
 import { ApkGoogleAuthBridge, AuthOnboarding } from './components/auth/AuthOnboarding';
-import { isApkAuthBridgeMode } from './lib/nativeAuth';
+import { db } from './lib/firebase';
+import {
+  consumePendingNativeCallAction,
+  isApkAuthBridgeMode,
+  setAndroidCanGoBack,
+} from './lib/nativeAuth';
 import {
   AppNotificationStatus,
+  dismissIncomingCallAlert,
   getNotificationStatus,
   isNotificationPromptDismissed,
   markNotificationPromptDismissed,
@@ -45,16 +51,14 @@ import {
   StatusCreatorModal,
   StatusViewerModal,
 } from './components/status/StatusModals';
-import { ThemeStoreView } from './components/themes/ThemeStoreView';
 import { THEME_DECOR_META, ThemeDecorations } from './components/themes/ThemeDecorations';
 import { VIBE_THEMES } from './lib/themes';
 import { endCallSession } from './lib/webrtc';
-import { DailyStatus, NavTab } from './types/vibe';
+import { CallSession, DailyStatus, NavTab } from './types/vibe';
 
 const NAV_ITEMS: { id: NavTab; label: string; Icon: React.FC<{ className?: string }> }[] = [
   { id: 'chats', label: 'Chats', Icon: MessageCircle },
   { id: 'friends', label: 'Friends', Icon: Users },
-  { id: 'themes', label: 'Themes', Icon: Palette },
   { id: 'memories', label: 'Memories', Icon: Heart },
   { id: 'settings', label: 'Settings', Icon: SettingsIcon },
 ];
@@ -68,11 +72,12 @@ export default function App() {
     settings,
     conversations,
     memberStates,
+    profilesCache,
     incomingRequests,
     incomingCall,
     activePalette,
     activeThemeId,
-    colorMode,
+    resolvedColorMode,
     toggleColorMode,
     setActiveConversationId,
     notify,
@@ -89,7 +94,6 @@ export default function App() {
     if (
       tabParam === 'chats' ||
       tabParam === 'friends' ||
-      tabParam === 'themes' ||
       tabParam === 'memories' ||
       tabParam === 'settings'
     ) {
@@ -98,6 +102,7 @@ export default function App() {
     return 'chats';
   });
   const [selectedChatId, setSelectedChatId] = useState<string | null>(null);
+  const [inSettingsSubView, setInSettingsSubView] = useState(false);
   const [showNewGroup, setShowNewGroup] = useState(false);
   const [showStarred, setShowStarred] = useState(false);
   const [showStatusCreator, setShowStatusCreator] = useState(false);
@@ -105,6 +110,9 @@ export default function App() {
   const [activeCall, setActiveCall] = useState<ActiveCallConfig | null>(null);
   const [notifStatus, setNotifStatus] = useState<AppNotificationStatus>(() => getNotificationStatus());
   const [notifDismissed, setNotifDismissed] = useState<boolean>(() => isNotificationPromptDismissed());
+
+  const incomingCallRef = useRef<CallSession | null>(null);
+  incomingCallRef.current = incomingCall;
 
   useEffect(() => {
     const timer = window.setTimeout(() => setSplashDone(true), 1050);
@@ -134,6 +142,157 @@ export default function App() {
     }
   }, [profile, inviteUsername]);
 
+  const acceptCallSession = useCallback(
+    (call: CallSession) => {
+      if (!profile || !call.offer) return;
+      dismissIncomingCallAlert(call.id);
+      setActiveCall({
+        mode: 'incoming',
+        callId: call.id,
+        conversationId: call.conversationId,
+        kind: call.kind,
+        peerName: call.callerName,
+        peerPhotoURL: call.callerPhotoURL || profilesCache[call.callerId]?.photoURL || '',
+        myUid: profile.uid,
+        myName: profile.displayName,
+        myPhotoURL: profile.photoURL,
+        targetUid: call.callerId,
+        incomingOffer: call.offer,
+      });
+    },
+    [profile, profilesCache]
+  );
+
+  // Handle Accept / Decline tapped directly from Android incoming call notification
+  useEffect(() => {
+    if (!profile) return;
+
+    const processCallAction = async () => {
+      const payload = consumePendingNativeCallAction();
+      if (!payload) return;
+      const { callId, action } = payload;
+      dismissIncomingCallAlert(callId);
+
+      if (action === 'decline') {
+        await endCallSession(callId, 'declined');
+        return;
+      }
+
+      if (action === 'accept') {
+        let targetCall =
+          incomingCallRef.current && incomingCallRef.current.id === callId
+            ? incomingCallRef.current
+            : null;
+        if (!targetCall) {
+          try {
+            const snap = await getDoc(doc(db, 'calls', callId));
+            if (snap.exists()) {
+              const data = snap.data() as Omit<CallSession, 'id'>;
+              if (data.status === 'ringing' && data.offer) {
+                targetCall = { id: snap.id, ...data };
+              }
+            }
+          } catch {
+            // Ignore stale call lookup error
+          }
+        }
+        if (targetCall) {
+          acceptCallSession(targetCall);
+        }
+      }
+    };
+
+    void processCallAction();
+    const onNativeCallAction = () => void processCallAction();
+    window.addEventListener('vibe-native-call-action', onNativeCallAction);
+    window.addEventListener('focus', onNativeCallAction);
+    return () => {
+      window.removeEventListener('vibe-native-call-action', onNativeCallAction);
+      window.removeEventListener('focus', onNativeCallAction);
+    };
+  }, [profile, acceptCallSession]);
+
+  // Android predictive back button / swipe-back coordination
+  const canNavigateBack = Boolean(
+    viewingStatus ||
+      showStatusCreator ||
+      showStarred ||
+      showNewGroup ||
+      selectedChatId ||
+      (activeTab === 'settings' && inSettingsSubView) ||
+      activeTab !== 'chats'
+  );
+
+  useEffect(() => {
+    setAndroidCanGoBack(canNavigateBack);
+  }, [canNavigateBack]);
+
+  useEffect(() => {
+    const onAndroidBack = () => {
+      // 1. Dismiss virtual keyboard first if an input/textarea is focused
+      const activeEl = document.activeElement as HTMLElement | null;
+      if (
+        activeEl &&
+        (activeEl.tagName === 'TEXTAREA' || activeEl.tagName === 'INPUT') &&
+        document.visibilityState === 'visible'
+      ) {
+        activeEl.blur();
+        return;
+      }
+
+      // 2. Close active global modals
+      if (viewingStatus) {
+        setViewingStatus(null);
+        return;
+      }
+      if (showStatusCreator) {
+        setShowStatusCreator(false);
+        return;
+      }
+      if (showStarred) {
+        setShowStarred(false);
+        return;
+      }
+      if (showNewGroup) {
+        setShowNewGroup(false);
+        return;
+      }
+
+      // 3. Inside an open chat: close chat-level overlays first, then exit chat
+      if (selectedChatId) {
+        const ev = new CustomEvent('vibe-chat-back', { cancelable: true });
+        const notPrevented = window.dispatchEvent(ev);
+        if (notPrevented) {
+          setSelectedChatId(null);
+        }
+        return;
+      }
+
+      // 4. Inside a Settings sub-view (e.g., Themes): pop back to Settings root
+      if (activeTab === 'settings' && inSettingsSubView) {
+        const ev = new CustomEvent('vibe-settings-back', { cancelable: true });
+        window.dispatchEvent(ev);
+        return;
+      }
+
+      // 5. Return from secondary tabs to Chats home
+      if (activeTab !== 'chats') {
+        setActiveTab('chats');
+      }
+    };
+
+    window.addEventListener('vibe-android-back', onAndroidBack);
+    return () => window.removeEventListener('vibe-android-back', onAndroidBack);
+  }, [
+    viewingStatus,
+    showStatusCreator,
+    showStarred,
+    showNewGroup,
+    selectedChatId,
+    activeTab,
+    inSettingsSubView,
+  ]);
+
   const handleAllowNotifications = async () => {
     const result = await requestAppNotificationPermission();
     setNotifStatus(result);
@@ -144,7 +303,7 @@ export default function App() {
       notify('Notifications enabled for messages & updates', 'success');
       sendAppNotification({
         title: 'VIBE Notifications Enabled',
-        body: 'You will be notified for new messages and updates from friends.',
+        body: 'You will be notified for new messages, calls, and updates from friends.',
         kind: 'message',
       });
     } else if (result === 'denied') {
@@ -178,6 +337,7 @@ export default function App() {
       conversationId: selectedConversation.id,
       kind,
       peerName: targetName,
+      peerPhotoURL: profilesCache[targetUid]?.photoURL || '',
       myUid: profile.uid,
       myName: profile.displayName,
       myPhotoURL: profile.photoURL,
@@ -200,7 +360,7 @@ export default function App() {
     return (
       <SplashScreen
         themeId={activeThemeId}
-        mode={colorMode}
+        mode={resolvedColorMode}
         palette={activePalette}
         floatingHeartsEnabled={settings?.floatingHeartsEnabled !== false}
       />
@@ -224,7 +384,10 @@ export default function App() {
       <OfflineIndicator />
 
       {/* Desktop Left Navigation Rail */}
-      <aside className="hidden lg:flex w-20 xl:w-60 shrink-0 flex-col justify-between bg-[var(--vibe-surface)] border-r border-[var(--vibe-border)] p-3 xl:p-4">
+      <aside
+        className="hidden lg:flex w-20 xl:w-60 shrink-0 flex-col justify-between border-r border-[var(--vibe-border)] p-3 xl:p-4"
+        style={{ backgroundColor: 'var(--vibe-nav-bg)' }}
+      >
         <div className="space-y-6">
           <div className="flex items-center justify-center xl:justify-start gap-2.5 px-1 pt-1">
             <VibeMark size={34} />
@@ -276,16 +439,16 @@ export default function App() {
           <button
             onClick={() => void toggleColorMode()}
             className="w-full h-10 px-3 rounded-2xl border border-[var(--vibe-border)] bg-[var(--vibe-app-bg)]/70 hover:bg-[var(--vibe-surface-elevated)] flex items-center justify-center xl:justify-start gap-2.5 text-xs font-semibold transition cursor-pointer"
-            title={colorMode === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
-            aria-label={colorMode === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
+            title={resolvedColorMode === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
+            aria-label={resolvedColorMode === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
           >
-            {colorMode === 'dark' ? (
+            {resolvedColorMode === 'dark' ? (
               <Sun className="w-4 h-4 text-amber-300 shrink-0" />
             ) : (
               <Moon className="w-4 h-4 shrink-0" />
             )}
             <span className="hidden xl:inline truncate">
-              {colorMode === 'dark' ? 'Light Mode' : 'Dark Mode'}
+              {resolvedColorMode === 'dark' ? 'Light Mode' : 'Dark Mode'}
             </span>
           </button>
           <button
@@ -329,7 +492,7 @@ export default function App() {
                     Allow VIBE notifications
                   </p>
                   <p className="text-[11px] text-[var(--vibe-text-muted)] leading-tight truncate">
-                    Get instant alerts for new messages &amp; friend updates
+                    Get instant alerts for calls, messages &amp; friend updates
                   </p>
                 </div>
               </div>
@@ -359,174 +522,176 @@ export default function App() {
           </div>
         )}
         <div className="flex-1 min-h-0 min-w-0 overflow-hidden">
-        {activeTab === 'chats' && (
-          <div className="h-full flex">
-            {/* Left Conversation Panel */}
-            <div
-              className={`${
-                selectedConversation ? 'hidden lg:block' : 'block'
-              } w-full lg:w-80 xl:w-96 shrink-0 h-full`}
-            >
-              <ConversationList
-                selectedId={selectedChatId}
-                onSelect={(id) => setSelectedChatId(id)}
-                onOpenNewGroup={() => setShowNewGroup(true)}
-                onOpenStarred={() => setShowStarred(true)}
-                onOpenStatusCreator={() => setShowStatusCreator(true)}
-                onViewStatus={(st) => setViewingStatus(st)}
-              />
-            </div>
+          {activeTab === 'chats' && (
+            <div className="h-full flex">
+              {/* Left Conversation Panel */}
+              <div
+                className={`${
+                  selectedConversation ? 'hidden lg:block' : 'block'
+                } w-full lg:w-80 xl:w-96 shrink-0 h-full`}
+              >
+                <ConversationList
+                  selectedId={selectedChatId}
+                  onSelect={(id) => setSelectedChatId(id)}
+                  onOpenNewGroup={() => setShowNewGroup(true)}
+                  onOpenStarred={() => setShowStarred(true)}
+                  onOpenStatusCreator={() => setShowStatusCreator(true)}
+                  onViewStatus={(st) => setViewingStatus(st)}
+                />
+              </div>
 
-            {/* Right Active Chat Panel with crisp Apple-like slide-in transition */}
-            <div
-              className={`${
-                selectedConversation ? 'block' : 'hidden lg:flex'
-              } flex-1 min-w-0 h-full`}
-            >
-              {selectedConversation ? (
-                <motion.div
-                  key={selectedConversation.id}
-                  initial={{ opacity: 0.85, x: 18 }}
-                  animate={{ opacity: 1, x: 0 }}
-                  transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
-                  className="w-full h-full"
-                >
-                  <ChatWindow
-                    conversation={selectedConversation}
-                    onBack={() => setSelectedChatId(null)}
-                    onStartCall={handleStartCall}
-                  />
-                </motion.div>
-              ) : (
-                (() => {
-                  const selfChat = conversations.find((c) => c.type === 'self');
-                  const themeObj =
-                    VIBE_THEMES.find((t) => t.id === activeThemeId) || VIBE_THEMES[0];
-                  const decor = THEME_DECOR_META[activeThemeId] || THEME_DECOR_META.default;
-                  const firstName = profile.displayName.split(' ')[0] || profile.username;
-                  return (
-                    <div className="relative w-full h-full flex flex-col items-center justify-center p-8 text-center bg-[var(--vibe-chat-bg)] overflow-hidden">
-                      {/* Theme Wallpaper & Gradient Backdrop */}
-                      {activePalette.wallpaper && (
-                        <div
-                          className="pointer-events-none absolute inset-0 bg-cover bg-center"
-                          style={{
-                            backgroundImage: `url(${activePalette.wallpaper})`,
-                            opacity: activePalette.wallpaperOpacity ?? 0.28,
-                          }}
+              {/* Right Active Chat Panel */}
+              <div
+                className={`${
+                  selectedConversation ? 'block' : 'hidden lg:flex'
+                } flex-1 min-w-0 h-full`}
+              >
+                {selectedConversation ? (
+                  <motion.div
+                    key={selectedConversation.id}
+                    initial={{ opacity: 0.85, x: 18 }}
+                    animate={{ opacity: 1, x: 0 }}
+                    transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
+                    className="w-full h-full"
+                  >
+                    <ChatWindow
+                      conversation={selectedConversation}
+                      onBack={() => setSelectedChatId(null)}
+                      onStartCall={handleStartCall}
+                    />
+                  </motion.div>
+                ) : (
+                  (() => {
+                    const selfChat = conversations.find((c) => c.type === 'self');
+                    const themeObj =
+                      VIBE_THEMES.find((t) => t.id === activeThemeId) || VIBE_THEMES[0];
+                    const decor = THEME_DECOR_META[activeThemeId] || THEME_DECOR_META.default;
+                    const firstName = profile.displayName.split(' ')[0] || profile.username;
+                    return (
+                      <div className="relative w-full h-full flex flex-col items-center justify-center p-8 text-center bg-[var(--vibe-chat-bg)] overflow-hidden">
+                        {/* Theme Wallpaper & Gradient Backdrop */}
+                        {activePalette.wallpaper && (
+                          <div
+                            className="pointer-events-none absolute inset-0 bg-cover bg-center"
+                            style={{
+                              backgroundImage: `url(${activePalette.wallpaper})`,
+                              opacity: activePalette.wallpaperOpacity ?? 0.28,
+                            }}
+                          />
+                        )}
+                        {activePalette.gradientBg && (
+                          <div
+                            className="pointer-events-none absolute inset-0"
+                            style={{ background: activePalette.gradientBg }}
+                          />
+                        )}
+
+                        {/* Bespoke Theme Homescreen Decorative Elements + Ambient Motion */}
+                        <ThemeDecorations
+                          themeId={activeThemeId}
+                          mode={resolvedColorMode}
+                          variant="stage"
+                          floatingHeartsEnabled={settings?.floatingHeartsEnabled !== false}
+                          effectsEnabled={settings?.homeEffectsEnabled !== false}
                         />
-                      )}
-                      {activePalette.gradientBg && (
-                        <div
-                          className="pointer-events-none absolute inset-0"
-                          style={{ background: activePalette.gradientBg }}
-                        />
-                      )}
 
-                      {/* Bespoke Theme Homescreen Decorative Elements */}
-                      <ThemeDecorations
-                        themeId={activeThemeId}
-                        mode={colorMode}
-                        variant="stage"
-                        floatingHeartsEnabled={settings?.floatingHeartsEnabled !== false}
-                      />
-
-                      <div className="relative z-10 max-w-md w-full">
-                        <div className="flex justify-center mb-5">
-                          <div className="p-2 rounded-[22px] bg-[var(--vibe-surface)]/80 backdrop-blur-md border border-[var(--vibe-border)] shadow-lg">
-                            <VibeMark size={54} className="rounded-2xl" />
+                        <div className="relative z-10 max-w-md w-full">
+                          <div className="flex justify-center mb-5">
+                            <div className="p-2 rounded-[22px] bg-[var(--vibe-surface)]/80 backdrop-blur-md border border-[var(--vibe-border)] shadow-lg">
+                              <VibeMark size={54} className="rounded-2xl" />
+                            </div>
                           </div>
-                        </div>
 
-                        <p className="text-xs font-medium text-[var(--vibe-text-muted)]">
-                          {themeObj.name} Theme · {decor.decorLabel}
-                        </p>
-                        <h2 className="mt-2 text-2xl sm:text-3xl font-extrabold font-display tracking-tight text-balance">
-                          Welcome home, {firstName}
-                        </h2>
-                        <p className="mt-2 text-sm text-[var(--vibe-text-muted)] leading-relaxed">
-                          {decor.homeQuote}
-                        </p>
+                          <p className="text-xs font-medium text-[var(--vibe-text-muted)]">
+                            {themeObj.name} · {decor.decorLabel}
+                          </p>
+                          <h2 className="mt-2 text-2xl sm:text-3xl font-extrabold font-display tracking-tight text-balance">
+                            Welcome home, {firstName}
+                          </h2>
+                          <p className="mt-2 text-sm text-[var(--vibe-text-muted)] leading-relaxed">
+                            {decor.homeQuote}
+                          </p>
 
-                        <div className="mt-7 grid grid-cols-3 gap-3 text-left">
-                          {selfChat && (
+                          <div className="mt-7 grid grid-cols-3 gap-3 text-left">
+                            {selfChat && (
+                              <button
+                                onClick={() => openChat(selfChat.id)}
+                                className="p-3.5 rounded-2xl backdrop-blur-md border border-[var(--vibe-border)] hover:border-[var(--vibe-accent)]/50 transition cursor-pointer"
+                                style={{ backgroundColor: 'var(--vibe-card-bg)' }}
+                              >
+                                <Bookmark
+                                  className="w-4 h-4 mb-2"
+                                  style={{ color: 'var(--vibe-accent)' }}
+                                />
+                                <p className="text-xs font-bold truncate">Notes to Self</p>
+                                <p className="text-[11px] text-[var(--vibe-text-muted)] mt-0.5 truncate">
+                                  Private space
+                                </p>
+                              </button>
+                            )}
                             <button
-                              onClick={() => openChat(selfChat.id)}
-                              className="p-3.5 rounded-2xl bg-[var(--vibe-surface)]/85 backdrop-blur-md border border-[var(--vibe-border)] hover:border-[var(--vibe-accent)]/50 transition cursor-pointer"
+                              onClick={() => setActiveTab('friends')}
+                              className="p-3.5 rounded-2xl backdrop-blur-md border border-[var(--vibe-border)] hover:border-[var(--vibe-accent)]/50 transition cursor-pointer"
+                              style={{ backgroundColor: 'var(--vibe-card-bg)' }}
                             >
-                              <Bookmark
+                              <UserPlus
                                 className="w-4 h-4 mb-2"
                                 style={{ color: 'var(--vibe-accent)' }}
                               />
-                              <p className="text-xs font-bold truncate">Notes to Self</p>
+                              <p className="text-xs font-bold truncate">Find Friends</p>
                               <p className="text-[11px] text-[var(--vibe-text-muted)] mt-0.5 truncate">
-                                Private space
+                                By @username
                               </p>
                             </button>
-                          )}
-                          <button
-                            onClick={() => setActiveTab('friends')}
-                            className="p-3.5 rounded-2xl bg-[var(--vibe-surface)]/85 backdrop-blur-md border border-[var(--vibe-border)] hover:border-[var(--vibe-accent)]/50 transition cursor-pointer"
-                          >
-                            <UserPlus
-                              className="w-4 h-4 mb-2"
-                              style={{ color: 'var(--vibe-accent)' }}
-                            />
-                            <p className="text-xs font-bold truncate">Find Friends</p>
-                            <p className="text-[11px] text-[var(--vibe-text-muted)] mt-0.5 truncate">
-                              By @username
-                            </p>
-                          </button>
-                          <button
-                            onClick={() => setActiveTab('themes')}
-                            className="p-3.5 rounded-2xl bg-[var(--vibe-surface)]/85 backdrop-blur-md border border-[var(--vibe-border)] hover:border-[var(--vibe-accent)]/50 transition cursor-pointer"
-                          >
-                            <Palette
-                              className="w-4 h-4 mb-2"
-                              style={{ color: 'var(--vibe-accent)' }}
-                            />
-                            <p className="text-xs font-bold truncate">Theme Studio</p>
-                            <p className="text-[11px] text-[var(--vibe-text-muted)] mt-0.5 truncate">
-                              10 live themes
-                            </p>
-                          </button>
+                            <button
+                              onClick={() => setShowNewGroup(true)}
+                              className="p-3.5 rounded-2xl backdrop-blur-md border border-[var(--vibe-border)] hover:border-[var(--vibe-accent)]/50 transition cursor-pointer"
+                              style={{ backgroundColor: 'var(--vibe-card-bg)' }}
+                            >
+                              <Users
+                                className="w-4 h-4 mb-2"
+                                style={{ color: 'var(--vibe-accent)' }}
+                              />
+                              <p className="text-xs font-bold truncate">New Group</p>
+                              <p className="text-[11px] text-[var(--vibe-text-muted)] mt-0.5 truncate">
+                                Close circle
+                              </p>
+                            </button>
+                          </div>
                         </div>
                       </div>
-                    </div>
-                  );
-                })()
-              )}
+                    );
+                  })()
+                )}
+              </div>
             </div>
-          </div>
-        )}
+          )}
 
-        {activeTab === 'friends' && (
-          <div className="h-full pt-safe touch-scroll">
-            <FriendsView onOpenChat={openChat} />
-          </div>
-        )}
-        {activeTab === 'themes' && (
-          <div className="h-full pt-safe touch-scroll">
-            <ThemeStoreView />
-          </div>
-        )}
-        {activeTab === 'memories' && (
-          <div className="h-full pt-safe touch-scroll">
-            <MemoriesView onOpenChat={openChat} />
-          </div>
-        )}
-        {activeTab === 'settings' && (
-          <div className="h-full pt-safe touch-scroll">
-            <SettingsView />
-          </div>
-        )}
+          {activeTab === 'friends' && (
+            <div className="h-full pt-safe touch-scroll">
+              <FriendsView onOpenChat={openChat} />
+            </div>
+          )}
+          {activeTab === 'memories' && (
+            <div className="h-full pt-safe touch-scroll">
+              <MemoriesView onOpenChat={openChat} />
+            </div>
+          )}
+          {activeTab === 'settings' && (
+            <div className="h-full pt-safe touch-scroll">
+              <SettingsView onSubViewChange={setInSettingsSubView} />
+            </div>
+          )}
         </div>
       </main>
 
-      {/* Mobile Bottom Navigation Bar (iOS Home Indicator & Android Gesture Bar Safe) */}
+      {/* Mobile Bottom Navigation Bar (4 primary tabs — Themes live cleanly inside Settings) */}
       {!hideMobileNav && (
-        <nav className="lg:hidden fixed bottom-0 inset-x-0 z-40 bg-[var(--vibe-surface)]/92 backdrop-blur-md border-t border-[var(--vibe-border)] pb-safe px-safe">
-          <div className="grid grid-cols-5 h-15 items-center">
+        <nav
+          className="lg:hidden fixed bottom-0 inset-x-0 z-40 backdrop-blur-md border-t border-[var(--vibe-border)] pb-safe px-safe"
+          style={{ backgroundColor: 'color-mix(in srgb, var(--vibe-nav-bg) 94%, transparent)' }}
+        >
+          <div className="grid grid-cols-4 h-15 items-center">
             {NAV_ITEMS.map(({ id, label, Icon }) => {
               const active = activeTab === id;
               const badge =
@@ -589,23 +754,11 @@ export default function App() {
       {incomingCall && !activeCall && (
         <IncomingCallBanner
           call={incomingCall}
-          onDecline={() => void endCallSession(incomingCall.id, 'declined')}
-          onAccept={() => {
-            if (!incomingCall.offer) return;
-            setActiveCall({
-              mode: 'incoming',
-              callId: incomingCall.id,
-              conversationId: incomingCall.conversationId,
-              kind: incomingCall.kind,
-              peerName: incomingCall.callerName,
-              peerPhotoURL: incomingCall.callerPhotoURL,
-              myUid: profile.uid,
-              myName: profile.displayName,
-              myPhotoURL: profile.photoURL,
-              targetUid: incomingCall.callerId,
-              incomingOffer: incomingCall.offer,
-            });
+          onDecline={() => {
+            dismissIncomingCallAlert(incomingCall.id);
+            void endCallSession(incomingCall.id, 'declined');
           }}
+          onAccept={() => acceptCallSession(incomingCall)}
         />
       )}
 

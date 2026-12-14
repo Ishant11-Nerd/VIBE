@@ -1,5 +1,5 @@
 import React, { useEffect, useId, useState } from 'react';
-import { ThemePalette } from '../../lib/themes';
+import { resolveColorMode, ThemePalette } from '../../lib/themes';
 import { ColorMode, ThemeId } from '../../types/vibe';
 import { THEME_DECOR_META, ThemeDecorations } from '../themes/ThemeDecorations';
 
@@ -673,7 +673,7 @@ const SPLASH_LOGO_MOTION: Record<ThemeId, string> = {
 };
 
 const renderThemeEmblemAura = (themeId: ThemeId, mode: ColorMode, accentSecondary: string) => {
-  const isDark = mode === 'dark';
+  const isDark = resolveColorMode(mode) === 'dark';
 
   switch (themeId) {
     case 'love':

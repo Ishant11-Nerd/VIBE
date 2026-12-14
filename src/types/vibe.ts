@@ -42,16 +42,39 @@ export type ThemeId =
 
 export type FontFamilyId = 'jakarta' | 'dm' | 'manrope' | 'fraunces' | 'jetbrains';
 
-export type ColorMode = 'light' | 'dark';
+export type FontSizeScale = 'sm' | 'md' | 'lg' | 'xl';
 
-export interface CustomThemeConfig {
+export type ColorMode = 'light' | 'dark' | 'system';
+export type ResolvedColorMode = 'light' | 'dark';
+
+export interface CustomThemeTokens {
   appBg: string;
+  surface?: string;
   chatBg: string;
   myBubble: string;
   theirBubble: string;
+  myBubbleText?: string;
+  theirBubbleText?: string;
   accent: string;
   text: string;
+  mutedText?: string;
+  inputBg?: string;
+  inputText?: string;
+  navBg?: string;
+  headerBg?: string;
+  headerText?: string;
+  buttonBg?: string;
+  buttonText?: string;
+  iconColor?: string;
+  borderColor?: string;
+  cardBg?: string;
+  onlineColor?: string;
   wallpaper: string;
+}
+
+export interface CustomThemeConfig extends CustomThemeTokens {
+  lightOverrides?: Partial<CustomThemeTokens>;
+  darkOverrides?: Partial<CustomThemeTokens>;
 }
 
 export interface UserProfile {
@@ -76,6 +99,8 @@ export interface UserPrivateSettings {
   activeThemeId: ThemeId;
   mode: ColorMode;
   fontFamily: FontFamilyId;
+  fontSize?: FontSizeScale;
+  homeEffectsEnabled?: boolean;
   customTheme?: CustomThemeConfig;
   notificationsEnabled: boolean;
   showMessagePreview: boolean;
@@ -239,6 +264,14 @@ export interface DailyStatus {
   expiresAt?: Timestamp | null;
 }
 
+export interface StatusViewRecord {
+  viewerId: string;
+  displayName: string;
+  username: string;
+  photoURL: string;
+  viewedAt?: Timestamp | null;
+}
+
 export interface CallSession {
   id: string;
   conversationId: string;
@@ -254,4 +287,4 @@ export interface CallSession {
   updatedAt?: Timestamp | null;
 }
 
-export type NavTab = 'chats' | 'friends' | 'themes' | 'memories' | 'settings';
+export type NavTab = 'chats' | 'friends' | 'memories' | 'settings';

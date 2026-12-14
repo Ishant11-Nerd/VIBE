@@ -10,9 +10,18 @@ import {
   where,
 } from 'firebase/firestore';
 import { auth, db, firebaseProjectConfig, handleFirestoreError, OperationType } from '../lib/firebase';
-import { applyThemeToDocument, DEFAULT_CUSTOM_THEME, ThemePalette } from '../lib/themes';
+import {
+  applyThemeToDocument,
+  DEFAULT_CUSTOM_THEME,
+  resolveColorMode,
+  ThemePalette,
+} from '../lib/themes';
 import { playNotificationChime, triggerHaptic } from '../lib/media';
-import { sendAppNotification } from '../lib/notifications';
+import {
+  dismissIncomingCallAlert,
+  sendAppNotification,
+  showIncomingCallAlert,
+} from '../lib/notifications';
 import {
   fetchUserProfilesBatch,
   sendPresenceKeepalive,
@@ -27,9 +36,11 @@ import {
   CustomThemeConfig,
   DailyStatus,
   FontFamilyId,
+  FontSizeScale,
   FriendRequest,
   Friendship,
   MemoryItem,
+  ResolvedColorMode,
   StarredMessage,
   ThemeId,
   UserPrivateSettings,
@@ -64,6 +75,7 @@ interface VibeContextValue {
   activePalette: ThemePalette;
   activeThemeId: ThemeId;
   colorMode: ColorMode;
+  resolvedColorMode: ResolvedColorMode;
   setColorMode: (mode: ColorMode) => Promise<void>;
   toggleColorMode: () => Promise<void>;
   activeThemeOverride: ThemeId | null;
@@ -98,10 +110,16 @@ export const VibeProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [statuses, setStatuses] = useState<DailyStatus[]>([]);
   const [incomingCall, setIncomingCall] = useState<CallSession | null>(null);
   const [activeThemeOverride, setActiveThemeOverride] = useState<ThemeId | null>(null);
+  const [systemPrefersDark, setSystemPrefersDark] = useState<boolean>(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return true;
+    return window.matchMedia('(prefers-color-scheme: dark)').matches;
+  });
+
   const [localColorMode, setLocalColorMode] = useState<ColorMode>(() => {
     try {
       const saved = localStorage.getItem('vibe_color_mode');
-      return saved === 'light' ? 'light' : 'dark';
+      if (saved === 'light' || saved === 'dark' || saved === 'system') return saved;
+      return 'dark';
     } catch {
       return 'dark';
     }
@@ -135,6 +153,15 @@ export const VibeProvider: React.FC<{ children: React.ReactNode }> = ({ children
       return 'jakarta';
     }
   });
+  const [localFontSize, setLocalFontSize] = useState<FontSizeScale>(() => {
+    try {
+      const saved = localStorage.getItem('vibe_font_size') as FontSizeScale | null;
+      if (saved === 'sm' || saved === 'md' || saved === 'lg' || saved === 'xl') return saved;
+      return 'md';
+    } catch {
+      return 'md';
+    }
+  });
   const [localCustomTheme, setLocalCustomTheme] = useState<CustomThemeConfig>(() => {
     try {
       const raw = localStorage.getItem('vibe_custom_theme');
@@ -153,6 +180,9 @@ export const VibeProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return params.get('invite')?.trim().toLowerCase() || null;
   });
 
+  // Stable refs prevent Firestore listener tear-down when preferences change
+  const settingsRef = useRef<UserPrivateSettings | null>(null);
+  settingsRef.current = settings;
   const profilesCacheRef = useRef<Record<string, UserProfile>>({});
   profilesCacheRef.current = profilesCache;
   const memberStatesRef = useRef<Record<string, ConversationMember>>({});
@@ -163,11 +193,13 @@ export const VibeProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const seenStatusIdsRef = useRef<Set<string> | null>(null);
   const seenRequestIdsRef = useRef<Set<string> | null>(null);
   const presenceTokenRef = useRef<string | null>(null);
+  const lastAlertedCallIdRef = useRef<string | null>(null);
+  const wasOfflineRef = useRef<boolean>(false);
 
   const notify = useCallback((message: string, tone: ToastItem['tone'] = 'info') => {
     const id = `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
     setToasts((prev) => [...prev.slice(-3), { id, message, tone }]);
-    setTimeout(() => {
+    window.setTimeout(() => {
       setToasts((prev) => prev.filter((t) => t.id !== id));
     }, 3600);
   }, []);
@@ -192,6 +224,35 @@ export const VibeProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   }, []);
 
+  // Listen to OS dark/light mode changes for 'system' color mode
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const mq = window.matchMedia('(prefers-color-scheme: dark)');
+    const handler = (e: MediaQueryListEvent) => setSystemPrefersDark(e.matches);
+    setSystemPrefersDark(mq.matches);
+    mq.addEventListener?.('change', handler);
+    return () => mq.removeEventListener?.('change', handler);
+  }, []);
+
+  // Graceful network reconnection feedback
+  useEffect(() => {
+    const onOffline = () => {
+      wasOfflineRef.current = true;
+    };
+    const onOnline = () => {
+      if (wasOfflineRef.current) {
+        wasOfflineRef.current = false;
+        notify('Back online — syncing messages', 'success');
+      }
+    };
+    window.addEventListener('offline', onOffline);
+    window.addEventListener('online', onOnline);
+    return () => {
+      window.removeEventListener('offline', onOffline);
+      window.removeEventListener('online', onOnline);
+    };
+  }, [notify]);
+
   // Auth listener
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, (user) => {
@@ -210,6 +271,10 @@ export const VibeProvider: React.FC<{ children: React.ReactNode }> = ({ children
         setMemories([]);
         setStatuses([]);
         setIncomingCall(null);
+        if (lastAlertedCallIdRef.current) {
+          dismissIncomingCallAlert(lastAlertedCallIdRef.current);
+          lastAlertedCallIdRef.current = null;
+        }
       } else {
         setProfileLoaded(false);
       }
@@ -251,7 +316,7 @@ export const VibeProvider: React.FC<{ children: React.ReactNode }> = ({ children
         if (snap.exists()) {
           const s = snap.data() as UserPrivateSettings;
           setSettings(s);
-          if (s.mode === 'light' || s.mode === 'dark') {
+          if (s.mode === 'light' || s.mode === 'dark' || s.mode === 'system') {
             setLocalColorMode(s.mode);
             try {
               localStorage.setItem('vibe_color_mode', s.mode);
@@ -271,6 +336,14 @@ export const VibeProvider: React.FC<{ children: React.ReactNode }> = ({ children
             setLocalFontFamily(s.fontFamily);
             try {
               localStorage.setItem('vibe_font_family', s.fontFamily);
+            } catch {
+              // Ignore storage quota errors
+            }
+          }
+          if (s.fontSize === 'sm' || s.fontSize === 'md' || s.fontSize === 'lg' || s.fontSize === 'xl') {
+            setLocalFontSize(s.fontSize);
+            try {
+              localStorage.setItem('vibe_font_size', s.fontSize);
             } catch {
               // Ignore storage quota errors
             }
@@ -420,10 +493,15 @@ export const VibeProvider: React.FC<{ children: React.ReactNode }> = ({ children
     };
   }, [uid, !!profile]);
 
-  // Apply real global + per-chat theme to document
+  // Apply real global + per-chat theme, typography, font size & system bar tint to document
   const effectiveThemeId: ThemeId = activeThemeOverride || settings?.activeThemeId || localThemeId;
   const effectiveMode: ColorMode = settings?.mode || localColorMode;
+  const resolvedColorMode: ResolvedColorMode = useMemo(() => {
+    if (effectiveMode === 'system') return systemPrefersDark ? 'dark' : 'light';
+    return resolveColorMode(effectiveMode);
+  }, [effectiveMode, systemPrefersDark]);
   const effectiveFont: FontFamilyId = settings?.fontFamily || localFontFamily;
+  const effectiveFontSize: FontSizeScale = settings?.fontSize || localFontSize;
   const effectiveCustom: CustomThemeConfig = settings?.customTheme || localCustomTheme;
 
   const setColorMode = useCallback(
@@ -442,16 +520,23 @@ export const VibeProvider: React.FC<{ children: React.ReactNode }> = ({ children
   );
 
   const toggleColorMode = useCallback(async () => {
-    const next: ColorMode = effectiveMode === 'dark' ? 'light' : 'dark';
+    const next: ColorMode = resolvedColorMode === 'dark' ? 'light' : 'dark';
     await setColorMode(next);
-  }, [effectiveMode, setColorMode]);
+  }, [resolvedColorMode, setColorMode]);
 
   const activePalette = useMemo(
-    () => applyThemeToDocument(effectiveThemeId, effectiveMode, effectiveFont, effectiveCustom),
-    [effectiveThemeId, effectiveMode, effectiveFont, effectiveCustom]
+    () =>
+      applyThemeToDocument(
+        effectiveThemeId,
+        resolvedColorMode,
+        effectiveFont,
+        effectiveCustom,
+        effectiveFontSize
+      ),
+    [effectiveThemeId, resolvedColorMode, effectiveFont, effectiveCustom, effectiveFontSize]
   );
 
-  // Conversations listener
+  // Conversations listener (uses settingsRef to avoid unnecessary re-subscriptions on setting toggles)
   useEffect(() => {
     if (!authReady || !uid || !profile) return;
 
@@ -467,6 +552,8 @@ export const VibeProvider: React.FC<{ children: React.ReactNode }> = ({ children
       (snap) => {
         const list: Conversation[] = [];
         const allMemberUids: string[] = [];
+        const s = settingsRef.current;
+
         snap.forEach((d) => {
           const conv = { id: d.id, ...(d.data() as Omit<Conversation, 'id'>) };
           list.push(conv);
@@ -477,17 +564,17 @@ export const VibeProvider: React.FC<{ children: React.ReactNode }> = ({ children
           const prevMs = lastConvTimestampRef.current[conv.id];
           if (prevMs !== undefined && msgMs > prevMs && conv.lastMessageSenderId !== uid) {
             const memberState = memberStatesRef.current[conv.id];
-            if (!memberState?.muted && settings?.notificationsEnabled !== false) {
+            if (!memberState?.muted && s?.notificationsEnabled !== false) {
               const isLove =
                 conv.themeId === 'love' ||
                 conv.loveMode?.enabled ||
                 conv.lastMessageType === 'love';
-              if (settings?.soundEnabled !== false) {
+              if (s?.soundEnabled !== false) {
                 playNotificationChime(
-                  isLove && settings?.loveSoundEnabled !== false ? 'love' : 'message'
+                  isLove && s?.loveSoundEnabled !== false ? 'love' : 'message'
                 );
               }
-              if (settings?.vibrationEnabled !== false) {
+              if (s?.vibrationEnabled !== false) {
                 triggerHaptic(isLove ? [40, 50, 40] : 30);
               }
               const isViewingThisChat =
@@ -512,7 +599,7 @@ export const VibeProvider: React.FC<{ children: React.ReactNode }> = ({ children
                         ? 'Sent a voice message'
                         : 'Sent a message');
                 const body =
-                  settings?.showMessagePreview !== false
+                  s?.showMessagePreview !== false
                     ? conv.type === 'group' && senderProfile?.displayName
                       ? `${senderProfile.displayName}: ${previewText}`
                       : previewText
@@ -536,7 +623,7 @@ export const VibeProvider: React.FC<{ children: React.ReactNode }> = ({ children
     );
 
     return unsub;
-  }, [authReady, uid, !!profile, ensureProfilesLoaded, settings?.notificationsEnabled, settings?.soundEnabled, settings?.vibrationEnabled, settings?.loveSoundEnabled, settings?.showMessagePreview]);
+  }, [authReady, uid, !!profile, ensureProfilesLoaded]);
 
   // Real-time per-document presence listeners for active chat peer, direct chats & friends
   const watchedPeerKey = useMemo(() => {
@@ -587,16 +674,26 @@ export const VibeProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, [uid, watchedPeerKey]);
 
   // Subscribe to current user's member state for each conversation (pinned/archived/muted/unread)
+  const conversationIdsKey = useMemo(
+    () =>
+      conversations
+        .slice(0, 30)
+        .map((c) => c.id)
+        .join(','),
+    [conversations]
+  );
+
   useEffect(() => {
-    if (!uid || conversations.length === 0) return;
-    const unsubs = conversations.slice(0, 30).map((conv) =>
+    if (!uid || !conversationIdsKey) return;
+    const ids = conversationIdsKey.split(',').filter(Boolean);
+    const unsubs = ids.map((convId) =>
       onSnapshot(
-        doc(db, 'conversations', conv.id, 'members', uid),
+        doc(db, 'conversations', convId, 'members', uid),
         (snap) => {
           if (snap.exists()) {
             setMemberStates((prev) => ({
               ...prev,
-              [conv.id]: snap.data() as ConversationMember,
+              [convId]: snap.data() as ConversationMember,
             }));
           }
         },
@@ -604,15 +701,16 @@ export const VibeProvider: React.FC<{ children: React.ReactNode }> = ({ children
           handleFirestoreError(
             err,
             OperationType.GET,
-            `conversations/${conv.id}/members/${uid}`,
+            `conversations/${convId}/members/${uid}`,
             false
           )
       )
     );
     return () => unsubs.forEach((u) => u());
-  }, [uid, conversations.map((c) => c.id).join(',')]);
+  }, [uid, conversationIdsKey]);
 
   // Friends, friend requests, starred messages, memories, statuses, incoming calls
+  // Uses settingsRef so preference toggles never tear down and recreate listeners
   useEffect(() => {
     if (!authReady || !uid || !profile) return;
 
@@ -635,6 +733,7 @@ export const VibeProvider: React.FC<{ children: React.ReactNode }> = ({ children
         limit(30)
       ),
       (snap) => {
+        const s = settingsRef.current;
         const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<FriendRequest, 'id'>) }));
         if (seenRequestIdsRef.current === null) {
           seenRequestIdsRef.current = new Set(list.map((r) => r.id));
@@ -642,9 +741,9 @@ export const VibeProvider: React.FC<{ children: React.ReactNode }> = ({ children
           for (const req of list) {
             if (!seenRequestIdsRef.current.has(req.id)) {
               seenRequestIdsRef.current.add(req.id);
-              if (settings?.notificationsEnabled !== false) {
-                if (settings?.soundEnabled !== false) playNotificationChime('message');
-                if (settings?.vibrationEnabled !== false) triggerHaptic(30);
+              if (s?.notificationsEnabled !== false) {
+                if (s?.soundEnabled !== false) playNotificationChime('message');
+                if (s?.vibrationEnabled !== false) triggerHaptic(30);
                 sendAppNotification({
                   title: 'New Friend Request',
                   body: `${req.fromDisplayName} (@${req.fromUsername}) wants to connect`,
@@ -712,20 +811,21 @@ export const VibeProvider: React.FC<{ children: React.ReactNode }> = ({ children
         limit(40)
       ),
       (snap) => {
+        const s = settingsRef.current;
         const nowMs = Date.now();
         const active = snap.docs
           .map((d) => ({ id: d.id, ...(d.data() as Omit<DailyStatus, 'id'>) }))
-          .filter((s) => !s.expiresAt || s.expiresAt.toMillis() > nowMs);
+          .filter((st) => !st.expiresAt || st.expiresAt.toMillis() > nowMs);
 
         if (seenStatusIdsRef.current === null) {
-          seenStatusIdsRef.current = new Set(active.map((s) => s.id));
+          seenStatusIdsRef.current = new Set(active.map((st) => st.id));
         } else {
           for (const st of active) {
             if (!seenStatusIdsRef.current.has(st.id)) {
               seenStatusIdsRef.current.add(st.id);
-              if (st.authorId !== uid && settings?.notificationsEnabled !== false) {
-                if (settings?.soundEnabled !== false) playNotificationChime('message');
-                if (settings?.vibrationEnabled !== false) triggerHaptic(25);
+              if (st.authorId !== uid && s?.notificationsEnabled !== false) {
+                if (s?.soundEnabled !== false) playNotificationChime('message');
+                if (s?.vibrationEnabled !== false) triggerHaptic(25);
                 const updateBody =
                   st.text?.trim()
                     ? st.text.trim()
@@ -737,7 +837,7 @@ export const VibeProvider: React.FC<{ children: React.ReactNode }> = ({ children
                 notify(`${st.authorName} posted an update`, 'info');
                 sendAppNotification({
                   title: `${st.authorName} posted an update`,
-                  body: settings?.showMessagePreview !== false ? updateBody : 'Tap to view on VIBE',
+                  body: s?.showMessagePreview !== false ? updateBody : 'Tap to view on VIBE',
                   kind: 'update',
                   tag: `status_${st.id}`,
                 });
@@ -759,21 +859,34 @@ export const VibeProvider: React.FC<{ children: React.ReactNode }> = ({ children
         limit(5)
       ),
       (snap) => {
+        const s = settingsRef.current;
         if (snap.empty) {
           setIncomingCall(null);
+          if (lastAlertedCallIdRef.current) {
+            dismissIncomingCallAlert(lastAlertedCallIdRef.current);
+            lastAlertedCallIdRef.current = null;
+          }
         } else {
           const first = snap.docs[0];
           const call = { id: first.id, ...(first.data() as Omit<CallSession, 'id'>) };
           setIncomingCall(call);
-          if (settings?.soundEnabled !== false) playNotificationChime('call');
-          if (settings?.vibrationEnabled !== false) triggerHaptic([120, 80, 120]);
-          if (document.visibilityState === 'hidden' && settings?.notificationsEnabled !== false) {
-            sendAppNotification({
-              title: `Incoming ${call.kind} call`,
-              body: `${call.callerName} is calling you on VIBE`,
-              kind: 'message',
-              tag: `call_${call.id}`,
-            });
+          if (call.callerId) {
+            void ensureProfilesLoaded([call.callerId]);
+          }
+          if (lastAlertedCallIdRef.current !== call.id) {
+            lastAlertedCallIdRef.current = call.id;
+            if (s?.soundEnabled !== false) playNotificationChime('call');
+            if (s?.vibrationEnabled !== false) triggerHaptic([140, 90, 140]);
+            const resolvedPhoto =
+              call.callerPhotoURL || profilesCacheRef.current[call.callerId]?.photoURL || '';
+            if (s?.notificationsEnabled !== false) {
+              showIncomingCallAlert({
+                callId: call.id,
+                callerName: call.callerName,
+                kind: call.kind,
+                callerPhotoURL: resolvedPhoto,
+              });
+            }
           }
         }
       },
@@ -788,8 +901,12 @@ export const VibeProvider: React.FC<{ children: React.ReactNode }> = ({ children
       unsubMemories();
       unsubStatuses();
       unsubCalls();
+      if (lastAlertedCallIdRef.current) {
+        dismissIncomingCallAlert(lastAlertedCallIdRef.current);
+        lastAlertedCallIdRef.current = null;
+      }
     };
-  }, [authReady, uid, !!profile, ensureProfilesLoaded, notify, settings?.notificationsEnabled, settings?.soundEnabled, settings?.vibrationEnabled, settings?.showMessagePreview]);
+  }, [authReady, uid, !!profile, ensureProfilesLoaded, notify]);
 
   const logout = useCallback(async () => {
     const bridge = (
@@ -801,6 +918,10 @@ export const VibeProvider: React.FC<{ children: React.ReactNode }> = ({ children
       bridge?.clearPresenceCredentials?.();
     } catch {
       // Ignore bridge errors
+    }
+    if (lastAlertedCallIdRef.current) {
+      dismissIncomingCallAlert(lastAlertedCallIdRef.current);
+      lastAlertedCallIdRef.current = null;
     }
     if (uid) {
       sendPresenceKeepalive(uid, false, presenceTokenRef.current);
@@ -835,6 +956,7 @@ export const VibeProvider: React.FC<{ children: React.ReactNode }> = ({ children
         activePalette,
         activeThemeId: effectiveThemeId,
         colorMode: effectiveMode,
+        resolvedColorMode,
         setColorMode,
         toggleColorMode,
         activeThemeOverride,

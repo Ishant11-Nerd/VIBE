@@ -29,8 +29,10 @@
         "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "email": { "type": "string", "format": "email", "maxLength": 254 },
         "activeThemeId": { "type": "string", "maxLength": 40 },
-        "mode": { "type": "string", "enum": ["light", "dark"] },
+        "mode": { "type": "string", "enum": ["light", "dark", "system"] },
         "fontFamily": { "type": "string", "enum": ["jakarta", "dm", "manrope", "fraunces", "jetbrains"] },
+        "fontSize": { "type": "string", "enum": ["sm", "md", "lg", "xl"] },
+        "homeEffectsEnabled": { "type": "boolean" },
         "customTheme": { "type": "object" },
         "notificationsEnabled": { "type": "boolean" },
         "showMessagePreview": { "type": "boolean" },
@@ -212,6 +214,19 @@
       },
       "required": ["authorId", "authorName", "authorUsername", "authorPhotoURL", "type", "text", "bgColor", "mediaURL", "privacy", "visibleTo", "viewedBy", "createdAt", "expiresAt"]
     },
+    "StatusView": {
+      "title": "StatusView",
+      "description": "Deduplicated per-user view record stored under /statuses/{statusId}/views/{viewerId}. Never includes status owner.",
+      "type": "object",
+      "properties": {
+        "viewerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 50 },
+        "username": { "type": "string", "minLength": 3, "maxLength": 24, "pattern": "^[a-z0-9_]+$" },
+        "photoURL": { "type": "string", "maxLength": 1000 },
+        "viewedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["viewerId", "displayName", "username", "photoURL", "viewedAt"]
+    },
     "CallSession": {
       "title": "CallSession",
       "description": "WebRTC voice/video call signaling session.",
@@ -314,6 +329,10 @@
     "/statuses/{statusId}": {
       "schema": { "$ref": "#/entities/DailyStatus" },
       "description": "24-hour daily statuses with explicit audience visibility"
+    },
+    "/statuses/{statusId}/views/{viewerId}": {
+      "schema": { "$ref": "#/entities/StatusView" },
+      "description": "Per-viewer deduplicated view receipts (listable only by status author)"
     },
     "/calls/{callId}": {
       "schema": { "$ref": "#/entities/CallSession" },

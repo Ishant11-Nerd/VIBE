@@ -1,7 +1,9 @@
-import React, { useEffect, useState } from 'react';
-import { Eye, Image as ImageIcon, Loader2, Star, Trash2, X } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { collection, limit, onSnapshot, orderBy, query } from 'firebase/firestore';
+import { ChevronUp, Eye, Image as ImageIcon, Loader2, Star, Trash2, Users, X } from 'lucide-react';
 import { useVibe } from '../../context/VibeContext';
-import { formatLastSeen } from '../../lib/dateUtils';
+import { formatLastSeen, formatMessageTime } from '../../lib/dateUtils';
+import { db, handleFirestoreError, OperationType } from '../../lib/firebase';
 import {
   compressImage,
   isVideoFile,
@@ -11,10 +13,11 @@ import {
 import {
   createDailyStatus,
   deleteDailyStatus,
+  fetchUserProfilesBatch,
   markStatusViewed,
   unstarMessage,
 } from '../../lib/vibeService';
-import { DailyStatus } from '../../types/vibe';
+import { DailyStatus, StatusViewRecord, UserProfile } from '../../types/vibe';
 import { Avatar } from '../common/Avatar';
 
 const STATUS_COLORS = ['#2563eb', '#e11d48', '#7c3aed', '#0891b2', '#15803d', '#18181b'];
@@ -157,6 +160,9 @@ export const StatusCreatorModal: React.FC<{ onClose: () => void }> = ({ onClose 
               placeholder={mediaURL ? 'Add a caption (optional)...' : 'Share a quick moment (24h)...'}
               maxLength={500}
               rows={3}
+              spellCheck
+              autoCorrect="on"
+              autoCapitalize="sentences"
               className="relative z-10 w-full bg-black/25 backdrop-blur-xs rounded-xl p-3 text-center text-white placeholder:text-white/80 text-base font-semibold focus:outline-none resize-none"
             />
           </div>
@@ -219,27 +225,132 @@ export const StatusViewerModal: React.FC<{
   status: DailyStatus;
   onClose: () => void;
 }> = ({ status, onClose }) => {
-  const { profile, notify } = useVibe();
-  const resolvedMediaURL = useResolvedMediaUrl(status.mediaURL);
+  const { profile, statuses, profilesCache, notify } = useVibe();
+  const liveStatus = useMemo(
+    () => statuses.find((s) => s.id === status.id) || status,
+    [statuses, status]
+  );
 
+  const isOwner = Boolean(profile && profile.uid === liveStatus.authorId);
+  const resolvedMediaURL = useResolvedMediaUrl(liveStatus.mediaURL);
+
+  const [viewerRecords, setViewerRecords] = useState<StatusViewRecord[]>([]);
+  const [legacyProfiles, setLegacyProfiles] = useState<Record<string, UserProfile>>({});
+  const [showViewersSheet, setShowViewersSheet] = useState(false);
+  const [loadingViewers, setLoadingViewers] = useState(false);
+  const recordedStatusIdsRef = useRef<Set<string>>(new Set());
+
+  // Record a unique non-owner view atomically (never counts status owner, never duplicates)
   useEffect(() => {
-    if (profile && !status.viewedBy?.includes(profile.uid)) {
-      void markStatusViewed(status.id, profile.uid);
+    if (!profile) return;
+    if (profile.uid === liveStatus.authorId) return;
+    if (recordedStatusIdsRef.current.has(liveStatus.id)) return;
+    recordedStatusIdsRef.current.add(liveStatus.id);
+    void markStatusViewed(liveStatus.id, liveStatus.authorId, profile);
+  }, [liveStatus.id, liveStatus.authorId, profile]);
+
+  // Real-time viewer list subscription ONLY for the status owner (enforced in Firestore rules too)
+  useEffect(() => {
+    if (!isOwner) {
+      setViewerRecords([]);
+      return;
     }
-  }, [status.id, profile?.uid]);
+    setLoadingViewers(true);
+    const q = query(
+      collection(db, 'statuses', liveStatus.id, 'views'),
+      orderBy('viewedAt', 'desc'),
+      limit(100)
+    );
+    const unsub = onSnapshot(
+      q,
+      (snap) => {
+        const list = snap.docs
+          .map((d) => d.data() as StatusViewRecord)
+          .filter((v) => v.viewerId && v.viewerId !== liveStatus.authorId);
+        setViewerRecords(list);
+        setLoadingViewers(false);
+      },
+      (err) => {
+        setLoadingViewers(false);
+        handleFirestoreError(err, OperationType.LIST, `statuses/${liveStatus.id}/views`, false);
+      }
+    );
+    return unsub;
+  }, [isOwner, liveStatus.id, liveStatus.authorId]);
+
+  // Unique non-owner viewer UIDs from parent doc (filtering out any legacy self-view entries)
+  const uniqueNonOwnerIds = useMemo(
+    () =>
+      Array.from(
+        new Set((liveStatus.viewedBy || []).filter((id) => Boolean(id) && id !== liveStatus.authorId))
+      ),
+    [liveStatus.viewedBy, liveStatus.authorId]
+  );
+
+  // Backfill profile metadata for any legacy viewedBy UIDs not in the views subcollection
+  useEffect(() => {
+    if (!isOwner) return;
+    const recordIds = new Set(viewerRecords.map((v) => v.viewerId));
+    const missing = uniqueNonOwnerIds.filter(
+      (uid) => !recordIds.has(uid) && !profilesCache[uid] && !legacyProfiles[uid]
+    );
+    if (missing.length === 0) return;
+    let active = true;
+    void fetchUserProfilesBatch(missing).then((fetched) => {
+      if (active && Object.keys(fetched).length > 0) {
+        setLegacyProfiles((prev) => ({ ...prev, ...fetched }));
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [isOwner, uniqueNonOwnerIds, viewerRecords, profilesCache, legacyProfiles]);
+
+  // Combined deduplicated viewer list for the owner (live views subcollection + legacy fallback)
+  const combinedViewers = useMemo<StatusViewRecord[]>(() => {
+    if (!isOwner) return [];
+    const byUid = new Map<string, StatusViewRecord>();
+    for (const rec of viewerRecords) {
+      if (rec.viewerId === liveStatus.authorId) continue;
+      const liveProf = profilesCache[rec.viewerId];
+      byUid.set(rec.viewerId, {
+        ...rec,
+        displayName: liveProf?.displayName || rec.displayName,
+        username: liveProf?.username || rec.username,
+        photoURL: liveProf?.photoURL || rec.photoURL,
+      });
+    }
+    for (const uid of uniqueNonOwnerIds) {
+      if (byUid.has(uid) || uid === liveStatus.authorId) continue;
+      const prof = profilesCache[uid] || legacyProfiles[uid];
+      byUid.set(uid, {
+        viewerId: uid,
+        displayName: prof?.displayName || 'VIBE Friend',
+        username: prof?.username || 'friend',
+        photoURL: prof?.photoURL || '',
+        viewedAt: null,
+      });
+    }
+    return Array.from(byUid.values());
+  }, [isOwner, viewerRecords, uniqueNonOwnerIds, profilesCache, legacyProfiles, liveStatus.authorId]);
+
+  // Accurate non-owner view count (never counts author, deduplicated by distinct UID)
+  const accurateViewCount = isOwner
+    ? combinedViewers.length
+    : uniqueNonOwnerIds.length;
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 backdrop-blur-md p-4">
       <div
-        className="relative w-full max-w-sm h-[78vh] max-h-[680px] rounded-3xl overflow-hidden flex flex-col justify-between shadow-2xl"
-        style={{ backgroundColor: status.bgColor || '#1e293b' }}
+        className="relative w-full max-w-sm h-[80vh] max-h-[700px] rounded-3xl overflow-hidden flex flex-col justify-between shadow-2xl"
+        style={{ backgroundColor: liveStatus.bgColor || '#1e293b' }}
       >
-        {status.mediaURL && !resolvedMediaURL && (
+        {liveStatus.mediaURL && !resolvedMediaURL && (
           <div className="absolute inset-0 flex items-center justify-center bg-black/30">
             <Loader2 className="w-7 h-7 text-white animate-spin" />
           </div>
         )}
-        {resolvedMediaURL && status.type === 'image' && (
+        {resolvedMediaURL && liveStatus.type === 'image' && (
           <img
             src={resolvedMediaURL}
             alt="Daily status"
@@ -247,7 +358,7 @@ export const StatusViewerModal: React.FC<{
             className="absolute inset-0 w-full h-full object-cover"
           />
         )}
-        {resolvedMediaURL && status.type === 'video' && (
+        {resolvedMediaURL && liveStatus.type === 'video' && (
           <video
             src={resolvedMediaURL}
             autoPlay
@@ -257,26 +368,30 @@ export const StatusViewerModal: React.FC<{
           />
         )}
 
-        <div className="relative z-10 p-4 bg-gradient-to-b from-black/65 to-transparent flex items-center justify-between gap-2 text-white">
+        {/* Header */}
+        <div className="relative z-10 p-4 bg-gradient-to-b from-black/70 to-transparent flex items-center justify-between gap-2 text-white">
           <div className="flex items-center gap-2.5 min-w-0 flex-1">
-            <Avatar src={status.authorPhotoURL} name={status.authorName} size="sm" />
+            <Avatar src={liveStatus.authorPhotoURL} name={liveStatus.authorName} size="sm" />
             <div className="min-w-0 flex-1">
               <p className="text-sm font-bold leading-tight break-words line-clamp-2">
-                {status.authorName}
+                {liveStatus.authorName}
               </p>
-              <p className="text-[11px] text-white/75">{formatLastSeen(status.createdAt)}</p>
+              <p className="text-[11px] text-white/75">
+                @{liveStatus.authorUsername} · {formatLastSeen(liveStatus.createdAt)}
+              </p>
             </div>
           </div>
           <div className="flex items-center gap-1 shrink-0">
-            {status.authorId === profile?.uid && (
+            {isOwner && (
               <button
                 onClick={async () => {
-                  await deleteDailyStatus(status.id);
+                  await deleteDailyStatus(liveStatus.id);
                   notify('Status deleted');
                   onClose();
                 }}
                 className="w-9 h-9 rounded-full bg-black/35 hover:bg-rose-600/80 flex items-center justify-center cursor-pointer"
                 title="Delete status"
+                aria-label="Delete status"
               >
                 <Trash2 className="w-4 h-4" />
               </button>
@@ -284,27 +399,117 @@ export const StatusViewerModal: React.FC<{
             <button
               onClick={onClose}
               className="w-9 h-9 rounded-full bg-black/35 hover:bg-black/60 flex items-center justify-center cursor-pointer"
+              aria-label="Close status"
             >
               <X className="w-4 h-4" />
             </button>
           </div>
         </div>
 
+        {/* Center text */}
         <div className="relative z-10 px-6 text-center">
-          {status.text && (
-            <p className="text-xl font-bold text-white drop-shadow-md leading-snug bg-black/25 backdrop-blur-xs rounded-2xl p-4">
-              {status.text}
+          {liveStatus.text && (
+            <p className="text-xl font-bold text-white drop-shadow-md leading-snug bg-black/25 backdrop-blur-xs rounded-2xl p-4 break-words">
+              {liveStatus.text}
             </p>
           )}
         </div>
 
-        <div className="relative z-10 p-4 bg-gradient-to-t from-black/65 to-transparent flex items-center justify-between text-xs text-white/85">
-          <span className="inline-flex items-center gap-1.5 tabular-nums">
-            <Eye className="w-4 h-4" />
-            {status.viewedBy?.length || 1} views
-          </span>
-          <span>Disappears after 24h</span>
+        {/* Footer bar: interactive viewer drawer for owner, privacy-respecting count for other users */}
+        <div className="relative z-10 p-4 bg-gradient-to-t from-black/75 via-black/45 to-transparent flex items-center justify-between text-xs text-white/90">
+          {isOwner ? (
+            <button
+              type="button"
+              onClick={() => setShowViewersSheet(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white/15 hover:bg-white/25 backdrop-blur-xs font-semibold tabular-nums transition cursor-pointer"
+              aria-label="Inspect viewers"
+            >
+              <Eye className="w-4 h-4" />
+              <span>
+                {accurateViewCount} {accurateViewCount === 1 ? 'view' : 'views'}
+              </span>
+              <ChevronUp className="w-3.5 h-3.5 opacity-80" />
+            </button>
+          ) : (
+            <span
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-black/30 tabular-nums font-medium"
+              title="Unique views excluding status owner"
+            >
+              <Eye className="w-4 h-4" />
+              {accurateViewCount} {accurateViewCount === 1 ? 'view' : 'views'}
+            </span>
+          )}
+          <span className="text-white/75">Disappears after 24h</span>
         </div>
+
+        {/* Owner-only Slide-up Viewer List Sheet */}
+        {isOwner && showViewersSheet && (
+          <div className="absolute inset-0 z-20 flex flex-col justify-end bg-black/55 backdrop-blur-xs">
+            <div className="bg-[var(--vibe-surface)] text-[var(--vibe-text)] rounded-t-3xl max-h-[72%] flex flex-col border-t border-[var(--vibe-border)] shadow-2xl">
+              <div className="px-4 py-3.5 border-b border-[var(--vibe-border)] flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Users className="w-4 h-4" style={{ color: 'var(--vibe-accent)' }} />
+                  <h4 className="text-sm font-bold font-display">
+                    Viewed by ({accurateViewCount})
+                  </h4>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowViewersSheet(false)}
+                  className="w-8 h-8 rounded-xl hover:bg-[var(--vibe-surface-elevated)] flex items-center justify-center cursor-pointer"
+                  aria-label="Close viewers list"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="flex-1 overflow-y-auto p-3 space-y-1.5">
+                {loadingViewers && combinedViewers.length === 0 ? (
+                  <div className="py-10 flex items-center justify-center gap-2 text-xs text-[var(--vibe-text-muted)]">
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                    <span>Loading viewers...</span>
+                  </div>
+                ) : combinedViewers.length === 0 ? (
+                  <div className="py-10 px-4 text-center">
+                    <p className="text-sm font-semibold">No views yet</p>
+                    <p className="text-xs text-[var(--vibe-text-muted)] mt-1">
+                      When friends open your update, their name and view time will appear here. Your own views are never counted.
+                    </p>
+                  </div>
+                ) : (
+                  combinedViewers.map((viewer) => (
+                    <div
+                      key={viewer.viewerId}
+                      className="flex items-center gap-3 p-2.5 rounded-2xl bg-[var(--vibe-app-bg)] border border-[var(--vibe-border)]"
+                    >
+                      <Avatar src={viewer.photoURL} name={viewer.displayName} size="sm" />
+                      <div className="min-w-0 flex-1">
+                        <p className="text-sm font-semibold truncate">{viewer.displayName}</p>
+                        <p className="text-[11px] text-[var(--vibe-text-muted)] truncate">
+                          @{viewer.username}
+                        </p>
+                      </div>
+                      <div className="text-right shrink-0">
+                        {viewer.viewedAt ? (
+                          <>
+                            <p className="text-[11px] font-semibold tabular-nums">
+                              {formatMessageTime(viewer.viewedAt)}
+                            </p>
+                            <p className="text-[10px] text-[var(--vibe-text-muted)]">
+                              {formatLastSeen(viewer.viewedAt)}
+                            </p>
+                          </>
+                        ) : (
+                          <p className="text-[11px] text-[var(--vibe-text-muted)]">Viewed</p>
+                        )}
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );

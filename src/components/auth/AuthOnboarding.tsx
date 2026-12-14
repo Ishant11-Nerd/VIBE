@@ -27,7 +27,9 @@ import {
   buildApkAuthCallbackUrl,
   completeNativeGoogleSignIn,
   consumePendingNativeAuthHash,
+  consumePendingNativeGoogleResult,
   isNativeAndroidApp,
+  signInWithNativeGoogleIdToken,
   startNativeGoogleSignIn,
 } from '../../lib/nativeAuth';
 import {
@@ -40,7 +42,7 @@ import { VibeMark } from '../common/VibeLogo';
 import { ThemeDecorations } from '../themes/ThemeDecorations';
 
 export const ApkGoogleAuthBridge: React.FC<{ state: string }> = ({ state }) => {
-  const { colorMode, activeThemeId } = useVibe();
+  const { resolvedColorMode, activeThemeId } = useVibe();
   const [busy, setBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [callbackUrl, setCallbackUrl] = useState<string | null>(null);
@@ -109,7 +111,7 @@ export const ApkGoogleAuthBridge: React.FC<{ state: string }> = ({ state }) => {
 
   return (
     <div className="relative min-h-screen flex items-center justify-center p-6 pt-safe pb-safe bg-[var(--vibe-app-bg)] text-[var(--vibe-text)] overflow-hidden">
-      <ThemeDecorations themeId={activeThemeId} mode={colorMode} variant="auth" />
+      <ThemeDecorations themeId={activeThemeId} mode={resolvedColorMode} variant="auth" />
       <div className="relative z-10 max-w-md w-full rounded-3xl p-8 bg-[var(--vibe-surface)] border border-[var(--vibe-border)] shadow-xl text-center">
         <div className="flex items-center justify-center gap-3 mb-6">
           <VibeMark size={42} />
@@ -191,13 +193,14 @@ export const AuthOnboarding: React.FC = () => {
     profile,
     profileLoaded,
     colorMode,
+    resolvedColorMode,
     toggleColorMode,
     activeThemeId,
     logout,
     notify,
   } = useVibe();
 
-  const isDark = colorMode === 'dark';
+  const isDark = resolvedColorMode === 'dark';
 
   const [busy, setBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -218,6 +221,64 @@ export const AuthOnboarding: React.FC = () => {
   useEffect(() => {
     if (!isNativeAndroidApp()) return;
     let active = true;
+
+    const processPendingNativeGoogle = async () => {
+      if (nativeAuthInFlightRef.current) return;
+      const result = consumePendingNativeGoogleResult();
+      if (!result) return;
+
+      if (result.idToken) {
+        nativeAuthInFlightRef.current = true;
+        setErrorMsg(null);
+        setInfoMsg('Signing into VIBE...');
+        setBusy(true);
+        try {
+          const signedIn = await signInWithNativeGoogleIdToken(result.idToken);
+          if (active && signedIn) {
+            setInfoMsg(null);
+            notify('Signed in with Google', 'success');
+          }
+        } catch (err) {
+          if (!active) return;
+          setInfoMsg(null);
+          const raw = err instanceof Error ? err.message : '';
+          if (raw.includes('account-exists-with-different-credential')) {
+            setErrorMsg(
+              'An account with this email already exists using a different sign-in method. Sign in with your original account.'
+            );
+          } else {
+            setErrorMsg(raw || 'Google sign-in failed. Please try again.');
+          }
+        } finally {
+          nativeAuthInFlightRef.current = false;
+          if (active) setBusy(false);
+        }
+        return;
+      }
+
+      if (result.errorCode === 'cancelled') {
+        setBusy(false);
+        setInfoMsg(null);
+        setErrorMsg('Google sign-in was cancelled. Tap Continue with Google whenever you are ready.');
+        return;
+      }
+
+      if (result.errorCode === 'fallback_browser') {
+        setBusy(false);
+        setErrorMsg(null);
+        setInfoMsg(
+          result.errorMessage ||
+            'Finish choosing your Google account in the browser — you will return to VIBE automatically.'
+        );
+        return;
+      }
+
+      if (result.errorMessage) {
+        setBusy(false);
+        setInfoMsg(null);
+        setErrorMsg(result.errorMessage);
+      }
+    };
 
     const processPendingAuth = async () => {
       if (nativeAuthInFlightRef.current) return;
@@ -245,13 +306,20 @@ export const AuthOnboarding: React.FC = () => {
       }
     };
 
+    void processPendingNativeGoogle();
     void processPendingAuth();
+
+    const onNativeGoogleResult = () => {
+      void processPendingNativeGoogle();
+    };
     const onNativeAuth = () => {
       void processPendingAuth();
     };
+    window.addEventListener('vibe-native-google-result', onNativeGoogleResult);
     window.addEventListener('vibe-native-auth', onNativeAuth);
     return () => {
       active = false;
+      window.removeEventListener('vibe-native-google-result', onNativeGoogleResult);
       window.removeEventListener('vibe-native-auth', onNativeAuth);
     };
   }, [notify]);
@@ -260,13 +328,20 @@ export const AuthOnboarding: React.FC = () => {
     setErrorMsg(null);
     setInfoMsg(null);
     if (isNativeAndroidApp()) {
-      const launched = startNativeGoogleSignIn();
-      if (launched) {
+      setBusy(true);
+      const { launched, mode } = startNativeGoogleSignIn();
+      if (launched && mode === 'native') {
+        setInfoMsg('Choose your Google account to continue.');
+      } else if (launched && mode === 'browser') {
+        setBusy(false);
         setInfoMsg(
           'Finish choosing your Google account in the browser — you will return to VIBE automatically.'
         );
       } else {
-        setErrorMsg('Could not open the browser for Google Sign-In. Please try again.');
+        setBusy(false);
+        setErrorMsg(
+          'Native Google Sign-In bridge is unavailable in this build. Please update to the latest VIBE APK.'
+        );
       }
       return;
     }
@@ -276,7 +351,7 @@ export const AuthOnboarding: React.FC = () => {
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Google sign-in failed.';
       setErrorMsg(
-        msg.includes('popup-closed-by-user')
+        msg.includes('popup-closed-by-user') || msg.includes('cancelled-popup-request')
           ? 'Sign-in window was closed. Try again whenever you are ready.'
           : msg
       );
@@ -358,7 +433,7 @@ export const AuthOnboarding: React.FC = () => {
   if (firebaseUser && !firebaseUser.emailVerified) {
     return (
       <div className="relative min-h-screen flex items-center justify-center p-6 pt-safe pb-safe bg-[var(--vibe-app-bg)] text-[var(--vibe-text)] overflow-hidden">
-        <ThemeDecorations themeId={activeThemeId} mode={colorMode} variant="auth" />
+        <ThemeDecorations themeId={activeThemeId} mode={resolvedColorMode} variant="auth" />
         <div className="relative z-10 max-w-md w-full rounded-3xl p-8 bg-[var(--vibe-surface)] border border-[var(--vibe-border)] shadow-xl">
           <div className="flex items-center justify-between gap-3 mb-6">
             <div className="flex items-center gap-3">
@@ -437,7 +512,7 @@ export const AuthOnboarding: React.FC = () => {
   if (firebaseUser && profileLoaded && !profile) {
     return (
       <div className="relative min-h-screen flex items-center justify-center p-5 pt-safe pb-safe bg-[var(--vibe-app-bg)] text-[var(--vibe-text)] overflow-hidden">
-        <ThemeDecorations themeId={activeThemeId} mode={colorMode} variant="auth" />
+        <ThemeDecorations themeId={activeThemeId} mode={resolvedColorMode} variant="auth" />
         <div className="relative z-10 max-w-md w-full rounded-3xl p-7 sm:p-8 bg-[var(--vibe-surface)] border border-[var(--vibe-border)] shadow-xl">
           <div className="flex items-center justify-between mb-6">
             <div className="flex items-center gap-3">
@@ -656,7 +731,7 @@ export const AuthOnboarding: React.FC = () => {
 
       {/* Right auth card (Full dark/light mode with ambient theme accent & quick toggle) */}
       <div className="relative lg:col-span-5 flex flex-col justify-between px-6 py-8 sm:px-12 pt-safe pb-safe bg-[var(--vibe-surface)] overflow-hidden">
-        <ThemeDecorations themeId={activeThemeId} mode={colorMode} variant="header" />
+        <ThemeDecorations themeId={activeThemeId} mode={resolvedColorMode} variant="header" />
 
         {/* Top Bar: Mobile Brand + Theme Mode Toggle */}
         <div className="relative z-10 flex items-center justify-between gap-2 mb-6">

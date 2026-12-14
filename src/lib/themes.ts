@@ -1,4 +1,13 @@
-import { ColorMode, CustomThemeConfig, FontFamilyId, ThemeId } from '../types/vibe';
+import {
+  ColorMode,
+  CustomThemeConfig,
+  CustomThemeTokens,
+  FontFamilyId,
+  FontSizeScale,
+  ResolvedColorMode,
+  ThemeId,
+} from '../types/vibe';
+import { syncAndroidSystemBars } from './nativeAuth';
 
 export interface ThemePalette {
   appBg: string;
@@ -15,10 +24,49 @@ export interface ThemePalette {
   bubbleMeText: string;
   bubbleThem: string;
   bubbleThemText: string;
+  inputBg: string;
+  inputText: string;
+  navBg: string;
+  headerBg: string;
+  headerText: string;
+  buttonBg: string;
+  buttonText: string;
+  iconColor: string;
+  cardBg: string;
+  onlineColor: string;
   wallpaper?: string;
   wallpaperOpacity?: number;
   gradientBg?: string;
 }
+
+type PresetPalette = Omit<
+  ThemePalette,
+  | 'inputBg'
+  | 'inputText'
+  | 'navBg'
+  | 'headerBg'
+  | 'headerText'
+  | 'buttonBg'
+  | 'buttonText'
+  | 'iconColor'
+  | 'cardBg'
+  | 'onlineColor'
+> &
+  Partial<
+    Pick<
+      ThemePalette,
+      | 'inputBg'
+      | 'inputText'
+      | 'navBg'
+      | 'headerBg'
+      | 'headerText'
+      | 'buttonBg'
+      | 'buttonText'
+      | 'iconColor'
+      | 'cardBg'
+      | 'onlineColor'
+    >
+  >;
 
 export interface VibeTheme {
   id: ThemeId;
@@ -26,8 +74,8 @@ export interface VibeTheme {
   tagline: string;
   isRomantic?: boolean;
   swatches: [string, string, string];
-  light: ThemePalette;
-  dark: ThemePalette;
+  light: PresetPalette;
+  dark: PresetPalette;
 }
 
 export const WALLPAPER_PRESETS = [
@@ -54,7 +102,13 @@ export const WALLPAPER_PRESETS = [
   },
 ] as const;
 
-export const FONT_OPTIONS: { id: FontFamilyId; label: string; sample: string; css: string; displayCss: string }[] = [
+export const FONT_OPTIONS: {
+  id: FontFamilyId;
+  label: string;
+  sample: string;
+  css: string;
+  displayCss: string;
+}[] = [
   {
     id: 'jakarta',
     label: 'Plus Jakarta Sans',
@@ -90,6 +144,18 @@ export const FONT_OPTIONS: { id: FontFamilyId; label: string; sample: string; cs
     css: "'JetBrains Mono', ui-monospace, monospace",
     displayCss: "'JetBrains Mono', ui-monospace, monospace",
   },
+];
+
+export const FONT_SIZE_OPTIONS: {
+  id: FontSizeScale;
+  label: string;
+  scale: number;
+  px: number;
+}[] = [
+  { id: 'sm', label: 'Small', scale: 0.92, px: 14.72 },
+  { id: 'md', label: 'Default', scale: 1, px: 16 },
+  { id: 'lg', label: 'Large', scale: 1.08, px: 17.28 },
+  { id: 'xl', label: 'Extra Large', scale: 1.16, px: 18.56 },
 ];
 
 export const VIBE_THEMES: VibeTheme[] = [
@@ -278,7 +344,8 @@ export const VIBE_THEMES: VibeTheme[] = [
       bubbleMeText: '#ffffff',
       bubbleThem: '#ffffff',
       bubbleThemText: '#311510',
-      gradientBg: 'linear-gradient(155deg, rgba(251,146,60,0.12) 0%, rgba(236,72,153,0.10) 55%, rgba(147,51,234,0.10) 100%)',
+      gradientBg:
+        'linear-gradient(155deg, rgba(251,146,60,0.12) 0%, rgba(236,72,153,0.10) 55%, rgba(147,51,234,0.10) 100%)',
     },
     dark: {
       appBg: '#150c12',
@@ -295,7 +362,8 @@ export const VIBE_THEMES: VibeTheme[] = [
       bubbleMeText: '#ffffff',
       bubbleThem: '#2c1925',
       bubbleThemText: '#fff5f0',
-      gradientBg: 'linear-gradient(155deg, rgba(249,115,22,0.12) 0%, rgba(219,39,119,0.12) 55%, rgba(126,34,206,0.16) 100%)',
+      gradientBg:
+        'linear-gradient(155deg, rgba(249,115,22,0.12) 0%, rgba(219,39,119,0.12) 55%, rgba(126,34,206,0.16) 100%)',
     },
   },
   {
@@ -360,7 +428,8 @@ export const VIBE_THEMES: VibeTheme[] = [
       bubbleMeText: '#ffffff',
       bubbleThem: '#ffffff',
       bubbleThemText: '#29153d',
-      gradientBg: 'linear-gradient(180deg, rgba(216,180,254,0.18) 0%, rgba(250,245,255,0.4) 100%)',
+      gradientBg:
+        'linear-gradient(180deg, rgba(216,180,254,0.18) 0%, rgba(250,245,255,0.4) 100%)',
     },
     dark: {
       appBg: '#110b19',
@@ -437,7 +506,8 @@ export const VIBE_THEMES: VibeTheme[] = [
       bubbleMeText: '#ffffff',
       bubbleThem: '#ffffff',
       bubbleThemText: '#0f1029',
-      gradientBg: 'linear-gradient(135deg, rgba(6,182,212,0.10) 0%, rgba(168,85,247,0.10) 100%)',
+      gradientBg:
+        'linear-gradient(135deg, rgba(6,182,212,0.10) 0%, rgba(168,85,247,0.10) 100%)',
     },
     dark: {
       appBg: '#06050e',
@@ -454,13 +524,14 @@ export const VIBE_THEMES: VibeTheme[] = [
       bubbleMeText: '#ffffff',
       bubbleThem: '#16142e',
       bubbleThemText: '#e0f2fe',
-      gradientBg: 'linear-gradient(145deg, rgba(168,85,247,0.16) 0%, rgba(6,182,212,0.14) 100%)',
+      gradientBg:
+        'linear-gradient(145deg, rgba(168,85,247,0.16) 0%, rgba(6,182,212,0.14) 100%)',
     },
   },
   {
     id: 'custom',
     name: 'Custom',
-    tagline: 'Craft your own colors, bubbles & chat wallpaper',
+    tagline: 'Craft every color, bubble, surface & wallpaper',
     swatches: ['#0ea5e9', '#ec4899', '#10b981'],
     light: {
       appBg: '#f8fafc',
@@ -497,14 +568,60 @@ export const VIBE_THEMES: VibeTheme[] = [
   },
 ];
 
-export const DEFAULT_CUSTOM_THEME: CustomThemeConfig = {
+export const DEFAULT_CUSTOM_LIGHT_TOKENS: CustomThemeTokens = {
   appBg: '#f8fafc',
+  surface: '#ffffff',
   chatBg: '#eef2ff',
   myBubble: '#4f46e5',
   theirBubble: '#ffffff',
+  myBubbleText: '#ffffff',
+  theirBubbleText: '#0f172a',
   accent: '#4f46e5',
   text: '#0f172a',
+  mutedText: '#64748b',
+  inputBg: '#f1f5f9',
+  inputText: '#0f172a',
+  navBg: '#ffffff',
+  headerBg: '#ffffff',
+  headerText: '#0f172a',
+  buttonBg: '#4f46e5',
+  buttonText: '#ffffff',
+  iconColor: '#334155',
+  borderColor: '#e2e8f0',
+  cardBg: '#ffffff',
+  onlineColor: '#10b981',
   wallpaper: '',
+};
+
+export const DEFAULT_CUSTOM_DARK_TOKENS: CustomThemeTokens = {
+  appBg: '#0b0f19',
+  surface: '#111827',
+  chatBg: '#0f172a',
+  myBubble: '#6366f1',
+  theirBubble: '#1e293b',
+  myBubbleText: '#ffffff',
+  theirBubbleText: '#f8fafc',
+  accent: '#818cf8',
+  text: '#f8fafc',
+  mutedText: '#94a3b8',
+  inputBg: '#1e293b',
+  inputText: '#f8fafc',
+  navBg: '#111827',
+  headerBg: '#111827',
+  headerText: '#f8fafc',
+  buttonBg: '#6366f1',
+  buttonText: '#ffffff',
+  iconColor: '#cbd5e1',
+  borderColor: '#1f2937',
+  cardBg: '#111827',
+  onlineColor: '#34d399',
+  wallpaper: '',
+};
+
+export const DEFAULT_CUSTOM_THEME: CustomThemeConfig = {
+  ...DEFAULT_CUSTOM_LIGHT_TOKENS,
+  lightOverrides: { ...DEFAULT_CUSTOM_LIGHT_TOKENS },
+  darkOverrides: { ...DEFAULT_CUSTOM_DARK_TOKENS },
 };
 
 export const LITTLE_LOVE_MESSAGES = [
@@ -520,13 +637,178 @@ export const LITTLE_LOVE_MESSAGES = [
   'Here is a pocket full of love for the rest of your day.',
 ];
 
-function isDarkHex(hex: string): boolean {
-  const clean = hex.replace('#', '');
-  if (clean.length !== 6) return false;
-  const r = parseInt(clean.slice(0, 2), 16);
-  const g = parseInt(clean.slice(2, 4), 16);
-  const b = parseInt(clean.slice(4, 6), 16);
-  return (r * 299 + g * 587 + b * 114) / 1000 < 150;
+// ============================================================================
+// WCAG 2.1 Color & Contrast Utilities
+// ============================================================================
+
+export function normalizeHex(hex: string | undefined, fallback = '#0f172a'): string {
+  if (!hex) return fallback;
+  const trimmed = hex.trim();
+  if (/^#[0-9a-fA-F]{6}$/.test(trimmed)) return trimmed.toLowerCase();
+  if (/^#[0-9a-fA-F]{3}$/.test(trimmed)) {
+    const [, r, g, b] = trimmed;
+    return `#${r}${r}${g}${g}${b}${b}`.toLowerCase();
+  }
+  return fallback;
+}
+
+function hexToRgb(hex: string): [number, number, number] {
+  const clean = normalizeHex(hex).slice(1);
+  return [
+    parseInt(clean.slice(0, 2), 16),
+    parseInt(clean.slice(2, 4), 16),
+    parseInt(clean.slice(4, 6), 16),
+  ];
+}
+
+export function getRelativeLuminance(hex: string): number {
+  const [r, g, b] = hexToRgb(hex).map((c) => {
+    const s = c / 255;
+    return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+  });
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+
+export function getContrastRatio(fgHex: string, bgHex: string): number {
+  const l1 = getRelativeLuminance(fgHex);
+  const l2 = getRelativeLuminance(bgHex);
+  const lighter = Math.max(l1, l2);
+  const darker = Math.min(l1, l2);
+  return (lighter + 0.05) / (darker + 0.05);
+}
+
+export function isDarkHex(hex: string): boolean {
+  const [r, g, b] = hexToRgb(hex);
+  return (r * 299 + g * 587 + b * 114) / 1000 < 145;
+}
+
+export function suggestAccessibleTextColor(bgHex: string): string {
+  const whiteRatio = getContrastRatio('#ffffff', bgHex);
+  const darkRatio = getContrastRatio('#0f172a', bgHex);
+  return whiteRatio >= darkRatio ? '#ffffff' : '#0f172a';
+}
+
+export interface ContrastWarning {
+  id: string;
+  label: string;
+  fgKey: keyof CustomThemeTokens;
+  bgKey: keyof CustomThemeTokens;
+  fgHex: string;
+  bgHex: string;
+  ratio: number;
+  minRatio: number;
+  suggestedFg: string;
+}
+
+export function auditCustomThemeContrast(tokens: CustomThemeTokens): ContrastWarning[] {
+  const pairs: {
+    id: string;
+    label: string;
+    fgKey: keyof CustomThemeTokens;
+    bgKey: keyof CustomThemeTokens;
+    minRatio: number;
+  }[] = [
+    { id: 'text-app', label: 'Primary Text on App Background', fgKey: 'text', bgKey: 'appBg', minRatio: 4.5 },
+    { id: 'text-surface', label: 'Primary Text on Cards / Surface', fgKey: 'text', bgKey: 'surface', minRatio: 4.5 },
+    { id: 'me-bubble', label: 'Sent Message Text on Sent Bubble', fgKey: 'myBubbleText', bgKey: 'myBubble', minRatio: 4.5 },
+    { id: 'them-bubble', label: 'Received Text on Received Bubble', fgKey: 'theirBubbleText', bgKey: 'theirBubble', minRatio: 4.5 },
+    { id: 'input', label: 'Input Text on Input Field', fgKey: 'inputText', bgKey: 'inputBg', minRatio: 4.5 },
+    { id: 'button', label: 'Button Text on Button Background', fgKey: 'buttonText', bgKey: 'buttonBg', minRatio: 4.5 },
+    { id: 'header', label: 'Header Text on Header Background', fgKey: 'headerText', bgKey: 'headerBg', minRatio: 4.5 },
+  ];
+
+  const warnings: ContrastWarning[] = [];
+  for (const pair of pairs) {
+    const fgHex = normalizeHex(tokens[pair.fgKey] as string | undefined, '#0f172a');
+    const bgHex = normalizeHex(tokens[pair.bgKey] as string | undefined, '#ffffff');
+    const ratio = getContrastRatio(fgHex, bgHex);
+    if (ratio < pair.minRatio) {
+      warnings.push({
+        id: pair.id,
+        label: pair.label,
+        fgKey: pair.fgKey,
+        bgKey: pair.bgKey,
+        fgHex,
+        bgHex,
+        ratio: Math.round(ratio * 10) / 10,
+        minRatio: pair.minRatio,
+        suggestedFg: suggestAccessibleTextColor(bgHex),
+      });
+    }
+  }
+  return warnings;
+}
+
+export function resolveColorMode(mode: ColorMode): ResolvedColorMode {
+  if (mode === 'light' || mode === 'dark') return mode;
+  if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+    return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+  }
+  return 'dark';
+}
+
+export function getEffectiveCustomTokens(
+  customTheme: CustomThemeConfig | undefined,
+  resolvedMode: ResolvedColorMode
+): CustomThemeTokens {
+  const defaults =
+    resolvedMode === 'dark' ? DEFAULT_CUSTOM_DARK_TOKENS : DEFAULT_CUSTOM_LIGHT_TOKENS;
+  if (!customTheme) return { ...defaults };
+
+  const modeOverrides =
+    resolvedMode === 'dark' ? customTheme.darkOverrides : customTheme.lightOverrides;
+
+  // Legacy custom themes (saved before lightOverrides/darkOverrides existed) apply cleanly
+  if (modeOverrides && Object.keys(modeOverrides).length > 0) {
+    return {
+      ...defaults,
+      ...modeOverrides,
+      wallpaper: modeOverrides.wallpaper ?? customTheme.wallpaper ?? '',
+    };
+  }
+
+  return {
+    ...defaults,
+    appBg: customTheme.appBg || defaults.appBg,
+    surface: customTheme.surface || defaults.surface,
+    chatBg: customTheme.chatBg || defaults.chatBg,
+    myBubble: customTheme.myBubble || defaults.myBubble,
+    theirBubble: customTheme.theirBubble || defaults.theirBubble,
+    myBubbleText: customTheme.myBubbleText || suggestAccessibleTextColor(customTheme.myBubble || defaults.myBubble),
+    theirBubbleText:
+      customTheme.theirBubbleText || suggestAccessibleTextColor(customTheme.theirBubble || defaults.theirBubble),
+    accent: customTheme.accent || defaults.accent,
+    text: customTheme.text || defaults.text,
+    mutedText: customTheme.mutedText || defaults.mutedText,
+    inputBg: customTheme.inputBg || defaults.inputBg,
+    inputText: customTheme.inputText || customTheme.text || defaults.inputText,
+    navBg: customTheme.navBg || customTheme.surface || defaults.navBg,
+    headerBg: customTheme.headerBg || customTheme.surface || defaults.headerBg,
+    headerText: customTheme.headerText || customTheme.text || defaults.headerText,
+    buttonBg: customTheme.buttonBg || customTheme.accent || defaults.buttonBg,
+    buttonText: customTheme.buttonText || suggestAccessibleTextColor(customTheme.buttonBg || customTheme.accent || defaults.accent),
+    iconColor: customTheme.iconColor || defaults.iconColor,
+    borderColor: customTheme.borderColor || defaults.borderColor,
+    cardBg: customTheme.cardBg || customTheme.surface || defaults.cardBg,
+    onlineColor: customTheme.onlineColor || defaults.onlineColor,
+    wallpaper: customTheme.wallpaper || '',
+  };
+}
+
+function hydratePresetPalette(base: PresetPalette, resolvedMode: ResolvedColorMode): ThemePalette {
+  return {
+    ...base,
+    inputBg: base.inputBg || base.surfaceElevated,
+    inputText: base.inputText || base.text,
+    navBg: base.navBg || base.surface,
+    headerBg: base.headerBg || base.surface,
+    headerText: base.headerText || base.text,
+    buttonBg: base.buttonBg || base.accent,
+    buttonText: base.buttonText || base.accentText,
+    iconColor: base.iconColor || base.textMuted,
+    cardBg: base.cardBg || base.surface,
+    onlineColor: base.onlineColor || (resolvedMode === 'dark' ? '#34d399' : '#10b981'),
+  };
 }
 
 export function resolvePalette(
@@ -534,26 +816,49 @@ export function resolvePalette(
   mode: ColorMode,
   customTheme?: CustomThemeConfig
 ): ThemePalette {
+  const resolvedMode = resolveColorMode(mode);
   const found = VIBE_THEMES.find((t) => t.id === themeId) || VIBE_THEMES[0];
-  const base = mode === 'dark' ? found.dark : found.light;
+  const base = hydratePresetPalette(resolvedMode === 'dark' ? found.dark : found.light, resolvedMode);
+
   if (themeId === 'custom' && customTheme) {
-    const meDark = isDarkHex(customTheme.myBubble);
-    const themDark = isDarkHex(customTheme.theirBubble);
-    const accentDark = isDarkHex(customTheme.accent);
+    const tokens = getEffectiveCustomTokens(customTheme, resolvedMode);
+    const accentHex = normalizeHex(tokens.accent, base.accent);
+    const buttonHex = normalizeHex(tokens.buttonBg || accentHex, accentHex);
+    const myBubbleHex = normalizeHex(tokens.myBubble, base.bubbleMe);
+    const theirBubbleHex = normalizeHex(tokens.theirBubble, base.bubbleThem);
+    const surfaceHex = normalizeHex(tokens.surface || base.surface, base.surface);
+
     return {
       ...base,
-      appBg: customTheme.appBg || base.appBg,
-      chatBg: customTheme.chatBg || base.chatBg,
-      accent: customTheme.accent || base.accent,
-      accentText: accentDark ? '#ffffff' : '#0f172a',
-      accentSoft: `${customTheme.accent || base.accent}24`,
-      bubbleMe: customTheme.myBubble || base.bubbleMe,
-      bubbleMeText: meDark ? '#ffffff' : '#0f172a',
-      bubbleThem: customTheme.theirBubble || base.bubbleThem,
-      bubbleThemText: themDark ? '#ffffff' : '#0f172a',
-      text: customTheme.text || base.text,
-      wallpaper: customTheme.wallpaper || '',
-      wallpaperOpacity: customTheme.wallpaper ? 0.35 : 0,
+      appBg: normalizeHex(tokens.appBg, base.appBg),
+      surface: surfaceHex,
+      surfaceElevated: normalizeHex(tokens.inputBg || base.surfaceElevated, base.surfaceElevated),
+      chatBg: normalizeHex(tokens.chatBg, base.chatBg),
+      border: tokens.borderColor || base.border,
+      text: normalizeHex(tokens.text, base.text),
+      textMuted: normalizeHex(tokens.mutedText || base.textMuted, base.textMuted),
+      accent: accentHex,
+      accentSoft: `${accentHex}24`,
+      accentText: normalizeHex(tokens.buttonText || suggestAccessibleTextColor(accentHex), '#ffffff'),
+      bubbleMe: myBubbleHex,
+      bubbleMeText: normalizeHex(tokens.myBubbleText || suggestAccessibleTextColor(myBubbleHex), '#ffffff'),
+      bubbleThem: theirBubbleHex,
+      bubbleThemText: normalizeHex(
+        tokens.theirBubbleText || suggestAccessibleTextColor(theirBubbleHex),
+        base.bubbleThemText
+      ),
+      inputBg: normalizeHex(tokens.inputBg || base.surfaceElevated, base.inputBg),
+      inputText: normalizeHex(tokens.inputText || tokens.text, base.inputText),
+      navBg: normalizeHex(tokens.navBg || surfaceHex, surfaceHex),
+      headerBg: normalizeHex(tokens.headerBg || surfaceHex, surfaceHex),
+      headerText: normalizeHex(tokens.headerText || tokens.text, base.headerText),
+      buttonBg: buttonHex,
+      buttonText: normalizeHex(tokens.buttonText || suggestAccessibleTextColor(buttonHex), '#ffffff'),
+      iconColor: normalizeHex(tokens.iconColor || tokens.mutedText || base.textMuted, base.iconColor),
+      cardBg: normalizeHex(tokens.cardBg || surfaceHex, surfaceHex),
+      onlineColor: normalizeHex(tokens.onlineColor || base.onlineColor, base.onlineColor),
+      wallpaper: tokens.wallpaper || '',
+      wallpaperOpacity: tokens.wallpaper ? 0.35 : 0,
     };
   }
   return base;
@@ -563,16 +868,21 @@ export function applyThemeToDocument(
   themeId: ThemeId,
   mode: ColorMode,
   fontFamily: FontFamilyId,
-  customTheme?: CustomThemeConfig
+  customTheme?: CustomThemeConfig,
+  fontSize: FontSizeScale = 'md'
 ): ThemePalette {
-  const palette = resolvePalette(themeId, mode, customTheme);
+  const resolvedMode = resolveColorMode(mode);
+  const palette = resolvePalette(themeId, resolvedMode, customTheme);
   const root = document.documentElement;
-  if (mode === 'dark') {
+  if (resolvedMode === 'dark') {
     root.classList.add('dark');
   } else {
     root.classList.remove('dark');
   }
+
   const fontOpt = FONT_OPTIONS.find((f) => f.id === fontFamily) || FONT_OPTIONS[0];
+  const sizeOpt = FONT_SIZE_OPTIONS.find((s) => s.id === fontSize) || FONT_SIZE_OPTIONS[1];
+
   root.style.setProperty('--vibe-app-bg', palette.appBg);
   root.style.setProperty('--vibe-surface', palette.surface);
   root.style.setProperty('--vibe-surface-elevated', palette.surfaceElevated);
@@ -587,13 +897,28 @@ export function applyThemeToDocument(
   root.style.setProperty('--vibe-bubble-me-text', palette.bubbleMeText);
   root.style.setProperty('--vibe-bubble-them', palette.bubbleThem);
   root.style.setProperty('--vibe-bubble-them-text', palette.bubbleThemText);
+  root.style.setProperty('--vibe-input-bg', palette.inputBg);
+  root.style.setProperty('--vibe-input-text', palette.inputText);
+  root.style.setProperty('--vibe-nav-bg', palette.navBg);
+  root.style.setProperty('--vibe-header-bg', palette.headerBg);
+  root.style.setProperty('--vibe-header-text', palette.headerText);
+  root.style.setProperty('--vibe-button-bg', palette.buttonBg);
+  root.style.setProperty('--vibe-button-text', palette.buttonText);
+  root.style.setProperty('--vibe-icon', palette.iconColor);
+  root.style.setProperty('--vibe-card-bg', palette.cardBg);
+  root.style.setProperty('--vibe-online', palette.onlineColor);
   root.style.setProperty('--vibe-font', fontOpt.css);
   root.style.setProperty('--vibe-display-font', fontOpt.displayCss);
+  root.style.setProperty('--vibe-font-scale', String(sizeOpt.scale));
+  root.style.fontSize = `${sizeOpt.px}px`;
 
-  // Sync browser status bar theme-color dynamically
+  // Sync browser & Android native status/navigation bar colors dynamically
+  const barBg = normalizeHex(palette.headerBg, palette.surface);
   const metaTheme = document.querySelector('meta[name="theme-color"]');
   if (metaTheme) {
-    metaTheme.setAttribute('content', palette.accent);
+    metaTheme.setAttribute('content', barBg);
   }
+  syncAndroidSystemBars(barBg, !isDarkHex(barBg));
+
   return palette;
 }

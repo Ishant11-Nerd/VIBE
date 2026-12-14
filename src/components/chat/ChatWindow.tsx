@@ -82,6 +82,7 @@ import {
 import { Avatar } from '../common/Avatar';
 import { ThemeDecorations } from '../themes/ThemeDecorations';
 import { ChatInfoDrawer } from './ChatInfoDrawer';
+import { VoiceMessagePlayer } from './VoiceMessagePlayer';
 
 interface ChatWindowProps {
   conversation: Conversation;
@@ -92,7 +93,7 @@ interface ChatWindowProps {
 const QUICK_EMOJIS = ['❤️', '😂', '😍', '🔥', '🥹', '👍', '✨', '🎉', '🫶', '🙏', '🥰', '🌹'];
 const REACTION_BAR = ['❤️', '😂', '😮', '😢', '🔥', '👍'];
 
-const ChatMessageMedia: React.FC<{ msg: Message }> = ({ msg }) => {
+const ChatMessageMedia: React.FC<{ msg: Message; isMine: boolean }> = ({ msg, isMine }) => {
   const resolvedURL = useResolvedMediaUrl(msg.mediaURL);
   if (!msg.mediaURL) return null;
 
@@ -141,15 +142,12 @@ const ChatMessageMedia: React.FC<{ msg: Message }> = ({ msg }) => {
 
   if (msg.type === 'voice') {
     return (
-      <div
-        onClick={(e) => e.stopPropagation()}
-        className="flex items-center gap-2 min-w-[205px]"
-      >
-        <audio src={resolvedURL} controls className="h-9 max-w-[220px]" />
-        <span className="text-[11px] opacity-75 tabular-nums shrink-0">
-          {formatDuration(msg.mediaDuration)}
-        </span>
-      </div>
+      <VoiceMessagePlayer
+        src={resolvedURL}
+        durationSec={msg.mediaDuration}
+        messageId={msg.id}
+        isMine={isMine}
+      />
     );
   }
 
@@ -239,9 +237,13 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
   const msgSwipeStartRef = useRef<{ id: string; x: number; y: number } | null>(null);
 
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
-  const inputRef = useRef<HTMLInputElement | null>(null);
+  const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const typingTimeoutRef = useRef<number | null>(null);
   const lastTypingEmitRef = useRef<number>(0);
+  const pendingCreatedAtRef = useRef<Map<string, number>>(new Map());
+  const initialScrollConvRef = useRef<string | null>(null);
+  const lastTimelineTailIdRef = useRef<string | null>(null);
+  const isPrependingOlderRef = useRef(false);
 
   // Apply per-chat theme dynamically to whole UI while chat is open
   useEffect(() => {
@@ -282,13 +284,18 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
           otherProfile?.displayName ||
           'VIBE Chat';
 
-  // Live messages listener (latest 40 messages)
+  // Live messages listener (latest 40 messages, deterministic newest-at-bottom ordering)
   useEffect(() => {
     setLoadingInitial(true);
+    setLiveMessages([]);
     setOlderMessages([]);
+    setOldestLiveDoc(null);
     setOldestPageDoc(null);
     setHasMoreOlder(true);
     setOptimisticMessages([]);
+    pendingCreatedAtRef.current.clear();
+    initialScrollConvRef.current = null;
+    lastTimelineTailIdRef.current = null;
 
     const q = query(
       collection(db, 'conversations', conversation.id, 'messages'),
@@ -300,11 +307,19 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
     const unsub = onSnapshot(
       q,
       (snap) => {
-        const docs = snap.docs.map((d) => ({
-          id: d.id,
-          ...(d.data() as Omit<Message, 'id'>),
-        }));
-        setLiveMessages(docs.reverse());
+        const baseNow = Date.now();
+        const docs = snap.docs.map((d, idx) => {
+          const data = d.data() as Omit<Message, 'id'>;
+          if (!data.createdAt && !pendingCreatedAtRef.current.has(d.id)) {
+            // Keep pending local serverTimestamp writes at the newest end
+            pendingCreatedAtRef.current.set(d.id, baseNow + (snap.docs.length - idx));
+          }
+          return {
+            id: d.id,
+            ...data,
+          };
+        });
+        setLiveMessages(docs);
         setOldestLiveDoc(snap.docs.length > 0 ? snap.docs[snap.docs.length - 1] : null);
         if (snap.docs.length < 40) setHasMoreOlder(false);
         setOptimisticMessages([]);
@@ -374,13 +389,31 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
   const allVisibleMessages = useMemo(() => {
     const nowMs = Date.now();
     const byId = new Map<string, Message>();
+    // Merge older -> live -> optimistic so newer snapshots always overwrite stale entries
     for (const m of [...olderMessages, ...liveMessages, ...optimisticMessages]) {
       if (m.status === 'cancelled') continue;
       if (m.status === 'scheduled' && m.senderId !== profile?.uid) continue;
       if (m.expiresAt && m.expiresAt.toMillis() <= nowMs) continue;
       byId.set(m.id, m);
     }
-    const list = Array.from(byId.values());
+
+    const getSortMs = (m: Message): number => {
+      if (m.createdAt && typeof m.createdAt.toMillis === 'function') {
+        return m.createdAt.toMillis();
+      }
+      const existing = pendingCreatedAtRef.current.get(m.id);
+      if (existing !== undefined) return existing;
+      const fallback = m._optimistic ? Date.now() + 5000 : Date.now();
+      pendingCreatedAtRef.current.set(m.id, fallback);
+      return fallback;
+    };
+
+    const list = Array.from(byId.values()).sort((a, b) => {
+      const diff = getSortMs(a) - getSortMs(b);
+      if (diff !== 0) return diff;
+      return a.id.localeCompare(b.id);
+    });
+
     if (searchQuery.trim()) {
       const q = searchQuery.trim().toLowerCase();
       return list.filter(
@@ -409,37 +442,137 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
     el.scrollTo({ top: el.scrollHeight, behavior: smooth ? 'smooth' : 'auto' });
   };
 
+  // Guarantee conversation always opens at latest (bottom) message and stays pinned on new messages
   useEffect(() => {
+    if (loadingInitial) return;
     const el = scrollContainerRef.current;
     if (!el) return;
-    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-    if (distanceFromBottom < 200 || loadingInitial) {
-      scrollToBottom(!loadingInitial);
+
+    const latestId =
+      timelineMessages.length > 0 ? timelineMessages[timelineMessages.length - 1].id : null;
+
+    if (initialScrollConvRef.current !== conversation.id) {
+      initialScrollConvRef.current = conversation.id;
+      lastTimelineTailIdRef.current = latestId;
+      requestAnimationFrame(() => {
+        scrollToBottom(false);
+        window.setTimeout(() => scrollToBottom(false), 90);
+      });
+      return;
     }
-  }, [timelineMessages.length, loadingInitial]);
+
+    if (isPrependingOlderRef.current) {
+      isPrependingOlderRef.current = false;
+      return;
+    }
+
+    const tailChanged = latestId !== lastTimelineTailIdRef.current;
+    lastTimelineTailIdRef.current = latestId;
+    if (!tailChanged) return;
+
+    const latestMsg = timelineMessages[timelineMessages.length - 1];
+    const isOwnNewMessage = latestMsg?.senderId === profile?.uid;
+    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    if (isOwnNewMessage || distanceFromBottom < 220) {
+      requestAnimationFrame(() => scrollToBottom(true));
+    }
+  }, [conversation.id, loadingInitial, timelineMessages, profile?.uid]);
+
+  const handleLoadOlder = async () => {
+    const cursor = oldestPageDoc || oldestLiveDoc;
+    if (!cursor || loadingOlder || !hasMoreOlder) return;
+    const el = scrollContainerRef.current;
+    const prevScrollHeight = el ? el.scrollHeight : 0;
+    const prevScrollTop = el ? el.scrollTop : 0;
+
+    setLoadingOlder(true);
+    isPrependingOlderRef.current = true;
+    try {
+      const res = await loadOlderMessages(conversation.id, cursor, 35);
+      setOlderMessages((prev) => [...res.messages, ...prev]);
+      if (res.oldestDoc) setOldestPageDoc(res.oldestDoc);
+      setHasMoreOlder(res.hasMore);
+
+      // Preserve exact viewport anchor after older messages prepend
+      requestAnimationFrame(() => {
+        const container = scrollContainerRef.current;
+        if (container && prevScrollHeight > 0) {
+          const delta = container.scrollHeight - prevScrollHeight;
+          if (delta > 0) {
+            container.scrollTop = prevScrollTop + delta;
+          }
+        }
+      });
+    } catch {
+      isPrependingOlderRef.current = false;
+      notify('Could not load older messages.', 'error');
+    } finally {
+      setLoadingOlder(false);
+    }
+  };
 
   const handleScroll = () => {
     const el = scrollContainerRef.current;
     if (!el) return;
     const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
     setShowScrollBottom(distanceFromBottom > 280);
-  };
-
-  const handleLoadOlder = async () => {
-    const cursor = oldestPageDoc || oldestLiveDoc;
-    if (!cursor || loadingOlder) return;
-    setLoadingOlder(true);
-    try {
-      const res = await loadOlderMessages(conversation.id, cursor, 35);
-      setOlderMessages((prev) => [...res.messages, ...prev]);
-      if (res.oldestDoc) setOldestPageDoc(res.oldestDoc);
-      setHasMoreOlder(res.hasMore);
-    } catch {
-      notify('Could not load older messages.', 'error');
-    } finally {
-      setLoadingOlder(false);
+    if (el.scrollTop < 72 && hasMoreOlder && !loadingOlder && !loadingInitial && !searchQuery) {
+      void handleLoadOlder();
     }
   };
+
+  // Auto-expand multiline textarea smoothly up to ~5 lines, then scroll internally
+  useEffect(() => {
+    const el = inputRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    const nextHeight = Math.min(Math.max(el.scrollHeight, 44), 136);
+    el.style.height = `${nextHeight}px`;
+  }, [draft]);
+
+  // Allow Android back button to dismiss chat-local sheets/drawers before leaving conversation
+  useEffect(() => {
+    const onChatBack = (e: Event) => {
+      if (showInfo) {
+        e.preventDefault();
+        setShowInfo(false);
+      } else if (showAttachSheet) {
+        e.preventDefault();
+        setShowAttachSheet(false);
+      } else if (selectedActionMsg) {
+        e.preventDefault();
+        setSelectedActionMsg(null);
+      } else if (forwardingMsg) {
+        e.preventDefault();
+        setForwardingMsg(null);
+      } else if (showEmojiPicker) {
+        e.preventDefault();
+        setShowEmojiPicker(false);
+      } else if (showSearch) {
+        e.preventDefault();
+        setShowSearch(false);
+        setSearchQuery('');
+      }
+    };
+    window.addEventListener('vibe-chat-back', onChatBack);
+    return () => window.removeEventListener('vibe-chat-back', onChatBack);
+  }, [showInfo, showAttachSheet, selectedActionMsg, forwardingMsg, showEmojiPicker, showSearch]);
+
+  // Clean up any active voice recording stream/timer on unmount
+  useEffect(() => {
+    return () => {
+      if (recordTimerRef.current) window.clearInterval(recordTimerRef.current);
+      const rec = mediaRecorderRef.current;
+      if (rec) {
+        try {
+          if (rec.state !== 'inactive') rec.stop();
+        } catch {
+          // ignore
+        }
+        rec.stream.getTracks().forEach((t) => t.stop());
+      }
+    };
+  }, []);
 
   const handleDraftChange = (value: string) => {
     setDraft(value);
@@ -1257,7 +1390,7 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
                           msg.type === 'video' ||
                           msg.type === 'voice' ||
                           msg.type === 'file') &&
-                          msg.mediaURL && <ChatMessageMedia msg={msg} />}
+                          msg.mediaURL && <ChatMessageMedia msg={msg} isMine={isMine} />}
 
                         {msg.text && (
                           <p className="text-[15px] leading-relaxed whitespace-pre-wrap break-words">
@@ -1486,7 +1619,7 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
             </div>
           </div>
         ) : (
-          <form onSubmit={handleSendText} className="flex items-center gap-1.5 pb-1">
+          <form onSubmit={handleSendText} className="flex items-end gap-1.5 pb-1">
             {/* Unified + Attachment Trigger (Accessible on both iOS & Android!) */}
             <button
               type="button"
@@ -1501,23 +1634,42 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
               <Plus className="w-5 h-5" />
             </button>
 
-            <div className="flex-1 min-w-0 relative flex items-center">
-              <input
+            <div className="flex-1 min-w-0 relative flex items-end">
+              <textarea
                 ref={inputRef}
-                type="text"
+                rows={1}
                 value={draft}
                 onChange={(e) => handleDraftChange(e.target.value)}
+                onKeyDown={(e) => {
+                  // Respect active IME composition (Gboard / CJK / predictive text)
+                  if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                  if (e.key === 'Enter' && !e.shiftKey) {
+                    e.preventDefault();
+                    if (draft.trim()) {
+                      void handleSendText();
+                    }
+                  }
+                }}
                 onFocus={() => setShowEmojiPicker(false)}
                 placeholder={isLoveMode ? 'Write something sweet...' : 'Message...'}
                 maxLength={4000}
-                className="w-full h-11 pl-4 pr-11 rounded-2xl bg-[var(--vibe-surface-elevated)] text-base sm:text-sm focus:outline-none focus:ring-2 focus:ring-[var(--vibe-accent)]"
+                spellCheck
+                autoCorrect="on"
+                autoCapitalize="sentences"
+                autoComplete="on"
+                enterKeyHint="send"
+                className="w-full min-h-[44px] max-h-[136px] py-2.5 pl-4 pr-11 rounded-2xl text-base sm:text-sm leading-snug resize-none overflow-y-auto focus:outline-none focus:ring-2 focus:ring-[var(--vibe-accent)]"
+                style={{
+                  backgroundColor: 'var(--vibe-input-bg)',
+                  color: 'var(--vibe-input-text)',
+                }}
               />
               <button
                 type="button"
                 onClick={() => setShowEmojiPicker((s) => !s)}
-                className="absolute right-1 min-w-[40px] min-h-[40px] rounded-xl flex items-center justify-center cursor-pointer"
-                title="Emoji"
-                aria-label="Toggle emoji tray"
+                className="absolute right-1 bottom-0.5 min-w-[40px] min-h-[40px] rounded-xl flex items-center justify-center cursor-pointer"
+                title="Quick emoji"
+                aria-label="Toggle quick emoji tray"
               >
                 <Smile className="w-5 h-5 text-[var(--vibe-text-muted)]" />
               </button>
@@ -1541,7 +1693,7 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
               <button
                 type="submit"
                 className="min-w-[44px] min-h-[44px] rounded-2xl flex items-center justify-center shrink-0 active:scale-95 transition hover:opacity-90 cursor-pointer"
-                style={{ backgroundColor: 'var(--vibe-accent)', color: 'var(--vibe-accent-text)' }}
+                style={{ backgroundColor: 'var(--vibe-button-bg)', color: 'var(--vibe-button-text)' }}
                 aria-label="Send message"
               >
                 <Send className="w-4 h-4" />

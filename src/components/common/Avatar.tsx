@@ -101,7 +101,8 @@ export const Avatar: React.FC<AvatarProps> = ({
         <span
           title="Online"
           aria-label="Online"
-          className="absolute bottom-0 right-0 w-3 h-3 rounded-full bg-emerald-500 ring-2 ring-[var(--vibe-surface)]"
+          className="absolute bottom-0 right-0 w-3 h-3 rounded-full ring-2 ring-[var(--vibe-surface)]"
+          style={{ backgroundColor: 'var(--vibe-online)' }}
         />
       )}
     </div>

@@ -1,4 +1,5 @@
 import React from 'react';
+import { resolveColorMode } from '../../lib/themes';
 import { ColorMode, ThemeId } from '../../types/vibe';
 
 export interface ThemeDecorationMeta {
@@ -76,25 +77,98 @@ interface ThemeDecorationsProps {
   mode: ColorMode;
   variant: 'header' | 'stage' | 'preview' | 'auth';
   floatingHeartsEnabled?: boolean;
+  effectsEnabled?: boolean;
 }
+
+const HomepageAmbientLayer: React.FC<{
+  themeId: ThemeId;
+  isDark: boolean;
+  variant: 'header' | 'stage' | 'preview' | 'auth';
+}> = ({ themeId, isDark, variant }) => {
+  if (variant === 'preview') return null;
+  const meta = THEME_DECOR_META[themeId] || THEME_DECOR_META.default;
+  const isHeader = variant === 'header';
+
+  return (
+    <>
+      {/* Drifting soft aurora mesh ribbon */}
+      <div
+        className="absolute -inset-x-10 -top-10 h-44 rounded-full blur-3xl animate-vibe-aurora"
+        style={{
+          background: `radial-gradient(ellipse at 30% 40%, var(--vibe-accent) 0%, ${meta.accentSecondary} 45%, transparent 74%)`,
+          opacity: isDark ? (isHeader ? 0.24 : 0.2) : isHeader ? 0.16 : 0.14,
+        }}
+      />
+
+      {/* Subtle glass shimmer sweep across homepage header */}
+      {isHeader && (
+        <div
+          className="absolute inset-y-0 -left-1/3 w-1/3 animate-vibe-sheen"
+          style={{
+            background: isDark
+              ? 'linear-gradient(90deg, transparent 0%, rgba(255,255,255,0.09) 50%, transparent 100%)'
+              : 'linear-gradient(90deg, transparent 0%, rgba(255,255,255,0.42) 50%, transparent 100%)',
+          }}
+        />
+      )}
+
+      {/* Floating luminous ambient particles (compositor-only, lightweight) */}
+      {(isHeader
+        ? [
+            { left: '14%', bottom: '10%', size: 5, delay: '0s' },
+            { left: '42%', bottom: '18%', size: 4, delay: '2.2s' },
+            { left: '72%', bottom: '12%', size: 6, delay: '4.1s' },
+            { left: '88%', bottom: '24%', size: 4, delay: '1.3s' },
+          ]
+        : [
+            { left: '18%', bottom: '12%', size: 7, delay: '0.4s' },
+            { left: '34%', bottom: '28%', size: 5, delay: '2.6s' },
+            { left: '62%', bottom: '16%', size: 6, delay: '1.4s' },
+            { left: '78%', bottom: '32%', size: 5, delay: '3.8s' },
+            { left: '50%', bottom: '8%', size: 4, delay: '5.1s' },
+          ]
+      ).map((mote, i) => (
+        <span
+          key={i}
+          className="absolute rounded-full animate-vibe-mote"
+          style={{
+            left: mote.left,
+            bottom: mote.bottom,
+            width: mote.size,
+            height: mote.size,
+            animationDelay: mote.delay,
+            backgroundColor: i % 2 === 0 ? 'var(--vibe-accent)' : meta.accentSecondary,
+            boxShadow: `0 0 ${mote.size * 2}px var(--vibe-accent)`,
+            opacity: isDark ? 0.65 : 0.45,
+          }}
+        />
+      ))}
+    </>
+  );
+};
 
 export const ThemeDecorations: React.FC<ThemeDecorationsProps> = ({
   themeId,
   mode,
   variant,
   floatingHeartsEnabled = true,
+  effectsEnabled = true,
 }) => {
-  const isDark = mode === 'dark';
+  const isDark = resolveColorMode(mode) === 'dark';
   const isCompact = variant === 'header' || variant === 'preview';
   const isStage = variant === 'stage' || variant === 'auth';
 
   // Opacity multiplier tuned for legibility on both dark and light surfaces
   const lineOpacity = isDark ? (isCompact ? 0.28 : 0.24) : isCompact ? 0.22 : 0.2;
   const glowOpacity = isDark ? (isCompact ? 0.34 : 0.36) : isCompact ? 0.24 : 0.28;
+  const ambientLayer = effectsEnabled ? (
+    <HomepageAmbientLayer themeId={themeId} isDark={isDark} variant={variant} />
+  ) : null;
 
   if (themeId === 'love') {
     return (
       <div className="pointer-events-none absolute inset-0 overflow-hidden select-none" aria-hidden="true">
+        {ambientLayer}
         {/* Warm rose silk aura */}
         <div
           className="absolute -top-12 -right-10 w-56 h-56 rounded-full blur-3xl animate-vibe-glow"
@@ -201,6 +275,7 @@ export const ThemeDecorations: React.FC<ThemeDecorationsProps> = ({
   if (themeId === 'midnight') {
     return (
       <div className="pointer-events-none absolute inset-0 overflow-hidden select-none" aria-hidden="true">
+        {ambientLayer}
         {/* Amethyst nebula glow */}
         <div
           className="absolute -top-14 right-4 w-60 h-60 rounded-full blur-3xl animate-vibe-glow"
@@ -292,6 +367,7 @@ export const ThemeDecorations: React.FC<ThemeDecorationsProps> = ({
   if (themeId === 'ocean') {
     return (
       <div className="pointer-events-none absolute inset-0 overflow-hidden select-none" aria-hidden="true">
+        {ambientLayer}
         {/* Sunlit turquoise caustic glow */}
         <div
           className="absolute -top-12 -right-8 w-64 h-52 rounded-full blur-3xl animate-vibe-glow"
@@ -356,6 +432,7 @@ export const ThemeDecorations: React.FC<ThemeDecorationsProps> = ({
   if (themeId === 'sunset') {
     return (
       <div className="pointer-events-none absolute inset-0 overflow-hidden select-none" aria-hidden="true">
+        {ambientLayer}
         {/* Apricot-to-plum horizon glow */}
         <div
           className="absolute -top-10 right-6 w-56 h-56 rounded-full blur-3xl animate-vibe-glow"
@@ -421,6 +498,7 @@ export const ThemeDecorations: React.FC<ThemeDecorationsProps> = ({
   if (themeId === 'forest') {
     return (
       <div className="pointer-events-none absolute inset-0 overflow-hidden select-none" aria-hidden="true">
+        {ambientLayer}
         {/* Canopy sunlight glow */}
         <div
           className="absolute -top-12 -right-8 w-56 h-56 rounded-full blur-3xl animate-vibe-glow"
@@ -490,6 +568,7 @@ export const ThemeDecorations: React.FC<ThemeDecorationsProps> = ({
   if (themeId === 'lavender') {
     return (
       <div className="pointer-events-none absolute inset-0 overflow-hidden select-none" aria-hidden="true">
+        {ambientLayer}
         <div
           className="absolute -top-12 right-0 w-60 h-60 rounded-full blur-3xl animate-vibe-glow"
           style={{
@@ -544,6 +623,7 @@ export const ThemeDecorations: React.FC<ThemeDecorationsProps> = ({
   if (themeId === 'minimal') {
     return (
       <div className="pointer-events-none absolute inset-0 overflow-hidden select-none" aria-hidden="true">
+        {ambientLayer}
         {/* Crisp Swiss architectural dot matrix & hairline compass geometry */}
         <svg
           className="absolute top-0 right-0 w-52 h-36 sm:w-72 sm:h-48"
@@ -575,6 +655,7 @@ export const ThemeDecorations: React.FC<ThemeDecorationsProps> = ({
   if (themeId === 'cyberpunk') {
     return (
       <div className="pointer-events-none absolute inset-0 overflow-hidden select-none" aria-hidden="true">
+        {ambientLayer}
         {/* Dual cobalt & ultraviolet holographic glow */}
         <div
           className="absolute -top-12 right-0 w-56 h-56 rounded-full blur-3xl animate-vibe-glow"
@@ -643,6 +724,7 @@ export const ThemeDecorations: React.FC<ThemeDecorationsProps> = ({
   if (themeId === 'custom') {
     return (
       <div className="pointer-events-none absolute inset-0 overflow-hidden select-none" aria-hidden="true">
+        {ambientLayer}
         <div
           className="absolute -top-12 -right-8 w-56 h-56 rounded-full blur-3xl animate-vibe-glow"
           style={{
@@ -679,6 +761,7 @@ export const ThemeDecorations: React.FC<ThemeDecorationsProps> = ({
   // Default theme: Luminous orbital glass prism rings & soft cobalt aurora
   return (
     <div className="pointer-events-none absolute inset-0 overflow-hidden select-none" aria-hidden="true">
+      {ambientLayer}
       <div
         className="absolute -top-14 -right-10 w-60 h-60 rounded-full blur-3xl animate-vibe-glow"
         style={{

@@ -32,7 +32,8 @@ const CHEVRON_LAUNCHER_STYLES = [
   { id: 'chevron-ink', alias: 'LauncherChevronInk', icon: 'ic_vibe_chevron_ink', isDefault: false },
 ];
 
-// 1. Patch AndroidManifest.xml with permissions, keyboard resize, auth deep-link & 15 dynamic Chevron launcher aliases
+// 1. Patch AndroidManifest.xml with permissions, full-screen call intent, predictive back,
+//    keyboard resize, auth deep-link & 15 dynamic Chevron launcher aliases
 function patchManifest() {
   if (!fs.existsSync(manifestPath)) {
     throw new Error(`AndroidManifest.xml not found at ${manifestPath}`);
@@ -47,6 +48,8 @@ function patchManifest() {
     '<uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />',
     '<uses-permission android:name="android.permission.VIBRATE" />',
     '<uses-permission android:name="android.permission.POST_NOTIFICATIONS" />',
+    '<uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />',
+    '<uses-permission android:name="android.permission.WAKE_LOCK" />',
     '<uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />',
     '<uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />',
     '<uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />',
@@ -66,15 +69,23 @@ function patchManifest() {
     );
   }
 
+  // Enable Android 13+/14+ predictive back gestures cleanly
+  if (!xml.includes('android:enableOnBackInvokedCallback=')) {
+    xml = xml.replace(
+      '<application',
+      '<application\n        android:enableOnBackInvokedCallback="true"'
+    );
+  }
+
   // Ensure keyboard resizes the WebView cleanly so chat composer sits above keyboard
   if (!xml.includes('android:windowSoftInputMode=')) {
     xml = xml.replace(
       /<activity([^>]*android:name="[^"]*MainActivity"[^>]*)>/,
-      '<activity$1\n            android:windowSoftInputMode="adjustResize">'
+      '<activity$1\n            android:windowSoftInputMode="adjustResize"\n            android:showWhenLocked="true"\n            android:turnScreenOn="true">'
     );
   }
 
-  // Register com.vibe.messaging://auth-callback deep link on MainActivity so Chrome always returns cleanly
+  // Register com.vibe.messaging://auth-callback deep link on MainActivity for optional web-auth fallback
   if (!xml.includes('android:host="auth-callback"')) {
     const deepLinkFilter = `            <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
@@ -114,11 +125,16 @@ function patchManifest() {
   }
 
   fs.writeFileSync(manifestPath, xml, 'utf8');
-  console.log('✓ Patched AndroidManifest.xml permissions, auth deep-link & 15 Chevron launcher aliases');
+  console.log('✓ Patched AndroidManifest.xml permissions, call intents, predictive back & 15 Chevron launcher aliases');
 }
 
-// 2. Patch MainActivity.java for VIBE dark bars, Google Auth bridge, native notifications,
-//    live homescreen icon switching, and instant onStop/onStart Firestore presence sync.
+// 2. Patch MainActivity.java with:
+//    - Native AndroidX Credential Manager Google Sign-In (zero browser 404 redirects!)
+//    - Safe validated optional web-auth fallback (never opens a 404 URL)
+//    - High-priority Incoming Call notifications with Accept/Decline actions & caller avatar
+//    - Predictive Android back button / swipe gesture bridge
+//    - Dynamic status/navigation bar color sync
+//    - 15 live Chevron homescreen icons & instant onStop/onStart presence sync
 function patchMainActivity() {
   const javaDir = path.join(mainDir, 'java', 'com', 'vibe', 'messaging');
   const mainActivityPath = path.join(javaDir, 'MainActivity.java');
@@ -131,6 +147,7 @@ function patchMainActivity() {
   const javaSource = `package com.vibe.messaging;
 
 import android.Manifest;
+import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
@@ -138,39 +155,63 @@ import android.content.ComponentName;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.graphics.Color;
+import android.media.AudioAttributes;
+import android.media.RingtoneManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.CancellationSignal;
+import android.view.WindowManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebView;
+import androidx.activity.OnBackPressedCallback;
+import androidx.annotation.NonNull;
 import androidx.core.app.ActivityCompat;
 import androidx.core.app.NotificationCompat;
 import androidx.core.app.NotificationManagerCompat;
 import androidx.core.content.ContextCompat;
 import androidx.core.view.WindowCompat;
+import androidx.core.view.WindowInsetsControllerCompat;
+import androidx.credentials.Credential;
+import androidx.credentials.CredentialManager;
+import androidx.credentials.CredentialManagerCallback;
+import androidx.credentials.CustomCredential;
+import androidx.credentials.GetCredentialRequest;
+import androidx.credentials.GetCredentialResponse;
+import androidx.credentials.exceptions.GetCredentialCancellationException;
+import androidx.credentials.exceptions.GetCredentialException;
+import androidx.credentials.exceptions.NoCredentialException;
 import com.getcapacitor.BridgeActivity;
+import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption;
+import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential;
+import com.google.android.libraries.identity.googleid.GoogleIdTokenParsingException;
+import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
+import org.json.JSONObject;
 
 public class MainActivity extends BridgeActivity {
-    private static final String PRE_AUTH_ORIGIN =
-        "https://ais-pre-tuqr5hqnvom5i6pxbuqhyc-729027538399.asia-southeast1.run.app";
-    private static final String DEV_AUTH_ORIGIN =
-        "https://ais-dev-tuqr5hqnvom5i6pxbuqhyc-729027538399.asia-southeast1.run.app";
-
     private static final int REQ_POST_NOTIFICATIONS = 9001;
+    private static final int CALL_NOTIFICATION_ID = 77001;
     private static final String PREFS_NAME = "vibe_android_prefs";
     private static final String KEY_NOTIF_ASKED = "notif_permission_asked";
     private static final String KEY_ACTIVE_LOGO = "active_chevron_logo_id";
     private static final String DEFAULT_LOGO_ID = "chevron-classic";
     private static final String CHANNEL_MESSAGES = "vibe_messages";
     private static final String CHANNEL_UPDATES = "vibe_updates";
+    private static final String CHANNEL_CALLS = "vibe_calls";
+    private static final String EXTRA_CALL_ID = "vibe_call_id";
+    private static final String EXTRA_CALL_ACTION = "vibe_call_action";
 
     private static final Map<String, String> LAUNCHER_ALIASES = new LinkedHashMap<>();
     static {
@@ -179,30 +220,168 @@ ${aliasMapInit}
 
     private final Object authLock = new Object();
     private String pendingAuthFragment = null;
+    private String pendingGoogleResultJson = null;
+
+    private final Object callActionLock = new Object();
+    private String pendingCallActionJson = null;
+
     private final AtomicInteger notificationIdSeq = new AtomicInteger(1000);
+    private final ExecutorService ioExecutor = Executors.newCachedThreadPool();
 
     private volatile String presenceProjectId = null;
     private volatile String presenceDatabaseId = null;
     private volatile String presenceUid = null;
     private volatile String presenceIdToken = null;
 
+    private OnBackPressedCallback vibeBackCallback;
+
     private final class VibeAndroidBridge {
+        /**
+         * Primary Android Google Sign-In using AndroidX Credential Manager.
+         * Authenticates natively inside the OS Google Account Picker and returns a verified idToken
+         * straight to Firebase Auth without launching Chrome or risking 404 redirects.
+         */
+        @JavascriptInterface
+        public void startNativeGoogleSignIn(final String webClientId, final String preferredWebOrigin, final String state) {
+            final String safeClientId = webClientId != null ? webClientId.trim() : "";
+            final String safeState = state != null ? state.replaceAll("[^a-zA-Z0-9_-]", "") : "";
+
+            if (safeClientId.isEmpty()) {
+                deliverGoogleResult(null, "config_error", "Google Web Client ID is missing from app configuration.");
+                return;
+            }
+
+            runOnUiThread(() -> {
+                try {
+                    CredentialManager credentialManager = CredentialManager.create(MainActivity.this);
+                    GetSignInWithGoogleOption.Builder optionBuilder =
+                        new GetSignInWithGoogleOption.Builder(safeClientId);
+                    if (!safeState.isEmpty()) {
+                        optionBuilder.setNonce(safeState);
+                    }
+                    GetCredentialRequest request = new GetCredentialRequest.Builder()
+                        .addCredentialOption(optionBuilder.build())
+                        .build();
+
+                    credentialManager.getCredentialAsync(
+                        MainActivity.this,
+                        request,
+                        new CancellationSignal(),
+                        ioExecutor,
+                        new CredentialManagerCallback<GetCredentialResponse, GetCredentialException>() {
+                            @Override
+                            public void onResult(GetCredentialResponse result) {
+                                Credential credential = result.getCredential();
+                                if (credential instanceof CustomCredential
+                                    && GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL.equals(credential.getType())) {
+                                    try {
+                                        GoogleIdTokenCredential googleCred =
+                                            GoogleIdTokenCredential.createFrom(credential.getData());
+                                        String idToken = googleCred.getIdToken();
+                                        if (idToken != null && !idToken.isEmpty()) {
+                                            deliverGoogleResult(idToken, null, null);
+                                        } else {
+                                            deliverGoogleResult(null, "empty_token", "Google did not return an ID token. Please try again.");
+                                        }
+                                    } catch (GoogleIdTokenParsingException e) {
+                                        deliverGoogleResult(null, "parse_error", "Could not read Google sign-in token. Please try again.");
+                                    }
+                                } else {
+                                    deliverGoogleResult(null, "unsupported_credential", "Unexpected Google credential type returned.");
+                                }
+                            }
+
+                            @Override
+                            public void onError(@NonNull GetCredentialException e) {
+                                if (e instanceof GetCredentialCancellationException) {
+                                    deliverGoogleResult(null, "cancelled", "Google sign-in was cancelled.");
+                                    return;
+                                }
+
+                                final String rawMsg = e.getMessage() != null ? e.getMessage() : "";
+                                final boolean isConfigError =
+                                    rawMsg.contains("28444")
+                                    || rawMsg.contains("Developer")
+                                    || rawMsg.contains("SHA")
+                                    || rawMsg.contains("10:")
+                                    || rawMsg.contains("DEVELOPER_ERROR");
+
+                                // Optional verified web-auth fallback ONLY if an explicitly configured
+                                // custom HTTPS origin is reachable with HTTP 200 (never opens a 404 page)
+                                if (preferredWebOrigin != null && preferredWebOrigin.startsWith("https://")) {
+                                    String trimmed = preferredWebOrigin.replaceAll("/+$", "");
+                                    if (isVerifiedVibeAuthOrigin(trimmed)) {
+                                        String authUrl = trimmed + "/?vibe_apk_auth=1&state=" + Uri.encode(safeState);
+                                        runOnUiThread(() -> openExternalBrowser(authUrl));
+                                        deliverGoogleResult(null, "fallback_browser", "Continuing Google sign-in in your browser...");
+                                        return;
+                                    }
+                                }
+
+                                if (e instanceof NoCredentialException) {
+                                    deliverGoogleResult(
+                                        null,
+                                        "no_credential",
+                                        "No Google account is available on this device or Google Play Services needs an update. Add a Google account in Android Settings and try again."
+                                    );
+                                } else if (isConfigError) {
+                                    deliverGoogleResult(
+                                        null,
+                                        "sha1_not_configured",
+                                        "Google Sign-In is not authorized for this APK signing certificate yet. Add the Android app (com.vibe.messaging) and its SHA-1 / SHA-256 fingerprint in Firebase Console > Project Settings."
+                                    );
+                                } else {
+                                    deliverGoogleResult(
+                                        null,
+                                        "auth_failed",
+                                        rawMsg.isEmpty()
+                                            ? "Google Sign-In failed. Check your internet connection and Google Play Services."
+                                            : "Google Sign-In failed: " + rawMsg
+                                    );
+                                }
+                            }
+                        }
+                    );
+                } catch (Exception ex) {
+                    deliverGoogleResult(
+                        null,
+                        "bridge_error",
+                        ex.getMessage() != null ? ex.getMessage() : "Could not launch Google Sign-In."
+                    );
+                }
+            });
+        }
+
+        /**
+         * Legacy signature preserved for compatibility; validates origin strictly so it never opens a 404 URL.
+         */
         @JavascriptInterface
         public void startGoogleAuth(final String state, final String preferredOrigin) {
             final String safeState = state != null ? state.replaceAll("[^a-zA-Z0-9_-]", "") : "";
-            new Thread(() -> {
-                String origin = resolveLiveAuthOrigin(preferredOrigin);
-                String authUrl = origin + "/?vibe_apk_auth=1&state=" + Uri.encode(safeState);
-                runOnUiThread(() -> openExternalBrowser(authUrl));
-            }, "VibeAuthOriginProbe").start();
+            ioExecutor.execute(() -> {
+                if (preferredOrigin != null && preferredOrigin.startsWith("https://")) {
+                    String trimmed = preferredOrigin.replaceAll("/+$", "");
+                    if (isVerifiedVibeAuthOrigin(trimmed)) {
+                        String authUrl = trimmed + "/?vibe_apk_auth=1&state=" + Uri.encode(safeState);
+                        runOnUiThread(() -> openExternalBrowser(authUrl));
+                        return;
+                    }
+                }
+                deliverGoogleResult(
+                    null,
+                    "no_web_origin",
+                    "Web auth fallback URL is not reachable. Please use native Google Sign-In."
+                );
+            });
         }
 
         @JavascriptInterface
-        public void openAuthUrl(final String url) {
-            if (url == null || !url.startsWith("https://")) {
-                return;
+        public String consumePendingGoogleResult() {
+            synchronized (authLock) {
+                String val = pendingGoogleResultJson;
+                pendingGoogleResultJson = null;
+                return val != null ? val : "";
             }
-            runOnUiThread(() -> openExternalBrowser(url));
         }
 
         @JavascriptInterface
@@ -250,6 +429,54 @@ ${aliasMapInit}
         }
 
         @JavascriptInterface
+        public void showIncomingCallNotification(
+            final String callId,
+            final String callerName,
+            final String callKind,
+            final String callerPhotoUrl
+        ) {
+            if (callId == null || callId.trim().isEmpty()) return;
+            ioExecutor.execute(() -> {
+                Bitmap avatarBitmap = fetchAvatarBitmap(callerPhotoUrl);
+                runOnUiThread(() -> postIncomingCallNotification(callId.trim(), callerName, callKind, avatarBitmap));
+            });
+        }
+
+        @JavascriptInterface
+        public void dismissIncomingCallNotification(final String callId) {
+            runOnUiThread(() -> {
+                try {
+                    NotificationManagerCompat.from(MainActivity.this).cancel(CALL_NOTIFICATION_ID);
+                } catch (Exception ignored) {
+                    // ignore
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public String consumePendingCallAction() {
+            synchronized (callActionLock) {
+                String val = pendingCallActionJson;
+                pendingCallActionJson = null;
+                return val != null ? val : "";
+            }
+        }
+
+        @JavascriptInterface
+        public void setCanGoBack(final boolean canGoBack) {
+            runOnUiThread(() -> {
+                if (vibeBackCallback != null) {
+                    vibeBackCallback.setEnabled(canGoBack);
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void updateSystemBars(final String bgColorHex, final boolean lightIcons) {
+            runOnUiThread(() -> applySystemBarAppearance(bgColorHex, lightIcons));
+        }
+
+        @JavascriptInterface
         public boolean setAppLauncherIcon(final String logoId) {
             return switchLauncherIcon(logoId);
         }
@@ -283,6 +510,54 @@ ${aliasMapInit}
         }
     }
 
+    private void deliverGoogleResult(final String idToken, final String errorCode, final String errorMessage) {
+        try {
+            JSONObject obj = new JSONObject();
+            if (idToken != null) obj.put("idToken", idToken);
+            if (errorCode != null) obj.put("errorCode", errorCode);
+            if (errorMessage != null) obj.put("errorMessage", errorMessage);
+            String serialized = obj.toString();
+            synchronized (authLock) {
+                pendingGoogleResultJson = serialized;
+            }
+            dispatchJsEvent("vibe-native-google-result");
+        } catch (Exception ignored) {
+            // ignore serialization failure
+        }
+    }
+
+    private void dispatchJsEvent(final String eventName) {
+        if (getBridge() == null || getBridge().getWebView() == null) {
+            return;
+        }
+        final String safeName = eventName.replaceAll("[^a-zA-Z0-9_-]", "");
+        final String js = "window.dispatchEvent(new CustomEvent('" + safeName + "'));";
+        runOnUiThread(() -> {
+            if (getBridge() != null && getBridge().getWebView() != null) {
+                getBridge().getWebView().evaluateJavascript(js, null);
+            }
+        });
+    }
+
+    private void applySystemBarAppearance(final String bgColorHex, final boolean lightIcons) {
+        try {
+            int color = Color.parseColor(bgColorHex);
+            getWindow().setStatusBarColor(color);
+            getWindow().setNavigationBarColor(color);
+            WindowInsetsControllerCompat controller =
+                WindowCompat.getInsetsController(getWindow(), getWindow().getDecorView());
+            if (controller != null) {
+                controller.setAppearanceLightStatusBars(lightIcons);
+                controller.setAppearanceLightNavigationBars(lightIcons);
+            }
+            if (getBridge() != null && getBridge().getWebView() != null) {
+                getBridge().getWebView().setBackgroundColor(color);
+            }
+        } catch (Exception ignored) {
+            // Ignore malformed color values
+        }
+    }
+
     private static String sanitizeField(final String raw) {
         if (raw == null) return null;
         String clean = raw.replaceAll("[^a-zA-Z0-9._()-]", "");
@@ -301,7 +576,6 @@ ${aliasMapInit}
             PackageManager pm = getApplicationContext().getPackageManager();
             String pkg = getApplicationContext().getPackageName();
 
-            // Enable the newly selected alias FIRST so the launcher never loses the app icon
             pm.setComponentEnabledSetting(
                 new ComponentName(pkg, targetAlias),
                 PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
@@ -335,7 +609,7 @@ ${aliasMapInit}
             return;
         }
 
-        new Thread(() -> {
+        ioExecutor.execute(() -> {
             HttpURLConnection conn = null;
             try {
                 String endpoint =
@@ -380,7 +654,7 @@ ${aliasMapInit}
                     conn.disconnect();
                 }
             }
-        }, "VibeNativePresenceSync").start();
+        });
     }
 
     private void dispatchLifecycleEvent(final String state) {
@@ -443,6 +717,116 @@ ${aliasMapInit}
         updateChannel.setDescription("Daily updates and stories shared by friends");
         updateChannel.enableVibration(true);
         manager.createNotificationChannel(updateChannel);
+
+        NotificationChannel callChannel = new NotificationChannel(
+            CHANNEL_CALLS,
+            "Incoming Calls",
+            NotificationManager.IMPORTANCE_HIGH
+        );
+        callChannel.setDescription("Incoming voice and video calls on VIBE");
+        callChannel.enableVibration(true);
+        callChannel.setVibrationPattern(new long[] { 0, 500, 300, 500 });
+        callChannel.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
+        Uri ringtoneUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE);
+        if (ringtoneUri != null) {
+            AudioAttributes audioAttrs = new AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                .build();
+            callChannel.setSound(ringtoneUri, audioAttrs);
+        }
+        manager.createNotificationChannel(callChannel);
+    }
+
+    private Bitmap fetchAvatarBitmap(final String photoUrl) {
+        if (photoUrl == null || !photoUrl.startsWith("https://")) {
+            return null;
+        }
+        HttpURLConnection conn = null;
+        try {
+            URL url = new URL(photoUrl);
+            conn = (HttpURLConnection) url.openConnection();
+            conn.setConnectTimeout(2500);
+            conn.setReadTimeout(2500);
+            conn.setInstanceFollowRedirects(true);
+            if (conn.getResponseCode() == 200) {
+                try (InputStream is = conn.getInputStream()) {
+                    return BitmapFactory.decodeStream(is);
+                }
+            }
+        } catch (Exception ignored) {
+            return null;
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+        return null;
+    }
+
+    private void postIncomingCallNotification(
+        final String callId,
+        final String callerName,
+        final String callKind,
+        final Bitmap avatarBitmap
+    ) {
+        if (!"granted".equals(resolveNotificationPermissionStatus())) {
+            return;
+        }
+        ensureNotificationChannels();
+
+        final String safeCaller = (callerName != null && !callerName.trim().isEmpty()) ? callerName.trim() : "VIBE Caller";
+        final boolean isVideo = "video".equalsIgnoreCase(callKind);
+        final String subtitle = isVideo ? "Incoming video call on VIBE" : "Incoming voice call on VIBE";
+
+        int pendingFlags = PendingIntent.FLAG_UPDATE_CURRENT;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            pendingFlags |= PendingIntent.FLAG_IMMUTABLE;
+        }
+
+        Intent openIntent = new Intent(this, MainActivity.class);
+        openIntent.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_NEW_TASK);
+        openIntent.putExtra(EXTRA_CALL_ID, callId);
+        openIntent.putExtra(EXTRA_CALL_ACTION, "open");
+        PendingIntent fullScreenIntent = PendingIntent.getActivity(this, 7701, openIntent, pendingFlags);
+
+        Intent acceptIntent = new Intent(this, MainActivity.class);
+        acceptIntent.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_NEW_TASK);
+        acceptIntent.putExtra(EXTRA_CALL_ID, callId);
+        acceptIntent.putExtra(EXTRA_CALL_ACTION, "accept");
+        PendingIntent acceptPending = PendingIntent.getActivity(this, 7702, acceptIntent, pendingFlags);
+
+        Intent declineIntent = new Intent(this, MainActivity.class);
+        declineIntent.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_NEW_TASK);
+        declineIntent.putExtra(EXTRA_CALL_ID, callId);
+        declineIntent.putExtra(EXTRA_CALL_ACTION, "decline");
+        PendingIntent declinePending = PendingIntent.getActivity(this, 7703, declineIntent, pendingFlags);
+
+        NotificationCompat.Builder builder = new NotificationCompat.Builder(this, CHANNEL_CALLS)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle(safeCaller)
+            .setContentText(subtitle)
+            .setCategory(NotificationCompat.CATEGORY_CALL)
+            .setPriority(NotificationCompat.PRIORITY_MAX)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setOngoing(true)
+            .setAutoCancel(false)
+            .setContentIntent(fullScreenIntent)
+            .setFullScreenIntent(fullScreenIntent, true)
+            .setVibrate(new long[] { 0, 500, 300, 500 })
+            .addAction(0, "Decline", declinePending)
+            .addAction(0, "Accept", acceptPending);
+
+        if (avatarBitmap != null) {
+            builder.setLargeIcon(avatarBitmap);
+        }
+
+        Notification notif = builder.build();
+        notif.flags |= Notification.FLAG_INSISTENT;
+
+        try {
+            NotificationManagerCompat.from(this).notify(CALL_NOTIFICATION_ID, notif);
+        } catch (SecurityException ignored) {
+            // Permission revoked concurrently
+        }
     }
 
     private void postNativeNotification(final String title, final String body, final String channelType) {
@@ -496,30 +880,18 @@ ${aliasMapInit}
         });
     }
 
-    private String resolveLiveAuthOrigin(final String preferredOrigin) {
-        if (preferredOrigin != null && preferredOrigin.startsWith("https://")) {
-            String trimmed = preferredOrigin.replaceAll("/+$", "");
-            if (isOriginReachable(trimmed)) {
-                return trimmed;
-            }
-        }
-        if (isOriginReachable(PRE_AUTH_ORIGIN)) {
-            return PRE_AUTH_ORIGIN;
-        }
-        return DEV_AUTH_ORIGIN;
-    }
-
-    private boolean isOriginReachable(final String origin) {
+    private boolean isVerifiedVibeAuthOrigin(final String origin) {
         HttpURLConnection conn = null;
         try {
-            URL url = new URL(origin + "/");
+            URL url = new URL(origin + "/?vibe_apk_auth=1");
             conn = (HttpURLConnection) url.openConnection();
-            conn.setRequestMethod("HEAD");
+            conn.setRequestMethod("GET");
             conn.setInstanceFollowRedirects(false);
             conn.setConnectTimeout(2500);
             conn.setReadTimeout(2500);
             int code = conn.getResponseCode();
-            return code >= 200 && code < 400;
+            String contentType = conn.getContentType();
+            return code == 200 && contentType != null && contentType.toLowerCase().contains("text/html");
         } catch (Exception ignored) {
             return false;
         } finally {
@@ -545,21 +917,36 @@ ${aliasMapInit}
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
 
-        // Match VIBE dark launch aesthetic for system bars & WebView
-        getWindow().setStatusBarColor(Color.parseColor("#0b0f19"));
-        getWindow().setNavigationBarColor(Color.parseColor("#0b0f19"));
-        WindowCompat.getInsetsController(getWindow(), getWindow().getDecorView())
-            .setAppearanceLightStatusBars(false);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            setShowWhenLocked(true);
+            setTurnScreenOn(true);
+        } else {
+            getWindow().addFlags(
+                WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED
+                    | WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
+            );
+        }
 
+        // Default dark launch appearance; JS syncs live theme colors immediately on boot
+        applySystemBarAppearance("#0b0f19", false);
         ensureNotificationChannels();
+
+        // Register Android 13+/14+ predictive-back compatible callback (disabled on root home screen)
+        vibeBackCallback = new OnBackPressedCallback(false) {
+            @Override
+            public void handleOnBackPressed() {
+                dispatchJsEvent("vibe-android-back");
+            }
+        };
+        getOnBackPressedDispatcher().addCallback(this, vibeBackCallback);
 
         if (getBridge() != null && getBridge().getWebView() != null) {
             WebView webView = getBridge().getWebView();
-            webView.setBackgroundColor(Color.parseColor("#0b0f19"));
             webView.addJavascriptInterface(new VibeAndroidBridge(), "VibeAndroidBridge");
         }
 
         captureAuthIntent(getIntent());
+        captureCallIntent(getIntent());
     }
 
     @Override
@@ -579,6 +966,7 @@ ${aliasMapInit}
     @Override
     public void onDestroy() {
         sendNativePresenceSync(false);
+        ioExecutor.shutdownNow();
         super.onDestroy();
     }
 
@@ -596,7 +984,10 @@ ${aliasMapInit}
         super.onNewIntent(intent);
         setIntent(intent);
         if (captureAuthIntent(intent)) {
-            notifyWebViewOfPendingAuth();
+            dispatchJsEvent("vibe-native-auth");
+        }
+        if (captureCallIntent(intent)) {
+            dispatchJsEvent("vibe-native-call-action");
         }
     }
 
@@ -604,13 +995,31 @@ ${aliasMapInit}
     public void onResume() {
         super.onResume();
         if (hasPendingAuthFragment()) {
-            notifyWebViewOfPendingAuth();
+            dispatchJsEvent("vibe-native-auth");
+        }
+        if (hasPendingGoogleResult()) {
+            dispatchJsEvent("vibe-native-google-result");
+        }
+        if (hasPendingCallAction()) {
+            dispatchJsEvent("vibe-native-call-action");
         }
     }
 
     private boolean hasPendingAuthFragment() {
         synchronized (authLock) {
             return pendingAuthFragment != null && !pendingAuthFragment.isEmpty();
+        }
+    }
+
+    private boolean hasPendingGoogleResult() {
+        synchronized (authLock) {
+            return pendingGoogleResultJson != null && !pendingGoogleResultJson.isEmpty();
+        }
+    }
+
+    private boolean hasPendingCallAction() {
+        synchronized (callActionLock) {
+            return pendingCallActionJson != null && !pendingCallActionJson.isEmpty();
         }
     }
 
@@ -632,22 +1041,37 @@ ${aliasMapInit}
         return false;
     }
 
-    private void notifyWebViewOfPendingAuth() {
-        if (getBridge() == null || getBridge().getWebView() == null) {
-            return;
+    private boolean captureCallIntent(Intent intent) {
+        if (intent == null) return false;
+        String callId = intent.getStringExtra(EXTRA_CALL_ID);
+        String action = intent.getStringExtra(EXTRA_CALL_ACTION);
+        if (callId == null || callId.isEmpty() || action == null || action.isEmpty()) {
+            return false;
         }
-        final String js = "window.dispatchEvent(new CustomEvent('vibe-native-auth'));";
-        runOnUiThread(() -> {
-            if (getBridge() != null && getBridge().getWebView() != null) {
-                getBridge().getWebView().evaluateJavascript(js, null);
+        try {
+            NotificationManagerCompat.from(this).cancel(CALL_NOTIFICATION_ID);
+        } catch (Exception ignored) {
+            // ignore
+        }
+        try {
+            JSONObject obj = new JSONObject();
+            obj.put("callId", callId);
+            obj.put("action", action);
+            synchronized (callActionLock) {
+                pendingCallActionJson = obj.toString();
             }
-        });
+            intent.removeExtra(EXTRA_CALL_ID);
+            intent.removeExtra(EXTRA_CALL_ACTION);
+            return true;
+        } catch (Exception ignored) {
+            return false;
+        }
     }
 }
 `;
 
   fs.writeFileSync(mainActivityPath, javaSource, 'utf8');
-  console.log('✓ Configured MainActivity.java with dynamic Chevron icons, instant presence & notifications');
+  console.log('✓ Configured MainActivity.java with native Credential Manager Google Auth, call notifications, predictive back & dynamic icons');
 }
 
 // 3. Copy VIBE default icon + all 15 Chevron art-style launcher icons into Android mipmap directories
@@ -718,18 +1142,30 @@ function patchColorsXml() {
   console.log('✓ Updated Android values/colors.xml and ic_launcher_background.xml (no duplicates)');
 }
 
-// 5. Patch android/app/build.gradle for CI versioning & optional release signing
+// 5. Patch android/app/build.gradle for Credential Manager Google Sign-In, CI versioning & optional release signing
 function patchBuildGradle() {
   if (!fs.existsSync(buildGradlePath)) {
     throw new Error(`build.gradle not found at ${buildGradlePath}`);
   }
   let gradle = fs.readFileSync(buildGradlePath, 'utf8');
 
-  const versionCode = Number.parseInt(process.env.VIBE_VERSION_CODE || process.env.GITHUB_RUN_NUMBER || '1', 10) || 1;
-  const versionName = (process.env.VIBE_VERSION_NAME || '1.0.0').replace(/[^0-9A-Za-z._-]/g, '');
+  const parsedCode = Number.parseInt(
+    process.env.VIBE_VERSION_CODE || process.env.GITHUB_RUN_NUMBER || '2',
+    10
+  );
+  const versionCode = Number.isFinite(parsedCode) && parsedCode >= 2 ? parsedCode : 2;
+  const versionName = (process.env.VIBE_VERSION_NAME || '1.1.0').replace(/[^0-9A-Za-z._-]/g, '');
 
   gradle = gradle.replace(/versionCode\s+\d+/, `versionCode ${versionCode}`);
   gradle = gradle.replace(/versionName\s+"[^"]*"/, `versionName "${versionName}"`);
+
+  // Inject AndroidX Credential Manager + Google Identity dependencies for native Google Sign-In
+  if (!gradle.includes('androidx.credentials:credentials:')) {
+    const credDeps = `    implementation "androidx.credentials:credentials:1.3.0"
+    implementation "androidx.credentials:credentials-play-services-auth:1.3.0"
+    implementation "com.google.android.libraries.identity.googleid:googleid:1.1.1"`;
+    gradle = gradle.replace(/dependencies\s*\{/, `dependencies {\n${credDeps}`);
+  }
 
   if (!gradle.includes('VIBE_KEYSTORE_FILE')) {
     gradle = gradle.replace(
@@ -753,7 +1189,7 @@ function patchBuildGradle() {
   }
 
   fs.writeFileSync(buildGradlePath, gradle, 'utf8');
-  console.log(`✓ Configured android/app/build.gradle (v${versionName}, code ${versionCode})`);
+  console.log(`✓ Configured android/app/build.gradle (v${versionName}, code ${versionCode}, Credential Manager enabled)`);
 }
 
 patchManifest();

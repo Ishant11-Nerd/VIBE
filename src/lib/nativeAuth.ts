@@ -1,17 +1,38 @@
 import { GoogleAuthProvider, signInWithCredential } from 'firebase/auth';
-import { auth } from './firebase';
+import { auth, firebaseProjectConfig } from './firebase';
 
 const APK_CALLBACK_SCHEME = 'com.vibe.messaging://auth-callback';
 const STATE_STORAGE_KEY = 'vibe_native_auth_state';
-const DEV_AUTH_ORIGIN =
-  'https://ais-dev-tuqr5hqnvom5i6pxbuqhyc-729027538399.asia-southeast1.run.app';
 
 let memoryAuthState = '';
 
+export interface NativeGoogleResult {
+  idToken?: string;
+  errorCode?: string;
+  errorMessage?: string;
+}
+
+export interface NativeCallActionPayload {
+  callId: string;
+  action: 'accept' | 'decline' | 'open';
+}
+
 interface VibeAndroidBridgeApi {
+  startNativeGoogleSignIn?: (webClientId: string, preferredWebOrigin: string, state: string) => void;
+  consumePendingGoogleResult?: () => string;
   startGoogleAuth?: (state: string, preferredOrigin: string) => void;
   openAuthUrl?: (url: string) => void;
   consumePendingAuthFragment?: () => string;
+  showIncomingCallNotification?: (
+    callId: string,
+    callerName: string,
+    callKind: string,
+    callerPhotoUrl: string
+  ) => void;
+  dismissIncomingCallNotification?: (callId: string) => void;
+  consumePendingCallAction?: () => string;
+  setCanGoBack?: (canGoBack: boolean) => void;
+  updateSystemBars?: (bgColorHex: string, lightIcons: boolean) => void;
 }
 
 declare global {
@@ -29,7 +50,8 @@ export function isNativeAndroidApp(): boolean {
   if (typeof window === 'undefined') return false;
   if (
     window.VibeAndroidBridge &&
-    (typeof window.VibeAndroidBridge.startGoogleAuth === 'function' ||
+    (typeof window.VibeAndroidBridge.startNativeGoogleSignIn === 'function' ||
+      typeof window.VibeAndroidBridge.startGoogleAuth === 'function' ||
       typeof window.VibeAndroidBridge.openAuthUrl === 'function')
   ) {
     return true;
@@ -61,7 +83,7 @@ function createNonce(): string {
   return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
 }
 
-export function startNativeGoogleSignIn(): boolean {
+export function startNativeGoogleSignIn(): { launched: boolean; mode: 'native' | 'browser' | 'none' } {
   const state = createNonce();
   memoryAuthState = state;
   try {
@@ -71,30 +93,47 @@ export function startNativeGoogleSignIn(): boolean {
     // ignore storage restriction
   }
 
-  const configured = (import.meta.env.VITE_WEB_AUTH_URL as string | undefined)?.trim() || '';
+  const configuredWebUrl = (import.meta.env.VITE_WEB_AUTH_URL as string | undefined)?.trim() || '';
+  const webClientId =
+    (import.meta.env.VITE_GOOGLE_WEB_CLIENT_ID as string | undefined)?.trim() ||
+    firebaseProjectConfig.oAuthClientId ||
+    '';
 
   if (
     window.VibeAndroidBridge &&
-    typeof window.VibeAndroidBridge.startGoogleAuth === 'function'
+    typeof window.VibeAndroidBridge.startNativeGoogleSignIn === 'function'
   ) {
-    window.VibeAndroidBridge.startGoogleAuth(state, configured);
-    return true;
+    window.VibeAndroidBridge.startNativeGoogleSignIn(webClientId, configuredWebUrl, state);
+    return { launched: true, mode: 'native' };
   }
 
   if (
     window.VibeAndroidBridge &&
-    typeof window.VibeAndroidBridge.openAuthUrl === 'function'
+    typeof window.VibeAndroidBridge.startGoogleAuth === 'function' &&
+    configuredWebUrl.startsWith('https://')
   ) {
-    const origin =
-      configured && configured.startsWith('https://')
-        ? configured.replace(/\/+$/, '')
-        : DEV_AUTH_ORIGIN;
-    const url = `${origin}/?vibe_apk_auth=1&state=${encodeURIComponent(state)}`;
-    window.VibeAndroidBridge.openAuthUrl(url);
-    return true;
+    window.VibeAndroidBridge.startGoogleAuth(state, configuredWebUrl);
+    return { launched: true, mode: 'browser' };
   }
 
-  return false;
+  return { launched: false, mode: 'none' };
+}
+
+export function consumePendingNativeGoogleResult(): NativeGoogleResult | null {
+  if (typeof window === 'undefined') return null;
+  if (
+    window.VibeAndroidBridge &&
+    typeof window.VibeAndroidBridge.consumePendingGoogleResult === 'function'
+  ) {
+    const raw = window.VibeAndroidBridge.consumePendingGoogleResult();
+    if (!raw) return null;
+    try {
+      return JSON.parse(raw) as NativeGoogleResult;
+    } catch {
+      return null;
+    }
+  }
+  return null;
 }
 
 export function consumePendingNativeAuthHash(): string {
@@ -124,6 +163,22 @@ export function buildApkAuthCallbackUrl(
   if (accessToken) fragment.set('accessToken', accessToken);
   if (state) fragment.set('state', state);
   return `${APK_CALLBACK_SCHEME}#${fragment.toString()}`;
+}
+
+export async function signInWithNativeGoogleIdToken(idToken: string): Promise<boolean> {
+  if (!idToken || !idToken.trim()) {
+    throw new Error('Google did not return a valid sign-in token. Please try again.');
+  }
+  memoryAuthState = '';
+  try {
+    sessionStorage.removeItem(STATE_STORAGE_KEY);
+    localStorage.removeItem(STATE_STORAGE_KEY);
+  } catch {
+    // ignore
+  }
+  const credential = GoogleAuthProvider.credential(idToken.trim());
+  await signInWithCredential(auth, credential);
+  return true;
 }
 
 export async function completeNativeGoogleSignIn(rawHash: string): Promise<boolean> {
@@ -166,4 +221,38 @@ export async function completeNativeGoogleSignIn(rawHash: string): Promise<boole
   const credential = GoogleAuthProvider.credential(idToken || null, accessToken || null);
   await signInWithCredential(auth, credential);
   return true;
+}
+
+export function setAndroidCanGoBack(canGoBack: boolean): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.VibeAndroidBridge?.setCanGoBack?.(canGoBack);
+  } catch {
+    // ignore
+  }
+}
+
+export function syncAndroidSystemBars(bgColorHex: string, lightIcons: boolean): void {
+  if (typeof window === 'undefined') return;
+  if (!/^#[0-9a-fA-F]{6}$/.test(bgColorHex)) return;
+  try {
+    window.VibeAndroidBridge?.updateSystemBars?.(bgColorHex, lightIcons);
+  } catch {
+    // ignore
+  }
+}
+
+export function consumePendingNativeCallAction(): NativeCallActionPayload | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.VibeAndroidBridge?.consumePendingCallAction?.();
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as NativeCallActionPayload;
+    if (parsed && typeof parsed.callId === 'string' && parsed.callId) {
+      return parsed;
+    }
+  } catch {
+    // ignore
+  }
+  return null;
 }

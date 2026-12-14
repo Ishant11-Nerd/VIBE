@@ -82,6 +82,10 @@ service cloud.firestore {
         );
     }
 
+    function statusDoc(statusId) {
+      return get(/databases/$(database)/documents/statuses/$(statusId));
+    }
+
     function hasAcceptedFriendRequestAfter(uidA, uidB) {
       return (
         existsAfter(/databases/$(database)/documents/friendRequests/$(uidA + '_' + uidB)) &&
@@ -130,6 +134,7 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'ownerId', 'email', 'activeThemeId', 'mode', 'fontFamily',
+          'fontSize', 'homeEffectsEnabled',
           'customTheme', 'notificationsEnabled', 'showMessagePreview',
           'soundEnabled', 'vibrationEnabled', 'loveSoundEnabled',
           'floatingHeartsEnabled', 'fcmToken', 'blockedUserIds', 'updatedAt'
@@ -138,8 +143,10 @@ service cloud.firestore {
         && data.ownerId == request.auth.uid
         && isValidString(data.email, 0, 254)
         && isValidString(data.activeThemeId, 1, 40)
-        && data.mode in ['light', 'dark']
+        && data.mode in ['light', 'dark', 'system']
         && data.fontFamily in ['jakarta', 'dm', 'manrope', 'fraunces', 'jetbrains']
+        && (!('fontSize' in data) || data.fontSize in ['sm', 'md', 'lg', 'xl'])
+        && (!('homeEffectsEnabled' in data) || data.homeEffectsEnabled is bool)
         && data.notificationsEnabled is bool
         && data.showMessagePreview is bool
         && data.soundEnabled is bool
@@ -353,6 +360,17 @@ service cloud.firestore {
         && data.expiresAt is timestamp;
     }
 
+    function isValidStatusView(data, viewerId) {
+      return data.keys().hasAll(['viewerId', 'displayName', 'username', 'photoURL', 'viewedAt'])
+        && data.keys().hasOnly(['viewerId', 'displayName', 'username', 'photoURL', 'viewedAt'])
+        && data.viewerId == viewerId
+        && data.viewerId == request.auth.uid
+        && isValidId(data.viewerId)
+        && isValidString(data.displayName, 1, 50)
+        && isValidUsername(data.username)
+        && isValidString(data.photoURL, 0, 1000);
+    }
+
     function isValidCall(data) {
       return data.keys().hasAll([
           'conversationId', 'callerId', 'calleeId', 'callerName',
@@ -452,8 +470,8 @@ service cloud.firestore {
           && incoming().email == existing().email
           && incoming().updatedAt == request.time
           && incoming().diff(existing()).affectedKeys().hasOnly([
-            'activeThemeId', 'mode', 'fontFamily', 'customTheme',
-            'notificationsEnabled', 'showMessagePreview', 'soundEnabled',
+            'activeThemeId', 'mode', 'fontFamily', 'fontSize', 'homeEffectsEnabled',
+            'customTheme', 'notificationsEnabled', 'showMessagePreview', 'soundEnabled',
             'vibrationEnabled', 'loveSoundEnabled', 'floatingHeartsEnabled',
             'fcmToken', 'blockedUserIds', 'updatedAt'
           ]);
@@ -729,11 +747,13 @@ service cloud.firestore {
         && isValidId(statusId)
         && isValidStatus(incoming())
         && incoming().authorId == request.auth.uid
+        && incoming().viewedBy.size() == 0
         && incoming().createdAt == request.time;
       allow update: if isVerifiedUser()
         && isValidId(statusId)
         && isValidStatus(incoming())
         && request.auth.uid in existing().visibleTo
+        && request.auth.uid != existing().authorId
         && incoming().authorId == existing().authorId
         && incoming().createdAt == existing().createdAt
         && request.auth.uid in incoming().viewedBy
@@ -742,6 +762,32 @@ service cloud.firestore {
       allow delete: if isVerifiedUser()
         && isValidId(statusId)
         && existing().authorId == request.auth.uid;
+
+      // Per-viewer deduplicated view receipts (owner can list; viewers can only create/read their own once)
+      match /views/{viewerId} {
+        allow get: if isVerifiedUser()
+          && isValidId(statusId)
+          && isValidId(viewerId)
+          && exists(/databases/$(database)/documents/statuses/$(statusId))
+          && (
+            statusDoc(statusId).data.authorId == request.auth.uid ||
+            (request.auth.uid == viewerId && request.auth.uid in statusDoc(statusId).data.visibleTo)
+          );
+        allow list: if isVerifiedUser()
+          && isValidId(statusId)
+          && exists(/databases/$(database)/documents/statuses/$(statusId))
+          && statusDoc(statusId).data.authorId == request.auth.uid;
+        allow create: if isVerifiedUser()
+          && isValidId(statusId)
+          && isValidId(viewerId)
+          && isValidStatusView(incoming(), viewerId)
+          && incoming().viewedAt == request.time
+          && exists(/databases/$(database)/documents/statuses/$(statusId))
+          && request.auth.uid in statusDoc(statusId).data.visibleTo
+          && request.auth.uid != statusDoc(statusId).data.authorId
+          && !exists(/databases/$(database)/documents/statuses/$(statusId)/views/$(viewerId));
+        allow update, delete: if false;
+      }
     }
 
     // =========================================================================

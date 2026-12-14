@@ -13,6 +13,7 @@ import {
   limit,
   orderBy,
   query,
+  runTransaction,
   serverTimestamp,
   setDoc,
   startAfter,
@@ -24,6 +25,7 @@ import {
 import { db, firebaseProjectConfig, handleFirestoreError, OperationType } from './firebase';
 import { DEFAULT_CUSTOM_THEME } from './themes';
 import {
+  ColorMode,
   Conversation,
   DailyStatus,
   FriendRequest,
@@ -34,6 +36,7 @@ import {
   MessageReplyPreview,
   MessageType,
   StarredMessage,
+  StatusViewRecord,
   UserPrivateSettings,
   UserProfile,
   VIBE_LIMITS,
@@ -76,7 +79,7 @@ export async function completeUserOnboarding(params: {
   displayName: string;
   photoURL: string;
   bio: string;
-  initialMode?: 'light' | 'dark';
+  initialMode?: ColorMode;
 }): Promise<void> {
   const cleanUsername = sanitizeUsername(params.username);
   if (!VIBE_PATTERNS.USERNAME.test(cleanUsername)) {
@@ -118,6 +121,8 @@ export async function completeUserOnboarding(params: {
     activeThemeId: 'default',
     mode: params.initialMode || 'dark',
     fontFamily: 'jakarta',
+    fontSize: 'md',
+    homeEffectsEnabled: true,
     customTheme: DEFAULT_CUSTOM_THEME,
     notificationsEnabled: true,
     showMessagePreview: true,
@@ -1024,7 +1029,7 @@ export async function createDailyStatus(params: {
       mediaURL: params.mediaURL.slice(0, VIBE_LIMITS.MEDIA_URL_MAX),
       privacy: params.privacy,
       visibleTo,
-      viewedBy: [params.author.uid],
+      viewedBy: [],
       createdAt: serverTimestamp(),
       expiresAt,
     });
@@ -1033,13 +1038,45 @@ export async function createDailyStatus(params: {
   }
 }
 
-export async function markStatusViewed(statusId: string, uid: string): Promise<void> {
+export async function markStatusViewed(
+  statusId: string,
+  authorId: string,
+  viewer: UserProfile
+): Promise<void> {
+  // Never count the status owner as a viewer of their own status
+  if (!statusId || !viewer?.uid || viewer.uid === authorId) {
+    return;
+  }
+  const statusRef = doc(db, 'statuses', statusId);
+  const viewRef = doc(db, 'statuses', statusId, 'views', viewer.uid);
+
   try {
-    await updateDoc(doc(db, 'statuses', statusId), {
-      viewedBy: arrayUnion(uid),
+    await runTransaction(db, async (tx) => {
+      const existingView = await tx.get(viewRef);
+      if (existingView.exists()) {
+        return;
+      }
+      const statusSnap = await tx.get(statusRef);
+      if (!statusSnap.exists()) {
+        return;
+      }
+      const data = statusSnap.data() as DailyStatus;
+      if (data.authorId === viewer.uid) {
+        return;
+      }
+      tx.set(viewRef, {
+        viewerId: viewer.uid,
+        displayName: (viewer.displayName || viewer.username || 'VIBE User').slice(0, 50),
+        username: sanitizeUsername(viewer.username || 'user').padEnd(3, '_'),
+        photoURL: (viewer.photoURL || '').slice(0, 1000),
+        viewedAt: serverTimestamp(),
+      });
+      tx.update(statusRef, {
+        viewedBy: arrayUnion(viewer.uid),
+      });
     });
   } catch (err) {
-    handleFirestoreError(err, OperationType.UPDATE, `statuses/${statusId}`, false);
+    handleFirestoreError(err, OperationType.UPDATE, `statuses/${statusId}/views/${viewer.uid}`, false);
   }
 }
 
@@ -1088,4 +1125,4 @@ export async function fetchUserProfilesBatch(uids: string[]): Promise<Record<str
   return results;
 }
 
-export type { StarredMessage, MemoryItem, DailyStatus };
+export type { StarredMessage, MemoryItem, DailyStatus, StatusViewRecord };
