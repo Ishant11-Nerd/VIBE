@@ -1,238 +1,467 @@
-(() => {
+(function () {
   'use strict';
 
-  const GITHUB_OWNER = 'Ishant11-Nerd';
-  const GITHUB_REPO = 'VIBE';
-  const LATEST_RELEASE_API = `https://api.github.com/repos/${GITHUB_OWNER}/${GITHUB_REPO}/releases/latest`;
-  const TRUSTED_PREFIX = `https://github.com/${GITHUB_OWNER}/${GITHUB_REPO}/releases/`.toLowerCase();
+  /**
+   * ==========================================================================
+   * CENTRALIZED RELEASE CONFIGURATION
+   * Update these fallback values whenever you publish a new GitHub Release.
+   * The page also checks the live GitHub Releases API automatically.
+   * ==========================================================================
+   */
+  const RELEASE_CONFIG = {
+    owner: 'Ishant11-Nerd',
+    repo: 'VIBE',
+    tag: 'v1.0.0',
+    releasePageUrl: 'https://github.com/Ishant11-Nerd/VIBE/releases/tag/v1.0.0',
+    android: {
+      filename: 'VIBE.V1.0.0.apk',
+      sizeText: '15.6 MB',
+      url: 'https://github.com/Ishant11-Nerd/VIBE/releases/download/v1.0.0/VIBE.V1.0.0.apk',
+    },
+    windows: {
+      filename: 'VIBE-v1.0.0-windows-setup.1.exe',
+      sizeText: '8.4 MB',
+      url: 'https://github.com/Ishant11-Nerd/VIBE/releases/download/v1.0.0/VIBE-v1.0.0-windows-setup.1.exe',
+    },
+  };
 
-  function isTrustedReleaseUrl(rawUrl) {
-    if (typeof rawUrl !== 'string' || !rawUrl) return false;
-    try {
-      const parsed = new URL(rawUrl);
-      return (
-        parsed.protocol === 'https:' &&
-        parsed.hostname.toLowerCase() === 'github.com' &&
-        parsed.href.toLowerCase().startsWith(TRUSTED_PREFIX)
-      );
-    } catch {
-      return false;
+  /**
+   * Real VIBE screenshots in docs/assets/ paired across Windows Desktop & Android
+   */
+  const SHOWCASE_SCREENS = {
+    home: {
+      windowLabel: 'VIBE — Home & Stories',
+      title: 'Home, Conversations & Daily Stories',
+      description:
+        'Keep direct chats, group conversations, Notes to Self, and 24-hour status updates organized cleanly across Windows and Android.',
+      desktopSrc: './assets/Home%20Page%20-%20DESKTOP.png',
+      desktopAlt: 'VIBE desktop home screen showing conversations, daily stories bar, and navigation sidebar',
+      mobileSrc: './assets/Home%20Page%20-%20MOBILE.jpeg',
+      mobileAlt: 'VIBE Android home screen showing chats list, stories bar, and bottom navigation',
+      filesLabel: 'Home Page (Desktop + Android)',
+    },
+    chat: {
+      windowLabel: 'VIBE — Real-Time Chat',
+      title: 'Live Chat, Voice Notes & Calls',
+      description:
+        'Reply inline, react with emojis, send waveform voice notes, photos, videos, or files, toggle disappearing timers, and start WebRTC calls.',
+      desktopSrc: './assets/Chat%20-%20DESKTOP.png',
+      desktopAlt: 'VIBE desktop chat thread with voice messages, emoji reactions, and theme styling',
+      mobileSrc: './assets/Chat%20-%20MOBILE.jpeg',
+      mobileAlt: 'VIBE Android live chat conversation screen',
+      filesLabel: 'Chat (Desktop + Android)',
+    },
+    themes: {
+      windowLabel: 'VIBE — Theme & Typography Studio',
+      title: 'Theme & Typography Studio',
+      description:
+        'Choose from 9 built-in worlds or customize colors, wallpapers, bubbles, and typography in Custom Studio with JSON import and export.',
+      desktopSrc: './assets/Theme%20And%20Typography%20-%20DESKTOP.png',
+      desktopAlt: 'VIBE desktop Theme and Typography Studio with live theme previews and controls',
+      mobileSrc: './assets/Theme%20And%20Typography%20-%20MOBILE.jpeg',
+      mobileAlt: 'VIBE Android Theme and Typography customization controls',
+      filesLabel: 'Theme & Typography (Desktop + Android)',
+    },
+    love: {
+      windowLabel: 'VIBE — Special Love Mode',
+      title: 'Special Love Mode',
+      description:
+        'Activate per-conversation romantic styling with rose accents, partner nicknames, Together Since counters, anniversary reminders, and love-burst effects.',
+      desktopSrc: './assets/Special%20Love%20Mode%20-%20DESKTOP.png',
+      desktopAlt: 'VIBE desktop conversation with Special Love Mode active',
+      mobileSrc: './assets/Special%20Love%20Mode%20-%20MOBILE.jpeg',
+      mobileAlt: 'VIBE Android chat with Special Love Mode enabled',
+      filesLabel: 'Special Love Mode (Desktop + Android)',
+    },
+    memories: {
+      windowLabel: 'VIBE — Memories & Spaces',
+      title: 'Shared Memories & Collaborative Spaces',
+      description:
+        'Collect photo stories, milestones, and starred messages in Timeline, Grid, or Polaroid layouts with Owner, Editor, and Viewer roles.',
+      desktopSrc: './assets/Memories%20-%20DESKTOP.png',
+      desktopAlt: 'VIBE desktop Memories and collaborative photo spaces screen',
+      mobileSrc: './assets/Memories%20-%20MOBILE.jpeg',
+      mobileAlt: 'VIBE Android Memories timeline and albums screen',
+      filesLabel: 'Memories (Desktop + Android)',
+    },
+    friends: {
+      windowLabel: 'VIBE — Friends & Invites',
+      title: 'Private Circle & Friend Invites',
+      description:
+        'Search by exact @username, share private one-tap invite links, manage friend requests, and control who is allowed to message you.',
+      desktopSrc: './assets/Friends%20-%20DESKTOP.png',
+      desktopAlt: 'VIBE desktop Friends management and invite link screen',
+      mobileSrc: './assets/Friends%20-%20MOBILE.jpeg',
+      mobileAlt: 'VIBE Android Friends list and pending requests screen',
+      filesLabel: 'Friends (Desktop + Android)',
+    },
+    settings: {
+      windowLabel: 'VIBE — Settings & App Icons',
+      title: 'Settings, 15 Chevron Icons & Updates',
+      description:
+        'Customize your profile, switch between 15 app and Android home screen icons, tune notifications, and check for official GitHub updates.',
+      desktopSrc: './assets/Settings%20-%20DESKTOP.png',
+      desktopAlt: 'VIBE desktop Settings screen with icon selector and update options',
+      mobileSrc: './assets/Settings%20-%20MOBILE.jpeg',
+      mobileAlt: 'VIBE Android Settings screen with launcher icon switching and updates',
+      filesLabel: 'Settings (Desktop + Android)',
+    },
+  };
+
+  /* --------------------------------------------------------------------------
+     Utilities
+     -------------------------------------------------------------------------- */
+  function formatBytes(bytes) {
+    if (typeof bytes !== 'number' || !Number.isFinite(bytes) || bytes <= 0) {
+      return '';
+    }
+    const mb = bytes / (1024 * 1024);
+    return mb.toFixed(1) + ' MB';
+  }
+
+  function isTrustedReleaseUrl(url) {
+    if (typeof url !== 'string') return false;
+    const prefix = 'https://github.com/' + RELEASE_CONFIG.owner + '/' + RELEASE_CONFIG.repo + '/releases/';
+    return url.startsWith(prefix);
+  }
+
+  function applyReleaseToDom(data) {
+    if (data.tag) {
+      document.querySelectorAll('[data-release-tag]').forEach(function (el) {
+        el.textContent = data.tag;
+      });
+    }
+    if (data.releasePageUrl && isTrustedReleaseUrl(data.releasePageUrl)) {
+      document.querySelectorAll('[data-release-page]').forEach(function (el) {
+        el.setAttribute('href', data.releasePageUrl);
+      });
+    }
+    if (data.android && data.android.url && isTrustedReleaseUrl(data.android.url)) {
+      document.querySelectorAll('[data-android-download]').forEach(function (el) {
+        el.setAttribute('href', data.android.url);
+      });
+      if (data.android.filename) {
+        document.querySelectorAll('[data-android-filename]').forEach(function (el) {
+          el.textContent = data.android.filename;
+        });
+      }
+      if (data.android.sizeText) {
+        document.querySelectorAll('[data-android-size]').forEach(function (el) {
+          el.textContent = data.android.sizeText;
+        });
+      }
+    }
+    if (data.windows && data.windows.url && isTrustedReleaseUrl(data.windows.url)) {
+      document.querySelectorAll('[data-windows-download]').forEach(function (el) {
+        el.setAttribute('href', data.windows.url);
+      });
+      if (data.windows.filename) {
+        document.querySelectorAll('[data-windows-filename]').forEach(function (el) {
+          el.textContent = data.windows.filename;
+        });
+      }
+      if (data.windows.sizeText) {
+        document.querySelectorAll('[data-windows-size]').forEach(function (el) {
+          el.textContent = data.windows.sizeText;
+        });
+      }
     }
   }
 
-  function formatMegabytes(bytes) {
-    if (!Number.isFinite(bytes) || bytes <= 0) return '';
-    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-  }
+  /* --------------------------------------------------------------------------
+     Live GitHub Releases Sync (Safe Fallback to RELEASE_CONFIG)
+     -------------------------------------------------------------------------- */
+  function syncLatestRelease() {
+    applyReleaseToDom(RELEASE_CONFIG);
 
-  function formatReleaseDate(iso) {
-    if (!iso) return '';
-    const d = new Date(iso);
-    if (Number.isNaN(d.getTime())) return '';
-    return d.toLocaleDateString('en-US', {
-      year: 'numeric',
-      month: 'short',
-      day: 'numeric',
-    });
-  }
+    if (typeof window.fetch !== 'function') return;
 
-  // 1. Mobile navigation drawer
-  const menuBtn = document.getElementById('mobile-menu-btn');
-  const mobileDrawer = document.getElementById('mobile-drawer');
-  if (menuBtn && mobileDrawer) {
-    menuBtn.addEventListener('click', () => {
-      const isOpen = mobileDrawer.classList.toggle('is-open');
-      menuBtn.setAttribute('aria-expanded', String(isOpen));
-    });
+    const endpoint =
+      'https://api.github.com/repos/' +
+      RELEASE_CONFIG.owner +
+      '/' +
+      RELEASE_CONFIG.repo +
+      '/releases/latest';
 
-    mobileDrawer.querySelectorAll('a').forEach((link) => {
-      link.addEventListener('click', () => {
-        mobileDrawer.classList.remove('is-open');
-        menuBtn.setAttribute('aria-expanded', 'false');
+    fetch(endpoint, { headers: { Accept: 'application/vnd.github+json' } })
+      .then(function (res) {
+        if (!res.ok) throw new Error('Release API unavailable');
+        return res.json();
+      })
+      .then(function (release) {
+        if (!release || !Array.isArray(release.assets)) return;
+
+        const apkAsset = release.assets.find(function (asset) {
+          return asset && typeof asset.name === 'string' && /\.apk$/i.test(asset.name);
+        });
+        const winAsset = release.assets.find(function (asset) {
+          return asset && typeof asset.name === 'string' && /\.exe$/i.test(asset.name);
+        });
+
+        const merged = {
+          tag: typeof release.tag_name === 'string' ? release.tag_name : RELEASE_CONFIG.tag,
+          releasePageUrl:
+            typeof release.html_url === 'string' ? release.html_url : RELEASE_CONFIG.releasePageUrl,
+          android: apkAsset
+            ? {
+                filename: apkAsset.name,
+                sizeText: formatBytes(apkAsset.size) || RELEASE_CONFIG.android.sizeText,
+                url: apkAsset.browser_download_url,
+              }
+            : RELEASE_CONFIG.android,
+          windows: winAsset
+            ? {
+                filename: winAsset.name,
+                sizeText: formatBytes(winAsset.size) || RELEASE_CONFIG.windows.sizeText,
+                url: winAsset.browser_download_url,
+              }
+            : RELEASE_CONFIG.windows,
+        };
+
+        applyReleaseToDom(merged);
+      })
+      .catch(function () {
+        // Silently retain verified RELEASE_CONFIG fallbacks when offline or rate-limited
       });
+  }
+
+  /* --------------------------------------------------------------------------
+     Interactive Product Showcase Controller
+     -------------------------------------------------------------------------- */
+  function initShowcase() {
+    const screenTabs = document.getElementById('screen-tabs');
+    const viewModes = document.getElementById('view-modes');
+    const pairEl = document.getElementById('showcase-pair');
+    const desktopImg = document.getElementById('showcase-desktop-img');
+    const mobileImg = document.getElementById('showcase-mobile-img');
+    const desktopTrigger = document.getElementById('showcase-desktop-trigger');
+    const mobileTrigger = document.getElementById('showcase-mobile-trigger');
+    const windowLabel = document.getElementById('showcase-window-label');
+    const captionTitle = document.getElementById('showcase-caption-title');
+    const captionText = document.getElementById('showcase-caption-text');
+    const metaFiles = document.getElementById('showcase-meta-files');
+
+    if (!screenTabs || !viewModes || !pairEl || !desktopImg || !mobileImg) return;
+
+    function selectScreen(screenKey) {
+      const data = SHOWCASE_SCREENS[screenKey];
+      if (!data) return;
+
+      screenTabs.querySelectorAll('[data-screen]').forEach(function (btn) {
+        const active = btn.getAttribute('data-screen') === screenKey;
+        btn.classList.toggle('is-active', active);
+        btn.setAttribute('aria-selected', active ? 'true' : 'false');
+      });
+
+      desktopImg.setAttribute('src', data.desktopSrc);
+      desktopImg.setAttribute('alt', data.desktopAlt);
+      mobileImg.setAttribute('src', data.mobileSrc);
+      mobileImg.setAttribute('alt', data.mobileAlt);
+
+      if (desktopTrigger) {
+        desktopTrigger.setAttribute('data-lightbox-src', data.desktopSrc);
+        desktopTrigger.setAttribute('data-lightbox-title', data.title + ' — Windows Desktop');
+      }
+      if (mobileTrigger) {
+        mobileTrigger.setAttribute('data-lightbox-src', data.mobileSrc);
+        mobileTrigger.setAttribute('data-lightbox-title', data.title + ' — Android Mobile');
+      }
+      if (windowLabel) windowLabel.textContent = data.windowLabel;
+      if (captionTitle) captionTitle.textContent = data.title;
+      if (captionText) captionText.textContent = data.description;
+      if (metaFiles) metaFiles.textContent = data.filesLabel;
+    }
+
+    function selectMode(mode) {
+      viewModes.querySelectorAll('[data-mode]').forEach(function (btn) {
+        const active = btn.getAttribute('data-mode') === mode;
+        btn.classList.toggle('is-active', active);
+        btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+      });
+
+      pairEl.classList.remove('mode-desktop', 'mode-mobile');
+      if (mode === 'desktop') pairEl.classList.add('mode-desktop');
+      if (mode === 'mobile') pairEl.classList.add('mode-mobile');
+    }
+
+    screenTabs.addEventListener('click', function (event) {
+      const btn = event.target.closest('[data-screen]');
+      if (!btn) return;
+      selectScreen(btn.getAttribute('data-screen'));
+    });
+
+    viewModes.addEventListener('click', function (event) {
+      const btn = event.target.closest('[data-mode]');
+      if (!btn) return;
+      selectMode(btn.getAttribute('data-mode'));
     });
   }
 
-  // 2. Installation guide platform tabs
-  const tabButtons = Array.from(document.querySelectorAll('[role="tab"][data-install-tab]'));
-  const tabPanels = Array.from(document.querySelectorAll('[role="tabpanel"][data-install-panel]'));
+  /* --------------------------------------------------------------------------
+     Accessible Screenshot Lightbox
+     -------------------------------------------------------------------------- */
+  function initLightbox() {
+    const lightbox = document.getElementById('lightbox');
+    const lightboxImg = document.getElementById('lightbox-img');
+    const lightboxTitle = document.getElementById('lightbox-title');
+    const closeBtn = document.getElementById('lightbox-close');
+    if (!lightbox || !lightboxImg || !closeBtn) return;
 
-  function activateInstallTab(targetKey) {
-    tabButtons.forEach((btn) => {
-      const active = btn.getAttribute('data-install-tab') === targetKey;
-      btn.setAttribute('aria-selected', String(active));
-      btn.setAttribute('tabindex', active ? '0' : '-1');
-    });
-    tabPanels.forEach((panel) => {
-      const active = panel.getAttribute('data-install-panel') === targetKey;
-      panel.hidden = !active;
-    });
-  }
+    let lastFocused = null;
 
-  tabButtons.forEach((btn, idx) => {
-    btn.addEventListener('click', () => {
-      const key = btn.getAttribute('data-install-tab');
-      if (key) activateInstallTab(key);
+    function openLightbox(src, title, alt) {
+      if (!src) return;
+      lastFocused = document.activeElement;
+      lightboxImg.setAttribute('src', src);
+      lightboxImg.setAttribute('alt', alt || title || 'VIBE Screenshot');
+      if (lightboxTitle) {
+        lightboxTitle.textContent = title || 'VIBE Screenshot';
+      }
+      lightbox.removeAttribute('hidden');
+      document.body.style.overflow = 'hidden';
+      closeBtn.focus();
+    }
+
+    function closeLightbox() {
+      if (lightbox.hasAttribute('hidden')) return;
+      lightbox.setAttribute('hidden', '');
+      lightboxImg.setAttribute('src', '');
+      document.body.style.overflow = '';
+      if (lastFocused && typeof lastFocused.focus === 'function') {
+        lastFocused.focus();
+      }
+    }
+
+    document.addEventListener('click', function (event) {
+      const trigger = event.target.closest('[data-lightbox-src]');
+      if (!trigger) return;
+      const src = trigger.getAttribute('data-lightbox-src');
+      const title = trigger.getAttribute('data-lightbox-title');
+      const img = trigger.querySelector('img');
+      openLightbox(src, title, img ? img.getAttribute('alt') : title);
     });
-    btn.addEventListener('keydown', (ev) => {
-      if (ev.key === 'ArrowRight' || ev.key === 'ArrowLeft') {
-        ev.preventDefault();
-        const nextIdx =
-          ev.key === 'ArrowRight'
-            ? (idx + 1) % tabButtons.length
-            : (idx - 1 + tabButtons.length) % tabButtons.length;
-        const nextBtn = tabButtons[nextIdx];
-        const key = nextBtn.getAttribute('data-install-tab');
-        if (key) {
-          activateInstallTab(key);
-          nextBtn.focus();
-        }
+
+    closeBtn.addEventListener('click', closeLightbox);
+
+    lightbox.addEventListener('click', function (event) {
+      if (event.target === lightbox) {
+        closeLightbox();
       }
     });
-  });
 
-  // 3. FAQ accordion
-  document.querySelectorAll('.faq-trigger').forEach((trigger) => {
-    trigger.addEventListener('click', () => {
-      const expanded = trigger.getAttribute('aria-expanded') === 'true';
+    document.addEventListener('keydown', function (event) {
+      if (event.key === 'Escape') {
+        closeLightbox();
+      }
+    });
+  }
+
+  /* --------------------------------------------------------------------------
+     FAQ Accordion
+     -------------------------------------------------------------------------- */
+  function initFaq() {
+    const list = document.getElementById('faq-list');
+    if (!list) return;
+
+    list.addEventListener('click', function (event) {
+      const trigger = event.target.closest('.faq-trigger');
+      if (!trigger) return;
       const panelId = trigger.getAttribute('aria-controls');
       const panel = panelId ? document.getElementById(panelId) : null;
-      trigger.setAttribute('aria-expanded', String(!expanded));
-      if (panel) {
-        panel.hidden = expanded;
+      if (!panel) return;
+
+      const isOpen = trigger.getAttribute('aria-expanded') === 'true';
+      trigger.setAttribute('aria-expanded', isOpen ? 'false' : 'true');
+      if (isOpen) {
+        panel.setAttribute('hidden', '');
+      } else {
+        panel.removeAttribute('hidden');
       }
     });
-  });
-
-  // 4. Screenshot lightbox preview + resilient image fallback
-  const lightbox = document.getElementById('screenshot-lightbox');
-  const lightboxImg = document.getElementById('lightbox-img');
-  const lightboxTitle = document.getElementById('lightbox-title');
-  const lightboxClose = document.getElementById('lightbox-close');
-  let lastTriggerEl = null;
-
-  document.querySelectorAll('.media-frame img').forEach((img) => {
-    img.addEventListener('error', () => {
-      const frame = img.closest('.media-frame');
-      if (frame) frame.classList.add('is-fallback');
-    });
-  });
-
-  function closeLightbox() {
-    if (!lightbox) return;
-    lightbox.hidden = true;
-    document.body.style.overflow = '';
-    if (lastTriggerEl) {
-      lastTriggerEl.focus();
-      lastTriggerEl = null;
-    }
   }
 
-  document.querySelectorAll('.media-trigger').forEach((trigger) => {
-    trigger.addEventListener('click', () => {
-      const img = trigger.querySelector('img');
-      const frame = trigger.querySelector('.media-frame');
-      if (!lightbox || !lightboxImg || !lightboxTitle || !img || frame?.classList.contains('is-fallback')) {
-        return;
+  /* --------------------------------------------------------------------------
+     Mobile Navigation Drawer
+     -------------------------------------------------------------------------- */
+  function initMobileNav() {
+    const toggle = document.getElementById('menu-toggle');
+    const drawer = document.getElementById('mobile-drawer');
+    if (!toggle || !drawer) return;
+
+    function closeDrawer() {
+      drawer.classList.remove('is-open');
+      toggle.setAttribute('aria-expanded', 'false');
+    }
+
+    toggle.addEventListener('click', function () {
+      const open = drawer.classList.toggle('is-open');
+      toggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+    });
+
+    drawer.addEventListener('click', function (event) {
+      if (event.target.closest('a')) {
+        closeDrawer();
       }
-      lastTriggerEl = trigger;
-      lightboxImg.src = img.currentSrc || img.src;
-      lightboxImg.alt = img.alt;
-      lightboxTitle.textContent = trigger.getAttribute('data-caption') || img.alt;
-      lightbox.hidden = false;
-      document.body.style.overflow = 'hidden';
-      if (lightboxClose) lightboxClose.focus();
     });
-  });
 
-  if (lightboxClose) {
-    lightboxClose.addEventListener('click', closeLightbox);
-  }
-  if (lightbox) {
-    lightbox.addEventListener('click', (ev) => {
-      if (ev.target === lightbox) closeLightbox();
+    window.addEventListener('resize', function () {
+      if (window.innerWidth > 820) {
+        closeDrawer();
+      }
     });
   }
-  document.addEventListener('keydown', (ev) => {
-    if (ev.key === 'Escape' && lightbox && !lightbox.hidden) {
-      closeLightbox();
-    }
-  });
 
-  // 5. Progressive enhancement: sync latest GitHub Release metadata safely (fallback v1.0.0 is already static in HTML)
-  async function syncLatestGitHubRelease() {
-    try {
-      const resp = await fetch(LATEST_RELEASE_API, {
-        headers: { Accept: 'application/vnd.github+json' },
+  /* --------------------------------------------------------------------------
+     Scroll-Reveal Animations (Reduced-Motion Safe)
+     -------------------------------------------------------------------------- */
+  function initReveal() {
+    const nodes = document.querySelectorAll('[data-reveal]');
+    if (!nodes.length) return;
+
+    const reducedMotion =
+      window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+    if (reducedMotion || typeof window.IntersectionObserver !== 'function') {
+      nodes.forEach(function (el) {
+        el.classList.add('is-visible');
       });
-      if (!resp.ok) return;
-      const release = await resp.json();
-      if (!release || release.draft || release.prerelease || !Array.isArray(release.assets)) {
-        return;
-      }
-
-      const tag = typeof release.tag_name === 'string' ? release.tag_name.trim() : '';
-      const releaseUrl = isTrustedReleaseUrl(release.html_url) ? release.html_url : '';
-      const publishedText = formatReleaseDate(release.published_at);
-
-      if (tag) {
-        document.querySelectorAll('[data-release-version]').forEach((el) => {
-          el.textContent = tag;
-        });
-      }
-      if (publishedText) {
-        document.querySelectorAll('[data-release-date]').forEach((el) => {
-          el.textContent = publishedText;
-        });
-      }
-      if (releaseUrl) {
-        document.querySelectorAll('[data-release-notes-link]').forEach((el) => {
-          el.setAttribute('href', releaseUrl);
-        });
-      }
-
-      const apkAsset = release.assets.find(
-        (a) =>
-          typeof a?.name === 'string' &&
-          a.name.toLowerCase().endsWith('.apk') &&
-          isTrustedReleaseUrl(a.browser_download_url)
-      );
-      if (apkAsset) {
-        document.querySelectorAll('[data-android-download]').forEach((el) => {
-          el.setAttribute('href', apkAsset.browser_download_url);
-        });
-        const nameEl = document.getElementById('android-asset-name');
-        const sizeEl = document.getElementById('android-asset-size');
-        if (nameEl) nameEl.textContent = apkAsset.name;
-        if (sizeEl && apkAsset.size) sizeEl.textContent = formatMegabytes(apkAsset.size);
-      }
-
-      const winAsset =
-        release.assets.find(
-          (a) =>
-            typeof a?.name === 'string' &&
-            a.name.toLowerCase().endsWith('.exe') &&
-            isTrustedReleaseUrl(a.browser_download_url)
-        ) ||
-        release.assets.find(
-          (a) =>
-            typeof a?.name === 'string' &&
-            a.name.toLowerCase().endsWith('.msi') &&
-            isTrustedReleaseUrl(a.browser_download_url)
-        );
-      if (winAsset) {
-        document.querySelectorAll('[data-windows-download]').forEach((el) => {
-          el.setAttribute('href', winAsset.browser_download_url);
-        });
-        const nameEl = document.getElementById('windows-asset-name');
-        const sizeEl = document.getElementById('windows-asset-size');
-        if (nameEl) nameEl.textContent = winAsset.name;
-        if (sizeEl && winAsset.size) sizeEl.textContent = formatMegabytes(winAsset.size);
-      }
-    } catch {
-      // Offline or rate-limited: verified static v1.0.0 links in HTML remain active.
+      return;
     }
+
+    document.documentElement.classList.add('js-ready');
+
+    const observer = new IntersectionObserver(
+      function (entries) {
+        entries.forEach(function (entry) {
+          if (entry.isIntersecting) {
+            entry.target.classList.add('is-visible');
+            observer.unobserve(entry.target);
+          }
+        });
+      },
+      { threshold: 0.08, rootMargin: '0px 0px -32px 0px' }
+    );
+
+    nodes.forEach(function (el) {
+      observer.observe(el);
+    });
   }
 
-  void syncLatestGitHubRelease();
+  /* --------------------------------------------------------------------------
+     Boot
+     -------------------------------------------------------------------------- */
+  function boot() {
+    initReveal();
+    initMobileNav();
+    initShowcase();
+    initLightbox();
+    initFaq();
+    syncLatestRelease();
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', boot);
+  } else {
+    boot();
+  }
 })();
