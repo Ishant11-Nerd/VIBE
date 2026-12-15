@@ -1,0 +1,926 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>VIBE – Free Real-Time Messaging App for Android &amp; Windows</title>
+    <meta
+      name="description"
+      content="Download VIBE for Android and Windows Desktop. Enjoy real-time chat, voice and video calls, custom themes, shared Memories, and built-in automatic updates."
+    />
+    <meta name="robots" content="index, follow, max-image-preview:large" />
+    <meta name="author" content="VIBE Contributors" />
+    <meta name="theme-color" content="#0b0f19" />
+    <link rel="canonical" href="https://ishant11-nerd.github.io/VIBE/" />
+
+    <!-- Open Graph Metadata -->
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="VIBE" />
+    <meta property="og:url" content="https://ishant11-nerd.github.io/VIBE/" />
+    <meta property="og:title" content="VIBE – Free Real-Time Messaging App for Android &amp; Windows" />
+    <meta
+      property="og:description"
+      content="Download VIBE for Android and Windows Desktop. Enjoy real-time chat, voice and video calls, custom themes, shared Memories, and built-in automatic updates."
+    />
+    <meta property="og:image" content="https://ishant11-nerd.github.io/VIBE/assets/vibe-og-card.jpg" />
+    <meta property="og:image:type" content="image/jpeg" />
+    <meta
+      property="og:image:alt"
+      content="VIBE messaging app double-chevron logo in white and emerald green on a dark slate canvas"
+    />
+
+    <!-- Twitter / X Social Card -->
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="VIBE – Free Real-Time Messaging App for Android &amp; Windows" />
+    <meta
+      name="twitter:description"
+      content="Download VIBE for Android and Windows Desktop. Real-time chat, voice and video calls, full custom themes, shared Memories, and automatic updates."
+    />
+    <meta name="twitter:image" content="https://ishant11-nerd.github.io/VIBE/assets/vibe-og-card.jpg" />
+
+    <!-- Icons -->
+    <link rel="icon" type="image/svg+xml" href="./assets/vibe-icon.svg" />
+    <link rel="icon" type="image/png" sizes="192x192" href="./assets/vibe-icon-192.png" />
+    <link rel="apple-touch-icon" href="./assets/vibe-icon-192.png" />
+
+    <!-- Typography matching the VIBE application -->
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@500;600;700&family=DM+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap"
+      rel="stylesheet"
+    />
+
+    <link rel="stylesheet" href="./styles.css" />
+
+    <!-- Structured Data (Schema.org JSON-LD) -->
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "WebSite",
+            "name": "VIBE",
+            "url": "https://ishant11-nerd.github.io/VIBE/",
+            "description": "Official download and documentation site for VIBE, a personal real-time messaging application for Android and Windows Desktop."
+          },
+          {
+            "@type": "SoftwareApplication",
+            "name": "VIBE",
+            "alternateName": "VIBE Messaging",
+            "applicationCategory": "CommunicationApplication",
+            "operatingSystem": "Android 8.0+, Windows 10, Windows 11",
+            "softwareVersion": "1.0.0",
+            "url": "https://ishant11-nerd.github.io/VIBE/",
+            "downloadUrl": "https://github.com/Ishant11-Nerd/VIBE/releases/latest",
+            "installUrl": "https://ishant11-nerd.github.io/VIBE/#install",
+            "releaseNotes": "https://github.com/Ishant11-Nerd/VIBE/releases/tag/v1.0.0",
+            "screenshot": [
+              "https://ishant11-nerd.github.io/VIBE/assets/vibe-desktop-chat.jpg",
+              "https://ishant11-nerd.github.io/VIBE/assets/vibe-theme-studio.jpg",
+              "https://ishant11-nerd.github.io/VIBE/assets/vibe-memories-scrapbook.jpg"
+            ],
+            "image": "https://ishant11-nerd.github.io/VIBE/assets/vibe-icon-512.png",
+            "description": "VIBE is a personal real-time messaging app for Android and Windows Desktop featuring direct and group chat, WebRTC voice and video calling, a complete custom theme engine, shared Memory scrapbooks, and automatic GitHub Releases updates.",
+            "license": "https://github.com/Ishant11-Nerd/VIBE/blob/main/LICENSE",
+            "offers": {
+              "@type": "Offer",
+              "price": "0",
+              "priceCurrency": "USD"
+            },
+            "featureList": [
+              "Real-time direct and group messaging with replies, reactions, and voice notes",
+              "Peer-to-peer WebRTC voice and video calling",
+              "Complete custom theme studio with independent color, wallpaper, and typography controls",
+              "Shared Memories Polaroid scrapbook gallery and daily status updates",
+              "Native Android APK and Windows 64-bit desktop installer synced via Firebase",
+              "Built-in automatic update checks via official GitHub Releases"
+            ]
+          },
+          {
+            "@type": "FAQPage",
+            "mainEntity": [
+              {
+                "@type": "Question",
+                "name": "Is VIBE free to download and use?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "Yes. VIBE is completely free and open source under the MIT License. You can download the official Android APK and Windows Desktop installer directly from GitHub Releases at no cost."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "Do my chats and themes sync between Android and Windows?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "Yes. Both the Android APK and Windows Desktop application connect to the exact same Firebase backend. Sign in with your email and password on both devices to keep conversations, friends, themes, statuses, and Memories continuously synced."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "How do automatic updates work in VIBE?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "VIBE checks official GitHub Releases automatically when you open the app and whenever you tap Check for Updates under Settings > Application Updates. When a newer stable release is published, VIBE shows the release notes, downloads the package, verifies integrity, and launches the installer without wiping your account."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "Why does Android ask to allow Install unknown apps?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "Because VIBE is distributed directly as an official APK through GitHub Releases rather than the Google Play Store, Android requests one-time permission to install packages from your browser or directly from VIBE during in-app updates."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "What Windows versions are supported by VIBE Desktop?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "VIBE Desktop runs on 64-bit Windows 10 and Windows 11. It is packaged with Tauri v2 and an NSIS setup wizard using the built-in Microsoft Edge WebView2 runtime for low memory usage and fast startup."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "Where can I inspect the source code or report an issue?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "The full VIBE source code, changelog, and release history are publicly available on GitHub at https://github.com/Ishant11-Nerd/VIBE."
+                }
+              }
+            ]
+          }
+        ]
+      }
+    </script>
+  </head>
+  <body>
+    <a class="skip-link" href="#main-content">Skip to main content</a>
+
+    <!-- Top Navigation Bar (Strict 3-Zone Contract) -->
+    <header class="site-header">
+      <div class="container header-inner">
+        <a class="brand-link" href="./" aria-label="VIBE home">
+          <img
+            class="brand-mark"
+            src="./assets/vibe-icon.svg"
+            alt=""
+            width="30"
+            height="30"
+            referrerpolicy="no-referrer"
+          />
+          <span>VIBE</span>
+        </a>
+
+        <nav class="primary-nav" aria-label="Primary navigation">
+          <a href="#features">Features</a>
+          <a href="#screenshots">Screenshots</a>
+          <a href="#download">Download</a>
+          <a href="#install">Install</a>
+          <a href="#faq">FAQ</a>
+        </nav>
+
+        <div class="header-action">
+          <a class="btn btn-primary btn-header" href="#download">Download VIBE</a>
+          <button
+            id="mobile-menu-btn"
+            class="menu-toggle"
+            type="button"
+            aria-label="Toggle navigation menu"
+            aria-expanded="false"
+            aria-controls="mobile-drawer"
+          >
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+              <line x1="4" y1="7" x2="20" y2="7" />
+              <line x1="4" y1="12" x2="20" y2="12" />
+              <line x1="4" y1="17" x2="20" y2="17" />
+            </svg>
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <div id="mobile-drawer" class="mobile-drawer">
+      <nav aria-label="Mobile navigation">
+        <a href="#features">Features</a>
+        <a href="#screenshots">Screenshots</a>
+        <a href="#download">Download</a>
+        <a href="#install">Install</a>
+        <a href="#faq">FAQ</a>
+        <a href="https://github.com/Ishant11-Nerd/VIBE" target="_blank" rel="noopener noreferrer">GitHub Repository</a>
+      </nav>
+    </div>
+
+    <main id="main-content">
+      <!-- Hero Section -->
+      <section class="hero" aria-labelledby="hero-heading">
+        <div class="container">
+          <div class="hero-grid">
+            <div>
+              <p class="meta-line">
+                <span class="mono" data-release-version>v1.0.0</span>
+                <span class="meta-sep" aria-hidden="true">·</span>
+                <span>Android &amp; Windows Desktop</span>
+                <span class="meta-sep" aria-hidden="true">·</span>
+                <span>Open Source (MIT)</span>
+              </p>
+
+              <h1 id="hero-heading" class="hero-title">
+                Personal real-time messaging built for the people you care about.
+              </h1>
+
+              <p class="hero-lead">
+                VIBE brings fast messaging, voice and video calling, a complete custom theme studio,
+                and shared Polaroid memory scrapbooks into one lightweight native app for Android
+                and Windows—continuously synced across every device.
+              </p>
+
+              <div class="hero-actions">
+                <a class="btn btn-primary" href="#download">
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                    <polyline points="7 10 12 15 17 10" />
+                    <line x1="12" y1="15" x2="12" y2="3" />
+                  </svg>
+                  <span>Download Latest Release</span>
+                </a>
+                <a
+                  class="btn btn-secondary"
+                  href="https://github.com/Ishant11-Nerd/VIBE"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  <span>View on GitHub</span>
+                </a>
+              </div>
+
+              <p class="hero-subnote">
+                Free official builds via
+                <a
+                  href="https://github.com/Ishant11-Nerd/VIBE/releases/latest"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  data-release-notes-link
+                >GitHub Releases</a>
+                <span aria-hidden="true"> · </span>
+                Released <span data-release-date>Dec 14, 2026</span>
+              </p>
+            </div>
+
+            <div>
+              <button
+                type="button"
+                class="media-trigger"
+                data-caption="VIBE Desktop — Real-time direct & group messaging with voice notes and calling"
+                aria-label="Expand VIBE desktop messaging screenshot"
+              >
+                <div class="media-frame">
+                  <img
+                    src="./assets/vibe-desktop-chat.jpg"
+                    alt="VIBE desktop messaging interface showing active conversations, emerald green sent message bubbles, voice note playback, and voice and video call controls"
+                    width="1280"
+                    height="720"
+                    fetchpriority="high"
+                    referrerpolicy="no-referrer"
+                  />
+                  <div class="media-fallback">
+                    <img src="./assets/vibe-icon.svg" alt="" width="48" height="48" referrerpolicy="no-referrer" />
+                    <span>VIBE Messaging Interface Preview</span>
+                  </div>
+                </div>
+              </button>
+            </div>
+          </div>
+
+          <div class="hero-specs" aria-label="Platform highlights">
+            <div>
+              <div class="spec-label">Platforms</div>
+              <div class="spec-value">Android APK &amp; Windows .exe</div>
+            </div>
+            <div>
+              <div class="spec-label">Current Release</div>
+              <div class="spec-value mono" data-release-version>v1.0.0</div>
+            </div>
+            <div>
+              <div class="spec-label">Account Sync</div>
+              <div class="spec-value">Real-time Firebase Backend</div>
+            </div>
+            <div>
+              <div class="spec-label">Updates</div>
+              <div class="spec-value">Built-in GitHub Auto-Updater</div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Features Section (Asymmetric Bento Grid) -->
+      <section id="features" class="section section-alt" aria-labelledby="features-heading">
+        <div class="container">
+          <div class="section-header">
+            <p class="section-kicker">What VIBE includes</p>
+            <h2 id="features-heading" class="section-title">
+              Designed for everyday conversations, styled entirely your way.
+            </h2>
+            <p class="section-desc">
+              Every feature in VIBE runs natively on Android and Windows using the same real-time
+              cloud backend, keeping messages, themes, and shared photo collections aligned.
+            </p>
+          </div>
+
+          <div class="bento-grid">
+            <article class="feature-card span-7">
+              <div>
+                <span class="feature-index">01.</span>
+                <h3 class="feature-title">Instant Messaging, Voice Notes &amp; Media</h3>
+                <p class="feature-text">
+                  Send direct and group messages with replies, emoji reactions, live typing
+                  indicators, read states, recorded voice notes, photo sharing, and full mobile
+                  keyboard support including Gboard autocorrect, emojis, stickers, and GIFs.
+                </p>
+              </div>
+              <div class="feature-meta">Direct chats · Group spaces · Multi-line mobile composer</div>
+            </article>
+
+            <article class="feature-card span-5">
+              <div>
+                <span class="feature-index">02.</span>
+                <h3 class="feature-title">Peer-to-Peer Voice &amp; Video Calls</h3>
+                <p class="feature-text">
+                  Start WebRTC voice or video calls directly from any chat with high-priority
+                  Android incoming call alerts and clean full-screen desktop controls.
+                </p>
+              </div>
+              <div class="feature-meta">WebRTC audio &amp; video · Native Android alerts</div>
+            </article>
+
+            <article class="feature-card span-5">
+              <div>
+                <span class="feature-index">03.</span>
+                <h3 class="feature-title">Complete Custom Theme Engine</h3>
+                <p class="feature-text">
+                  Customize backgrounds, headers, navigation bars, sent and received bubbles,
+                  buttons, borders, fonts, and wallpapers independently—or pick curated presets and
+                  Love Mode aesthetics.
+                </p>
+              </div>
+              <div class="feature-meta">Typography studio · Custom wallpapers · Live preview</div>
+            </article>
+
+            <article class="feature-card span-7">
+              <div>
+                <span class="feature-index">04.</span>
+                <h3 class="feature-title">Shared Memories Scrapbook &amp; Statuses</h3>
+                <p class="feature-text">
+                  Keep favorite moments together in a shared Memories space rendered as tactile
+                  Polaroid and scrapbook paper cards, alongside daily status updates and instant
+                  friend invite links.
+                </p>
+              </div>
+              <div class="feature-meta">Polaroid scrapbook layout · Daily status · Friend invite links</div>
+            </article>
+
+            <article class="feature-card span-6">
+              <div>
+                <span class="feature-index">05.</span>
+                <h3 class="feature-title">Native Android &amp; Windows Packaging</h3>
+                <p class="feature-text">
+                  Android ships with selectable launcher icons, predictive back navigation, and
+                  persistent sessions. Windows runs as a standalone Tauri v2 desktop window with
+                  native notifications and zero browser chrome.
+                </p>
+              </div>
+              <div class="feature-meta">Capacitor 7 Android · Tauri v2 Windows 10/11</div>
+            </article>
+
+            <article class="feature-card span-6">
+              <div>
+                <span class="feature-index">06.</span>
+                <h3 class="feature-title">Built-In Automatic Updates</h3>
+                <p class="feature-text">
+                  VIBE checks official GitHub Releases on launch and inside Settings under
+                  Application Updates, previewing what changed before downloading verified updates
+                  in place without losing your login or messages.
+                </p>
+              </div>
+              <div class="feature-meta">GitHub Releases API · SHA-256 verification · In-place upgrades</div>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <!-- Screenshots Section -->
+      <section id="screenshots" class="section" aria-labelledby="screenshots-heading">
+        <div class="container">
+          <div class="section-header">
+            <p class="section-kicker">Inside the app</p>
+            <h2 id="screenshots-heading" class="section-title">
+              Clean dark-mode ergonomics across chat, themes, and memories.
+            </h2>
+            <p class="section-desc">
+              Select any screenshot below to inspect the interface at full resolution.
+            </p>
+          </div>
+
+          <div class="gallery-grid">
+            <figure class="gallery-item is-wide">
+              <button
+                type="button"
+                class="media-trigger"
+                data-caption="Real-Time Messaging — Direct & group conversations with voice notes and calling"
+                aria-label="View full-size screenshot of VIBE real-time messaging"
+              >
+                <div class="media-frame">
+                  <img
+                    src="./assets/vibe-desktop-chat.jpg"
+                    alt="VIBE main chat window displaying sidebar contacts, real-time messages, voice note audio waveform, and call toolbar"
+                    width="1280"
+                    height="720"
+                    loading="lazy"
+                    referrerpolicy="no-referrer"
+                  />
+                  <div class="media-fallback">
+                    <span>Real-Time Chat Preview</span>
+                  </div>
+                </div>
+              </button>
+              <figcaption class="gallery-caption">
+                <strong>Real-Time Messaging Workspace</strong>
+                <span>Sidebar conversation switching, voice notes, typing states, and WebRTC calling.</span>
+              </figcaption>
+            </figure>
+
+            <figure class="gallery-item">
+              <button
+                type="button"
+                class="media-trigger"
+                data-caption="Custom Theme Studio — Color pickers, wallpaper opacity, and typography presets with live preview"
+                aria-label="View full-size screenshot of VIBE custom theme studio"
+              >
+                <div class="media-frame ratio-4-3">
+                  <img
+                    src="./assets/vibe-theme-studio.jpg"
+                    alt="VIBE Custom Theme Studio showing background color, chat bubble color swatches, wallpaper opacity slider, typography presets, and live chat preview"
+                    width="1024"
+                    height="768"
+                    loading="lazy"
+                    referrerpolicy="no-referrer"
+                  />
+                  <div class="media-fallback">
+                    <span>Custom Theme Studio Preview</span>
+                  </div>
+                </div>
+              </button>
+              <figcaption class="gallery-caption">
+                <strong>Custom Theme &amp; Typography Studio</strong>
+                <span>Independent bubble, surface, wallpaper, and font controls with live chat preview.</span>
+              </figcaption>
+            </figure>
+
+            <figure class="gallery-item">
+              <button
+                type="button"
+                class="media-trigger"
+                data-caption="Shared Memories — Polaroid scrapbook layout for saving moments together"
+                aria-label="View full-size screenshot of VIBE shared memories scrapbook"
+              >
+                <div class="media-frame ratio-4-3">
+                  <img
+                    src="./assets/vibe-memories-scrapbook.jpg"
+                    alt="VIBE Shared Memories screen displaying Polaroid photo cards on textured scrapbook paper with dates and captions"
+                    width="1024"
+                    height="768"
+                    loading="lazy"
+                    referrerpolicy="no-referrer"
+                  />
+                  <div class="media-fallback">
+                    <span>Shared Memories Scrapbook Preview</span>
+                  </div>
+                </div>
+              </button>
+              <figcaption class="gallery-caption">
+                <strong>Shared Memories Scrapbook</strong>
+                <span>Tactile Polaroid photo cards and captions organized in your shared space.</span>
+              </figcaption>
+            </figure>
+          </div>
+        </div>
+      </section>
+
+      <!-- Download Section (Verified GitHub Release Assets) -->
+      <section id="download" class="section section-alt" aria-labelledby="download-heading">
+        <div class="container">
+          <div class="section-header">
+            <p class="section-kicker">Official Downloads</p>
+            <h2 id="download-heading" class="section-title">
+              Download VIBE for Android and Windows Desktop.
+            </h2>
+            <p class="section-desc">
+              All installers are hosted directly on official GitHub Releases. Previous stable
+              versions remain permanently archived alongside every new update.
+            </p>
+          </div>
+
+          <div class="download-grid">
+            <!-- Android APK Card -->
+            <article class="download-card" aria-labelledby="android-download-heading">
+              <div class="download-card-head">
+                <div>
+                  <h3 id="android-download-heading" class="download-platform">Android</h3>
+                  <div class="download-req">Android 8.0 or newer · ARM64 &amp; Universal APK</div>
+                </div>
+                <svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <rect x="6" y="2" width="12" height="20" rx="2.5" />
+                  <line x1="11" y1="18" x2="13" y2="18" />
+                </svg>
+              </div>
+
+              <p class="download-summary">
+                Native Android APK (<span class="mono">com.vibe.messaging</span>) with selectable
+                app icons, incoming call notifications, Gboard sticker/GIF input, and built-in
+                in-app APK updates.
+              </p>
+
+              <dl class="asset-meta">
+                <dt>Version</dt>
+                <dd class="mono" data-release-version>v1.0.0</dd>
+                <dt>Package file</dt>
+                <dd id="android-asset-name" class="mono">VIBE.V1.0.0.apk</dd>
+                <dt>File size</dt>
+                <dd id="android-asset-size" class="tabular">15.6 MB</dd>
+                <dt>Distribution</dt>
+                <dd>Direct GitHub Release APK</dd>
+              </dl>
+
+              <div class="download-actions">
+                <a
+                  class="btn btn-primary"
+                  href="https://github.com/Ishant11-Nerd/VIBE/releases/download/v1.0.0/VIBE.V1.0.0.apk"
+                  data-android-download
+                  rel="noopener noreferrer"
+                >
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                    <polyline points="7 10 12 15 17 10" />
+                    <line x1="12" y1="15" x2="12" y2="3" />
+                  </svg>
+                  <span>Download Android APK</span>
+                </a>
+                <a class="text-link" href="#install">Android install steps</a>
+              </div>
+            </article>
+
+            <!-- Windows Installer Card -->
+            <article class="download-card" aria-labelledby="windows-download-heading">
+              <div class="download-card-head">
+                <div>
+                  <h3 id="windows-download-heading" class="download-platform">Windows Desktop</h3>
+                  <div class="download-req">Windows 10 &amp; Windows 11 (64-bit) · NSIS Setup</div>
+                </div>
+                <svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <rect x="2" y="3" width="20" height="14" rx="2" />
+                  <line x1="8" y1="21" x2="16" y2="21" />
+                  <line x1="12" y1="17" x2="12" y2="21" />
+                </svg>
+              </div>
+
+              <p class="download-summary">
+                Standalone Tauri v2 desktop application packaged as a lightweight NSIS
+                <span class="mono">.exe</span> installer with persistent login, Windows
+                notifications, and native auto-updates.
+              </p>
+
+              <dl class="asset-meta">
+                <dt>Version</dt>
+                <dd class="mono" data-release-version>v1.0.0</dd>
+                <dt>Installer file</dt>
+                <dd id="windows-asset-name" class="mono">VIBE-v1.0.0-windows-setup.1.exe</dd>
+                <dt>File size</dt>
+                <dd id="windows-asset-size" class="tabular">8.4 MB</dd>
+                <dt>Distribution</dt>
+                <dd>Direct GitHub Release Installer</dd>
+              </dl>
+
+              <div class="download-actions">
+                <a
+                  class="btn btn-primary"
+                  href="https://github.com/Ishant11-Nerd/VIBE/releases/download/v1.0.0/VIBE-v1.0.0-windows-setup.1.exe"
+                  data-windows-download
+                  rel="noopener noreferrer"
+                >
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                    <polyline points="7 10 12 15 17 10" />
+                    <line x1="12" y1="15" x2="12" y2="3" />
+                  </svg>
+                  <span>Download Windows Installer</span>
+                </a>
+                <a class="text-link" href="#install">Windows install steps</a>
+              </div>
+            </article>
+          </div>
+
+          <div class="release-bar">
+            <div>
+              Latest verified release: <strong class="mono" data-release-version>v1.0.0</strong>
+              <span class="meta-sep" aria-hidden="true">·</span>
+              Published <span data-release-date>Dec 14, 2026</span>
+            </div>
+            <div class="release-links">
+              <a
+                class="text-link"
+                href="https://github.com/Ishant11-Nerd/VIBE/releases/tag/v1.0.0"
+                target="_blank"
+                rel="noopener noreferrer"
+                data-release-notes-link
+              >Release Notes</a>
+              <a
+                class="text-link"
+                href="https://github.com/Ishant11-Nerd/VIBE/releases"
+                target="_blank"
+                rel="noopener noreferrer"
+              >All Releases Archive</a>
+              <a
+                class="text-link"
+                href="https://github.com/Ishant11-Nerd/VIBE"
+                target="_blank"
+                rel="noopener noreferrer"
+              >Source Code on GitHub</a>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Installation Instructions -->
+      <section id="install" class="section" aria-labelledby="install-heading">
+        <div class="container">
+          <div class="section-header">
+            <p class="section-kicker">Getting Started</p>
+            <h2 id="install-heading" class="section-title">
+              Installation instructions for Android and Windows.
+            </h2>
+            <p class="section-desc">
+              Setup takes less than a minute on either platform, and your account syncs
+              automatically once signed in.
+            </p>
+          </div>
+
+          <div class="tabs-bar" role="tablist" aria-label="Select installation platform">
+            <button
+              id="tab-android"
+              class="tab-btn"
+              type="button"
+              role="tab"
+              aria-selected="true"
+              aria-controls="panel-android"
+              data-install-tab="android"
+            >
+              Android APK
+            </button>
+            <button
+              id="tab-windows"
+              class="tab-btn"
+              type="button"
+              role="tab"
+              aria-selected="false"
+              aria-controls="panel-windows"
+              tabindex="-1"
+              data-install-tab="windows"
+            >
+              Windows Desktop (.exe)
+            </button>
+          </div>
+
+          <div id="panel-android" class="tab-panel" role="tabpanel" aria-labelledby="tab-android" data-install-panel="android">
+            <ol class="steps-list">
+              <li class="step-card">
+                <span class="step-num">Step 01</span>
+                <h3 class="step-title">Download the APK</h3>
+                <p class="step-text">
+                  Tap <strong>Download Android APK</strong> above to download
+                  <span class="mono">VIBE.V1.0.0.apk</span> directly from GitHub Releases on your
+                  Android phone.
+                </p>
+              </li>
+              <li class="step-card">
+                <span class="step-num">Step 02</span>
+                <h3 class="step-title">Allow APK installation</h3>
+                <p class="step-text">
+                  Open the downloaded APK from your notifications or Files app. If prompted by
+                  Android, allow <strong>Install unknown apps</strong> for your browser.
+                </p>
+              </li>
+              <li class="step-card">
+                <span class="step-num">Step 03</span>
+                <h3 class="step-title">Install and sign in</h3>
+                <p class="step-text">
+                  Tap <strong>Install</strong>, open <strong>VIBE</strong> from your home screen,
+                  and sign in or create your account with email and password.
+                </p>
+              </li>
+              <li class="step-card">
+                <span class="step-num">Step 04</span>
+                <h3 class="step-title">Stay updated in-app</h3>
+                <p class="step-text">
+                  Future stable releases appear automatically inside VIBE and under
+                  <strong>Settings → Application Updates</strong> for one-tap in-place upgrades.
+                </p>
+              </li>
+            </ol>
+          </div>
+
+          <div id="panel-windows" class="tab-panel" role="tabpanel" aria-labelledby="tab-windows" data-install-panel="windows" hidden>
+            <ol class="steps-list">
+              <li class="step-card">
+                <span class="step-num">Step 01</span>
+                <h3 class="step-title">Download the installer</h3>
+                <p class="step-text">
+                  Click <strong>Download Windows Installer</strong> above to get
+                  <span class="mono">VIBE-v1.0.0-windows-setup.1.exe</span> from GitHub Releases.
+                </p>
+              </li>
+              <li class="step-card">
+                <span class="step-num">Step 02</span>
+                <h3 class="step-title">Run the setup wizard</h3>
+                <p class="step-text">
+                  Double-click the installer and follow the quick NSIS setup prompts. If Windows
+                  SmartScreen prompts for an open-source app, choose <strong>More info → Run anyway</strong>.
+                </p>
+              </li>
+              <li class="step-card">
+                <span class="step-num">Step 03</span>
+                <h3 class="step-title">Launch from Start Menu</h3>
+                <p class="step-text">
+                  Open <strong>VIBE</strong> from your Start Menu or Desktop shortcut and sign in
+                  with the same account used on your phone.
+                </p>
+              </li>
+              <li class="step-card">
+                <span class="step-num">Step 04</span>
+                <h3 class="step-title">Automatic desktop updates</h3>
+                <p class="step-text">
+                  VIBE checks GitHub Releases automatically, verifies downloaded updates, and
+                  upgrades cleanly while preserving your saved Windows session.
+                </p>
+              </li>
+            </ol>
+          </div>
+        </div>
+      </section>
+
+      <!-- FAQ Section -->
+      <section id="faq" class="section section-alt" aria-labelledby="faq-heading">
+        <div class="container">
+          <div class="section-header">
+            <p class="section-kicker">Frequently Asked Questions</p>
+            <h2 id="faq-heading" class="section-title">Common questions about VIBE.</h2>
+            <p class="section-desc">
+              Answers on pricing, cross-device syncing, security, and updating across Android and Windows.
+            </p>
+          </div>
+
+          <div class="faq-list">
+            <div class="faq-item">
+              <button class="faq-trigger" type="button" aria-expanded="true" aria-controls="faq-1">
+                <span>Is VIBE free to download and use?</span>
+                <svg class="faq-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+                  <line x1="12" y1="5" x2="12" y2="19" />
+                  <line x1="5" y1="12" x2="19" y2="12" />
+                </svg>
+              </button>
+              <div id="faq-1" class="faq-panel">
+                Yes. VIBE is completely free and open source under the MIT License. Official Android
+                APK and Windows Desktop installers are published publicly on GitHub Releases with no
+                subscriptions or paywalls.
+              </div>
+            </div>
+
+            <div class="faq-item">
+              <button class="faq-trigger" type="button" aria-expanded="false" aria-controls="faq-2">
+                <span>Do my chats, themes, and Memories sync between Android and Windows?</span>
+                <svg class="faq-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+                  <line x1="12" y1="5" x2="12" y2="19" />
+                  <line x1="5" y1="12" x2="19" y2="12" />
+                </svg>
+              </button>
+              <div id="faq-2" class="faq-panel" hidden>
+                Yes. Both the Android APK and Windows Desktop application connect to the same
+                real-time Firebase backend. Sign in with the same email and password on both devices
+                to keep chats, friends, statuses, custom themes, and Memories continuously synced.
+              </div>
+            </div>
+
+            <div class="faq-item">
+              <button class="faq-trigger" type="button" aria-expanded="false" aria-controls="faq-3">
+                <span>How do automatic updates work in VIBE?</span>
+                <svg class="faq-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+                  <line x1="12" y1="5" x2="12" y2="19" />
+                  <line x1="5" y1="12" x2="19" y2="12" />
+                </svg>
+              </button>
+              <div id="faq-3" class="faq-panel" hidden>
+                VIBE queries the public GitHub Releases API when launched and on demand under
+                <strong>Settings → Application Updates</strong>. When a newer stable version is
+                available, VIBE previews the changelog, downloads from trusted GitHub release
+                origins, verifies package integrity, and installs in place without wiping your data.
+              </div>
+            </div>
+
+            <div class="faq-item">
+              <button class="faq-trigger" type="button" aria-expanded="false" aria-controls="faq-4">
+                <span>Why does Android ask to allow Install unknown apps?</span>
+                <svg class="faq-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+                  <line x1="12" y1="5" x2="12" y2="19" />
+                  <line x1="5" y1="12" x2="19" y2="12" />
+                </svg>
+              </button>
+              <div id="faq-4" class="faq-panel" hidden>
+                Because VIBE is distributed directly via GitHub Releases rather than the Google Play
+                Store, Android asks once for permission to install APK packages from your browser or
+                directly from VIBE when updating.
+              </div>
+            </div>
+
+            <div class="faq-item">
+              <button class="faq-trigger" type="button" aria-expanded="false" aria-controls="faq-5">
+                <span>What Windows versions does VIBE Desktop support?</span>
+                <svg class="faq-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+                  <line x1="12" y1="5" x2="12" y2="19" />
+                  <line x1="5" y1="12" x2="19" y2="12" />
+                </svg>
+              </button>
+              <div id="faq-5" class="faq-panel" hidden>
+                VIBE Desktop supports 64-bit Windows 10 and Windows 11. Built with Tauri v2 and
+                Microsoft Edge WebView2, it stays fast and lightweight without bundling an entire
+                separate browser engine.
+              </div>
+            </div>
+
+            <div class="faq-item">
+              <button class="faq-trigger" type="button" aria-expanded="false" aria-controls="faq-6">
+                <span>Where can I view the source code or report a bug?</span>
+                <svg class="faq-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+                  <line x1="12" y1="5" x2="12" y2="19" />
+                  <line x1="5" y1="12" x2="19" y2="12" />
+                </svg>
+              </button>
+              <div id="faq-6" class="faq-panel" hidden>
+                VIBE's source code, issue tracker, and full release archive are public on GitHub at
+                <a
+                  class="text-link"
+                  href="https://github.com/Ishant11-Nerd/VIBE"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >github.com/Ishant11-Nerd/VIBE</a>.
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- Quiet Footer -->
+    <footer class="site-footer">
+      <div class="container footer-inner">
+        <div class="footer-brand">
+          <img src="./assets/vibe-icon.svg" alt="" width="24" height="24" referrerpolicy="no-referrer" />
+          <strong>VIBE</strong>
+          <span aria-hidden="true">·</span>
+          <span>MIT License · Open-source messaging for Android &amp; Windows</span>
+        </div>
+
+        <nav class="footer-links" aria-label="Footer links">
+          <a href="#download">Downloads</a>
+          <a href="#install">Install Guide</a>
+          <a
+            href="https://github.com/Ishant11-Nerd/VIBE/releases"
+            target="_blank"
+            rel="noopener noreferrer"
+          >Releases</a>
+          <a
+            href="https://github.com/Ishant11-Nerd/VIBE/blob/main/CHANGELOG.md"
+            target="_blank"
+            rel="noopener noreferrer"
+          >Changelog</a>
+          <a
+            href="https://github.com/Ishant11-Nerd/VIBE"
+            target="_blank"
+            rel="noopener noreferrer"
+          >GitHub</a>
+        </nav>
+      </div>
+    </footer>
+
+    <!-- Accessible Screenshot Lightbox -->
+    <div id="screenshot-lightbox" class="lightbox" role="dialog" aria-modal="true" aria-labelledby="lightbox-title" hidden>
+      <div class="lightbox-inner">
+        <div class="lightbox-bar">
+          <h2 id="lightbox-title" class="lightbox-title">VIBE Screenshot</h2>
+          <button id="lightbox-close" class="btn btn-secondary btn-header" type="button">Close</button>
+        </div>
+        <img id="lightbox-img" class="lightbox-img" src="" alt="" referrerpolicy="no-referrer" />
+      </div>
+    </div>
+
+    <script src="./app.js" defer></script>
+  </body>
+</html>

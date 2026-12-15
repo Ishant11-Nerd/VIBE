@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://ishant11-nerd.github.io/VIBE/sitemap.xml
