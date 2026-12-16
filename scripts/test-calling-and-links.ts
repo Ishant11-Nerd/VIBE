@@ -63,17 +63,17 @@ function testIceCandidateSerializationAndHelpers() {
   assert.equal(formatCallDuration(65), '01:05');
   assert.equal(formatCallDuration(3661), '1:01:01');
 
-  const permDenied = mapCallMediaError({ name: 'NotAllowedError', message: 'Permission denied' }, 'video');
+  const permDenied = mapCallMediaError({ name: 'NotAllowedError', message: 'Permission denied' });
   assert.equal(permDenied.isPermissionError, true);
-  assert.match(permDenied.message, /Camera and microphone/i);
+  assert.match(permDenied.message, /Microphone access was denied/i);
 
-  const micMissing = mapCallMediaError({ name: 'NotFoundError', message: 'Requested device not found' }, 'voice');
+  const micMissing = mapCallMediaError({ name: 'NotFoundError', message: 'Requested device not found' });
   assert.equal(micMissing.isPermissionError, false);
   assert.match(micMissing.message, /No microphone/i);
 
-  const busy = mapCallMediaError({ name: 'NotReadableError', message: 'Could not start video source' }, 'video');
+  const busy = mapCallMediaError({ name: 'NotReadableError', message: 'Could not start audio source' });
   assert.equal(busy.isPermissionError, false);
-  assert.match(busy.message, /busy in another app/i);
+  assert.match(busy.message, /microphone is currently busy/i);
 
   const now = 1_700_000_000_000;
   assert.equal(isCallSessionFresh(now - 10_000, now), true);
@@ -168,6 +168,16 @@ function testNativeBridgeWiring() {
 
   const rules = fs.readFileSync(path.join(rootDir, 'firestore.rules'), 'utf8');
   assert.ok(rules.includes('match /calls/{callId}'), 'Missing /calls/{callId} rules');
+  assert.ok(
+    rules.includes("incoming().kind == 'voice'") && !rules.includes("incoming().kind in ['voice', 'video']"),
+    'Firestore rules must restrict calls to voice-only'
+  );
+  assert.ok(
+    !androidScript.includes('android.permission.CAMERA'),
+    'Android manifest must not request CAMERA permission after video call removal'
+  );
+  const chatWindow = fs.readFileSync(path.join(rootDir, 'src', 'components', 'chat', 'ChatWindow.tsx'), 'utf8');
+  assert.ok(!chatWindow.includes('Start video call'), 'ChatWindow must not expose a video call button');
   assert.ok(
     rules.includes('incoming().callerId in convDoc(incoming().conversationId).data.memberIds') &&
       rules.includes('incoming().calleeId in convDoc(incoming().conversationId).data.memberIds'),

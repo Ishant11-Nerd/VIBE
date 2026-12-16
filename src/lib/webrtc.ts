@@ -33,22 +33,17 @@ export interface WebRTCController {
   remoteStream: MediaStream;
   callId: string;
   hasTurn: boolean;
-  facingMode: 'user' | 'environment';
-  switchCamera: () => Promise<'user' | 'environment' | null>;
   restartIce: () => Promise<void>;
   cleanup: (deleteRemoteCandidates?: boolean) => void;
 }
 
-async function acquireCallMedia(
-  kind: 'voice' | 'video',
-  facingMode: 'user' | 'environment' = 'user'
-): Promise<MediaStream> {
+async function acquireVoiceCallMedia(): Promise<MediaStream> {
   if (
     typeof navigator === 'undefined' ||
     !navigator.mediaDevices ||
     typeof navigator.mediaDevices.getUserMedia !== 'function'
   ) {
-    throw new Error('Audio/video calling is not supported on this browser or WebView.');
+    throw new Error('Voice calling is not supported on this browser or WebView.');
   }
 
   const audioConstraints: MediaTrackConstraints = {
@@ -57,33 +52,10 @@ async function acquireCallMedia(
     autoGainControl: true,
   };
 
-  if (kind === 'voice') {
-    return navigator.mediaDevices.getUserMedia({
-      audio: audioConstraints,
-      video: false,
-    });
-  }
-
-  try {
-    return await navigator.mediaDevices.getUserMedia({
-      audio: audioConstraints,
-      video: {
-        facingMode: { ideal: facingMode },
-        width: { ideal: 1280, max: 1920 },
-        height: { ideal: 720, max: 1080 },
-      },
-    });
-  } catch (err) {
-    const errName =
-      err && typeof err === 'object' && 'name' in err ? String((err as { name?: string }).name) : '';
-    if (errName === 'OverconstrainedError' || errName === 'ConstraintNotSatisfiedError') {
-      return navigator.mediaDevices.getUserMedia({
-        audio: audioConstraints,
-        video: true,
-      });
-    }
-    throw err;
-  }
+  return navigator.mediaDevices.getUserMedia({
+    audio: audioConstraints,
+    video: false,
+  });
 }
 
 async function deleteCallCandidates(callId: string): Promise<void> {
@@ -147,48 +119,32 @@ export async function startOutgoingCall(params: {
   callerName: string;
   callerPhotoURL: string;
   calleeName: string;
-  kind: 'voice' | 'video';
   onRemoteStream: (stream: MediaStream) => void;
-  onRemoteVideoState?: (hasLiveVideo: boolean) => void;
   onConnectionState: (state: RTCPeerConnectionState, iceState: RTCIceConnectionState) => void;
   onStatusChange: (status: CallProgressStatus) => void;
 }): Promise<WebRTCController> {
   const { config: iceConfig, hasTurn } = buildIceServers();
-  const localStream = await acquireCallMedia(params.kind, 'user');
+  const localStream = await acquireVoiceCallMedia();
 
   const remoteStream = new MediaStream();
   const pc = new RTCPeerConnection(iceConfig);
   let cleanedUp = false;
   let remoteDescSet = false;
-  let currentFacing: 'user' | 'environment' = 'user';
   let lastAnswerSdp = '';
   let iceRestarting = false;
   const pendingCandidates: RTCIceCandidateInit[] = [];
   const processedCandidateIds = new Set<string>();
 
-  localStream.getTracks().forEach((track) => pc.addTrack(track, localStream));
-
-  const syncRemoteVideoLive = () => {
-    const liveVideo = remoteStream
-      .getVideoTracks()
-      .some((t) => t.readyState === 'live' && !t.muted);
-    params.onRemoteVideoState?.(liveVideo);
-  };
+  localStream.getAudioTracks().forEach((track) => pc.addTrack(track, localStream));
 
   pc.ontrack = (event) => {
     const incomingTracks =
       event.streams[0]?.getTracks().length ? event.streams[0].getTracks() : [event.track];
     incomingTracks.forEach((track) => {
-      if (!remoteStream.getTracks().some((t) => t.id === track.id)) {
+      if (track.kind === 'audio' && !remoteStream.getTracks().some((t) => t.id === track.id)) {
         remoteStream.addTrack(track);
       }
-      if (track.kind === 'video') {
-        track.onunmute = syncRemoteVideoLive;
-        track.onmute = syncRemoteVideoLive;
-        track.onended = syncRemoteVideoLive;
-      }
     });
-    syncRemoteVideoLive();
     params.onRemoteStream(remoteStream);
   };
 
@@ -228,7 +184,7 @@ export async function startOutgoingCall(params: {
 
   const offerDescription = await pc.createOffer({
     offerToReceiveAudio: true,
-    offerToReceiveVideo: params.kind === 'video',
+    offerToReceiveVideo: false,
   });
   await pc.setLocalDescription(offerDescription);
 
@@ -240,7 +196,7 @@ export async function startOutgoingCall(params: {
       callerName: params.callerName.slice(0, 60) || 'VIBE User',
       callerPhotoURL: params.callerPhotoURL.slice(0, 1000),
       calleeName: params.calleeName.slice(0, 60) || 'VIBE Friend',
-      kind: params.kind,
+      kind: 'voice',
       status: 'ringing',
       offer: {
         type: 'offer',
@@ -341,66 +297,6 @@ export async function startOutgoingCall(params: {
     }
   };
 
-  const switchCamera = async (): Promise<'user' | 'environment' | null> => {
-    if (cleanedUp || params.kind !== 'video') return null;
-    const nextFacing: 'user' | 'environment' =
-      currentFacing === 'user' ? 'environment' : 'user';
-    try {
-      const tempStream = await navigator.mediaDevices.getUserMedia({
-        audio: false,
-        video: {
-          facingMode: { exact: nextFacing },
-          width: { ideal: 1280 },
-          height: { ideal: 720 },
-        },
-      });
-      const newTrack = tempStream.getVideoTracks()[0];
-      if (!newTrack) return null;
-
-      const sender = pc.getSenders().find((s) => s.track?.kind === 'video');
-      if (sender) {
-        await sender.replaceTrack(newTrack);
-      }
-
-      const oldTracks = localStream.getVideoTracks();
-      oldTracks.forEach((t) => {
-        localStream.removeTrack(t);
-        t.stop();
-      });
-      localStream.addTrack(newTrack);
-      currentFacing = nextFacing;
-      return currentFacing;
-    } catch {
-      // Fallback for multi-camera desktops where facingMode exact isn't supported
-      try {
-        const devices = await navigator.mediaDevices.enumerateDevices();
-        const videoInputs = devices.filter((d) => d.kind === 'videoinput');
-        if (videoInputs.length < 2) return null;
-        const currentTrack = localStream.getVideoTracks()[0];
-        const currentDeviceId = currentTrack?.getSettings()?.deviceId;
-        const currentIdx = videoInputs.findIndex((d) => d.deviceId === currentDeviceId);
-        const nextDevice = videoInputs[(currentIdx + 1) % videoInputs.length];
-        const tempStream = await navigator.mediaDevices.getUserMedia({
-          audio: false,
-          video: { deviceId: { exact: nextDevice.deviceId } },
-        });
-        const newTrack = tempStream.getVideoTracks()[0];
-        if (!newTrack) return null;
-        const sender = pc.getSenders().find((s) => s.track?.kind === 'video');
-        if (sender) await sender.replaceTrack(newTrack);
-        localStream.getVideoTracks().forEach((t) => {
-          localStream.removeTrack(t);
-          t.stop();
-        });
-        localStream.addTrack(newTrack);
-        currentFacing = nextFacing;
-        return currentFacing;
-      } catch {
-        return null;
-      }
-    }
-  };
-
   const cleanup = (deleteRemoteCandidates = false) => {
     if (cleanedUp) return;
     cleanedUp = true;
@@ -424,8 +320,6 @@ export async function startOutgoingCall(params: {
     remoteStream,
     callId: params.callId,
     hasTurn,
-    facingMode: currentFacing,
-    switchCamera,
     restartIce,
     cleanup,
   };
@@ -434,48 +328,32 @@ export async function startOutgoingCall(params: {
 export async function answerIncomingCall(params: {
   callId: string;
   calleeId: string;
-  kind: 'voice' | 'video';
   offer: { type: RTCSdpType; sdp: string };
   onRemoteStream: (stream: MediaStream) => void;
-  onRemoteVideoState?: (hasLiveVideo: boolean) => void;
   onConnectionState: (state: RTCPeerConnectionState, iceState: RTCIceConnectionState) => void;
   onStatusChange: (status: CallProgressStatus) => void;
 }): Promise<WebRTCController> {
   const { config: iceConfig, hasTurn } = buildIceServers();
-  const localStream = await acquireCallMedia(params.kind, 'user');
+  const localStream = await acquireVoiceCallMedia();
 
   const remoteStream = new MediaStream();
   const pc = new RTCPeerConnection(iceConfig);
   let cleanedUp = false;
   let remoteDescSet = false;
-  let currentFacing: 'user' | 'environment' = 'user';
   let lastOfferSdp = params.offer.sdp || '';
   const pendingCandidates: RTCIceCandidateInit[] = [];
   const processedCandidateIds = new Set<string>();
 
-  localStream.getTracks().forEach((track) => pc.addTrack(track, localStream));
-
-  const syncRemoteVideoLive = () => {
-    const liveVideo = remoteStream
-      .getVideoTracks()
-      .some((t) => t.readyState === 'live' && !t.muted);
-    params.onRemoteVideoState?.(liveVideo);
-  };
+  localStream.getAudioTracks().forEach((track) => pc.addTrack(track, localStream));
 
   pc.ontrack = (event) => {
     const incomingTracks =
       event.streams[0]?.getTracks().length ? event.streams[0].getTracks() : [event.track];
     incomingTracks.forEach((track) => {
-      if (!remoteStream.getTracks().some((t) => t.id === track.id)) {
+      if (track.kind === 'audio' && !remoteStream.getTracks().some((t) => t.id === track.id)) {
         remoteStream.addTrack(track);
       }
-      if (track.kind === 'video') {
-        track.onunmute = syncRemoteVideoLive;
-        track.onmute = syncRemoteVideoLive;
-        track.onended = syncRemoteVideoLive;
-      }
     });
-    syncRemoteVideoLive();
     params.onRemoteStream(remoteStream);
   };
 
@@ -614,35 +492,6 @@ export async function answerIncomingCall(params: {
     (err) => handleFirestoreError(err, OperationType.LIST, `calls/${params.callId}/candidates`, false)
   );
 
-  const switchCamera = async (): Promise<'user' | 'environment' | null> => {
-    if (cleanedUp || params.kind !== 'video') return null;
-    const nextFacing: 'user' | 'environment' =
-      currentFacing === 'user' ? 'environment' : 'user';
-    try {
-      const tempStream = await navigator.mediaDevices.getUserMedia({
-        audio: false,
-        video: {
-          facingMode: { exact: nextFacing },
-          width: { ideal: 1280 },
-          height: { ideal: 720 },
-        },
-      });
-      const newTrack = tempStream.getVideoTracks()[0];
-      if (!newTrack) return null;
-      const sender = pc.getSenders().find((s) => s.track?.kind === 'video');
-      if (sender) await sender.replaceTrack(newTrack);
-      localStream.getVideoTracks().forEach((t) => {
-        localStream.removeTrack(t);
-        t.stop();
-      });
-      localStream.addTrack(newTrack);
-      currentFacing = nextFacing;
-      return currentFacing;
-    } catch {
-      return null;
-    }
-  };
-
   const cleanup = (deleteRemoteCandidates = false) => {
     if (cleanedUp) return;
     cleanedUp = true;
@@ -666,8 +515,6 @@ export async function answerIncomingCall(params: {
     remoteStream,
     callId: params.callId,
     hasTurn,
-    facingMode: currentFacing,
-    switchCamera,
     restartIce: async () => {},
     cleanup,
   };

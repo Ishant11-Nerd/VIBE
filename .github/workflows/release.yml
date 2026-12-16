@@ -26,6 +26,7 @@ jobs:
     outputs:
       tag: ${{ steps.meta.outputs.tag }}
       version: ${{ steps.meta.outputs.version }}
+      android_version_name: ${{ steps.meta.outputs.android_version_name }}
       version_code: ${{ steps.meta.outputs.version_code }}
       release_label: ${{ steps.meta.outputs.release_label }}
       is_prerelease: ${{ steps.meta.outputs.is_prerelease }}
@@ -60,17 +61,19 @@ jobs:
             const patch = Number(match[3]);
             const prereleaseSuffix = match[4] || "";
             const isPrerelease = Boolean(prereleaseSuffix) || process.env.INPUT_PRERELEASE === "true";
-            const versionCode = Math.max(10, major * 10000 + minor * 100 + patch);
+            const versionCode = Math.max(Number(versionMeta.versionCode || 10), major * 10000 + minor * 100 + patch);
             const tag = "v" + clean;
-            const releaseLabel = `VIBE V${major}`;
+            const androidVersionName = patch === 0 && !prereleaseSuffix ? `${major}.${minor}` : clean;
+            const releaseLabel = `VIBE ${major}.${minor}`;
 
             const out = process.env.GITHUB_OUTPUT;
             fs.appendFileSync(out, `tag=${tag}\n`);
             fs.appendFileSync(out, `version=${clean}\n`);
+            fs.appendFileSync(out, `android_version_name=${androidVersionName}\n`);
             fs.appendFileSync(out, `version_code=${versionCode}\n`);
             fs.appendFileSync(out, `release_label=${releaseLabel}\n`);
             fs.appendFileSync(out, `is_prerelease=${isPrerelease}\n`);
-            console.log(`Validated release ${tag} (versionCode=${versionCode}, prerelease=${isPrerelease})`);
+            console.log(`Validated release ${tag} (androidVersionName=${androidVersionName}, versionCode=${versionCode}, prerelease=${isPrerelease})`);
           '
 
       - name: Prevent overwriting an existing GitHub Release
@@ -157,6 +160,7 @@ jobs:
       - name: Prepare Capacitor Android project
         env:
           VIBE_VERSION_NAME: ${{ needs.validate-release.outputs.version }}
+          VIBE_ANDROID_VERSION_NAME: ${{ needs.validate-release.outputs.android_version_name }}
           VIBE_VERSION_CODE: ${{ needs.validate-release.outputs.version_code }}
           GOOGLE_SERVICES_B64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
         run: |
@@ -342,7 +346,7 @@ jobs:
             "release-assets/VIBE-v${VERSION}-android.apk" \
             "release-assets/VIBE-v${VERSION}-windows-setup.exe" \
             "release-assets/SHA256SUMS.txt" \
-            --title "${RELEASE_LABEL} (${TAG})" \
+            --title "${RELEASE_LABEL}" \
             --notes-file release-notes.md \
             "${EXTRA_FLAGS[@]}"
 

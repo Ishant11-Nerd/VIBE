@@ -51,8 +51,8 @@ interface VibeAndroidBridgeApi {
   openExternalUrl?: (url: string) => boolean;
   setCallAudioRoute?: (speakerOn: boolean, inCall: boolean) => void;
   setCallKeepScreenOn?: (keepOn: boolean) => void;
-  getCallMediaPermissionStatus?: (needsVideo: boolean) => string;
-  requestCallMediaPermissions?: (needsVideo: boolean) => void;
+  getCallMediaPermissionStatus?: () => string;
+  requestCallMediaPermissions?: () => void;
   openAppSettings?: () => void;
   setPresenceCredentials?: (
     projectId: string,
@@ -170,14 +170,14 @@ export function openAndroidAppSettings(): boolean {
   }
 }
 
-export async function ensureAndroidCallMediaPermissions(needsVideo: boolean): Promise<boolean> {
+export async function ensureAndroidCallMediaPermissions(): Promise<boolean> {
   if (typeof window === 'undefined') return true;
   const bridge = window.VibeAndroidBridge;
   if (!bridge?.requestCallMediaPermissions || !bridge?.getCallMediaPermissionStatus) {
     return true;
   }
   try {
-    if (bridge.getCallMediaPermissionStatus(needsVideo) === 'granted') {
+    if (bridge.getCallMediaPermissionStatus() === 'granted') {
       return true;
     }
     return await new Promise<boolean>((resolve) => {
@@ -194,10 +194,10 @@ export async function ensureAndroidCallMediaPermissions(needsVideo: boolean): Pr
         done(detail === 'granted');
       };
       const timer = window.setTimeout(() => {
-        done(bridge.getCallMediaPermissionStatus?.(needsVideo) === 'granted');
+        done(bridge.getCallMediaPermissionStatus?.() === 'granted');
       }, 20_000);
       window.addEventListener('vibe-media-perm', onResult);
-      bridge.requestCallMediaPermissions?.(needsVideo);
+      bridge.requestCallMediaPermissions?.();
     });
   } catch {
     return true;

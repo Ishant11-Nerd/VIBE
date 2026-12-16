@@ -12,6 +12,7 @@ import {
   Sparkles,
 } from 'lucide-react';
 import { AppUpdaterState } from '../../hooks/useAppUpdater';
+import { isNewerStableVersion } from '../../lib/appVersion';
 import { formatFileSize, getPlatformAssetSelection } from '../../lib/updater';
 
 interface ApplicationUpdatesSectionProps {
@@ -44,6 +45,7 @@ export const ApplicationUpdatesSection: React.FC<ApplicationUpdatesSectionProps>
     installed,
     status,
     latestRelease,
+    remoteAnnouncement,
     lastCheckedAt,
     autoCheckEnabled,
     errorMessage,
@@ -58,7 +60,11 @@ export const ApplicationUpdatesSection: React.FC<ApplicationUpdatesSectionProps>
   } = updater;
 
   const isChecking = status === 'checking';
-  const hasUpdate = status === 'update_available' && Boolean(latestRelease);
+  const hasAnnouncementUpdate = Boolean(
+    remoteAnnouncement?.enabled &&
+      isNewerStableVersion(remoteAnnouncement.version, installed.versionName)
+  );
+  const hasUpdate = (status === 'update_available' && Boolean(latestRelease)) || hasAnnouncementUpdate;
   const isDownloading = downloadProgress.stage === 'downloading';
   const isVerifying = downloadProgress.stage === 'verifying';
   const isBusy = isDownloading || isVerifying;
@@ -188,6 +194,29 @@ export const ApplicationUpdatesSection: React.FC<ApplicationUpdatesSectionProps>
           />
         </button>
       </div>
+
+      {/* Remote Release Announcement Card (when enabled in Firestore) */}
+      {hasAnnouncementUpdate && remoteAnnouncement && (
+        <div className="rounded-2xl p-4 bg-[var(--vibe-app-bg)] border border-[var(--vibe-accent)]/40 flex flex-wrap items-center justify-between gap-3">
+          <div className="min-w-0 space-y-0.5">
+            <p className="text-xs font-extrabold" style={{ color: 'var(--vibe-accent)' }}>
+              {remoteAnnouncement.title}
+            </p>
+            <p className="text-[11px] text-[var(--vibe-text-muted)]">
+              Version v{remoteAnnouncement.version} available
+              {remoteAnnouncement.releaseDate ? ` · ${remoteAnnouncement.releaseDate}` : ''}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={openUpdateModal}
+            className="h-9 px-3.5 rounded-xl text-xs font-bold cursor-pointer"
+            style={{ backgroundColor: 'var(--vibe-accent)', color: 'var(--vibe-accent-text)' }}
+          >
+            View Release & Update
+          </button>
+        </div>
+      )}
 
       {/* Latest Release Info & Actions */}
       {latestRelease && (

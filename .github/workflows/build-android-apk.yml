@@ -12,11 +12,11 @@ on:
   workflow_dispatch:
     inputs:
       release_label:
-        description: "Preview APK label (e.g. VIBE V1)"
+        description: "Preview APK label (e.g. VIBE 1.1)"
         required: false
-        default: "VIBE V1"
+        default: "VIBE 1.1"
       version_name:
-        description: "Override version name (defaults to version.json)"
+        description: "Override Android versionName (defaults to version.json androidVersionName)"
         required: false
         default: ""
 
@@ -84,7 +84,7 @@ jobs:
           INPUT_VERSION_NAME: ${{ inputs.version_name }}
         run: |
           DEFAULT_LABEL="$(node -p "require('./version.json').releaseLabel")"
-          DEFAULT_VERSION="$(node -p "require('./version.json').versionName")"
+          DEFAULT_VERSION="$(node -p "require('./version.json').androidVersionName || require('./version.json').versionName")"
           DEFAULT_CODE="$(node -p "require('./version.json').versionCode")"
 
           RELEASE_LABEL="${INPUT_RELEASE_LABEL:-$DEFAULT_LABEL}"
@@ -93,6 +93,7 @@ jobs:
 
           echo "VIBE_RELEASE_LABEL=$RELEASE_LABEL" >> "$GITHUB_ENV"
           echo "VIBE_VERSION_NAME=$VERSION_NAME" >> "$GITHUB_ENV"
+          echo "VIBE_ANDROID_VERSION_NAME=$VERSION_NAME" >> "$GITHUB_ENV"
           echo "VIBE_VERSION_CODE=$VERSION_CODE" >> "$GITHUB_ENV"
           echo "Preview APK: ${RELEASE_LABEL}.apk (Android app name: VIBE, versionName: ${VERSION_NAME}, versionCode: ${VERSION_CODE})"
 

@@ -14,8 +14,9 @@ import {
 } from 'lucide-react';
 import { useVibe } from '../../context/VibeContext';
 import { formatConversationTime, isUserActuallyOnline } from '../../lib/dateUtils';
+import { GroupedAuthorStatuses, groupStatusesByAuthor } from '../../lib/statusUtils';
 import { deleteConversationForUser, getConversationLoveNickname, parseDirectPeerUidFromConvId, updateMemberPreferences } from '../../lib/vibeService';
-import { Conversation, DailyStatus } from '../../types/vibe';
+import { Conversation } from '../../types/vibe';
 import { Avatar } from '../common/Avatar';
 import { VibeMark } from '../common/VibeLogo';
 import { THEME_DECOR_META, ThemeDecorations } from '../themes/ThemeDecorations';
@@ -26,7 +27,7 @@ interface ConversationListProps {
   onOpenNewGroup: () => void;
   onOpenStarred: () => void;
   onOpenStatusCreator: () => void;
-  onViewStatus: (status: DailyStatus) => void;
+  onViewStatus: (group: GroupedAuthorStatuses) => void;
 }
 
 type FilterMode = 'all' | 'pinned' | 'groups' | 'archived';
@@ -107,16 +108,11 @@ export const ConversationList: React.FC<ConversationListProps> = ({
     };
   };
 
-  // Group statuses by author (latest first)
-  const latestStatusesByAuthor = useMemo(() => {
-    const map = new Map<string, DailyStatus>();
-    for (const s of statuses) {
-      if (!map.has(s.authorId)) {
-        map.set(s.authorId, s);
-      }
-    }
-    return Array.from(map.values());
-  }, [statuses]);
+  // Group all active 24h statuses by author in chronological order (oldest -> newest)
+  const groupedStatusesByAuthor = useMemo(
+    () => groupStatusesByAuthor(statuses, seenStatusIds, profile?.uid),
+    [statuses, seenStatusIds, profile?.uid]
+  );
 
   const filteredConversations = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -232,36 +228,85 @@ export const ConversationList: React.FC<ConversationListProps> = ({
               </span>
             </button>
 
-            {latestStatusesByAuthor.map((st) => {
-              const isOwnStatus = st.authorId === profile?.uid;
-              const seen = isOwnStatus || seenStatusIds.includes(st.id);
-              const authorLabel = isOwnStatus ? 'My update' : st.authorName;
+            {groupedStatusesByAuthor.map((group) => {
+              const isOwnStatus = group.isOwn;
+              const seen = isOwnStatus || !group.hasUnviewed;
+              const authorLabel = isOwnStatus
+                ? group.totalCount > 1
+                  ? `My updates (${group.totalCount})`
+                  : 'My update'
+                : group.totalCount > 1
+                  ? `${group.authorName} (${group.totalCount})`
+                  : group.authorName;
+
+              const totalSegments = Math.min(group.statuses.length, 12);
+              const radius = 25;
+              const circumference = 2 * Math.PI * radius;
+              const gapLen = totalSegments > 1 ? 3.5 : 0;
+              const segLen = Math.max(
+                2,
+                (circumference - gapLen * totalSegments) / Math.max(1, totalSegments)
+              );
+
               return (
                 <button
-                  key={st.id}
-                  onClick={() => onViewStatus(st)}
+                  key={group.authorId}
+                  onClick={() => onViewStatus(group)}
                   className="flex flex-col items-center gap-1.5 w-[76px] shrink-0 active:scale-95 transition cursor-pointer"
                   title={authorLabel}
                 >
                   <div
-                    className={`p-[2px] rounded-full ${
+                    className={`relative w-[56px] h-[56px] rounded-full flex items-center justify-center ${
                       !seen && homeEffectsEnabled ? 'animate-vibe-ring-pulse' : ''
                     }`}
-                    style={{
-                      background: seen ? 'var(--vibe-border)' : decorMeta.storyGradient,
-                    }}
                   >
-                    <div
-                      className="p-[2px] rounded-full"
-                      style={{ backgroundColor: 'var(--vibe-header-bg)' }}
-                    >
+                    {totalSegments === 1 ? (
+                      <div
+                        className="absolute inset-0 rounded-full p-[2.5px]"
+                        style={{
+                          background: seen ? 'var(--vibe-border)' : decorMeta.storyGradient,
+                        }}
+                      >
+                        <div
+                          className="w-full h-full rounded-full"
+                          style={{ backgroundColor: 'var(--vibe-header-bg)' }}
+                        />
+                      </div>
+                    ) : (
+                      <svg
+                        viewBox="0 0 56 56"
+                        className="absolute inset-0 w-full h-full -rotate-90 pointer-events-none"
+                        aria-hidden="true"
+                      >
+                        {group.statuses.slice(-12).map((st, idx) => {
+                          const itemSeen = isOwnStatus || seenStatusIds.includes(st.id);
+                          const dashOffset = -(idx * (segLen + gapLen));
+                          return (
+                            <circle
+                              key={st.id}
+                              cx="28"
+                              cy="28"
+                              r={radius}
+                              fill="none"
+                              stroke={itemSeen ? 'var(--vibe-border)' : 'var(--vibe-accent)'}
+                              strokeWidth="2.5"
+                              strokeLinecap="round"
+                              strokeDasharray={`${segLen} ${circumference - segLen}`}
+                              strokeDashoffset={dashOffset}
+                            />
+                          );
+                        })}
+                      </svg>
+                    )}
+
+                    <div className="relative z-10 p-[3px] rounded-full">
                       <Avatar
                         src={
-                          profilesCache[st.authorId] !== undefined
-                            ? profilesCache[st.authorId].photoURL
-                            : st.authorPhotoURL
+                          profilesCache[group.authorId] !== undefined
+                            ? profilesCache[group.authorId].photoURL
+                            : group.authorPhotoURL
                         }
-                        name={profilesCache[st.authorId]?.displayName || st.authorName}
+                        name={profilesCache[group.authorId]?.displayName || group.authorName}
                         size="md"
                       />
                     </div>

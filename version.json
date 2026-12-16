@@ -1,8 +1,9 @@
 {
   "appName": "VIBE",
-  "versionName": "1.0.0",
-  "versionCode": 10,
-  "releaseLabel": "VIBE V1",
+  "versionName": "1.1.0",
+  "androidVersionName": "1.1",
+  "versionCode": 10101,
+  "releaseLabel": "VIBE 1.1",
   "githubOwner": "Ishant11-Nerd",
   "githubRepo": "VIBE",
   "androidPackageId": "com.vibe.messaging",

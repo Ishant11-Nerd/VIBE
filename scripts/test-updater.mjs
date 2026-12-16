@@ -70,6 +70,8 @@ test('isNewerStableVersion allows upgrades and rejects downgrades, equal version
   assert.equal(appVersion.isNewerStableVersion('v1.1.0', '1.0.0'), true);
   assert.equal(appVersion.isNewerStableVersion('2.0.0', '1.0.0'), true);
   assert.equal(appVersion.isNewerStableVersion('1.0.0', '1.0.0'), false);
+  assert.equal(appVersion.isNewerStableVersion('1.1.0', '1.1'), false);
+  assert.equal(appVersion.isNewerStableVersion('1.2.0', '1.1'), true);
   assert.equal(appVersion.isNewerStableVersion('1.1.9', '1.2.0'), false);
   assert.equal(appVersion.isNewerStableVersion('1.1.0-beta.1', '1.0.0'), false);
   assert.equal(appVersion.isNewerStableVersion('invalid', '1.0.0'), false);

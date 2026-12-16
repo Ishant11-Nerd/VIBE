@@ -312,7 +312,7 @@
     },
     "CallSession": {
       "title": "CallSession",
-      "description": "WebRTC voice/video call signaling document.",
+      "description": "WebRTC voice call signaling document.",
       "type": "object",
       "properties": {
         "conversationId": { "type": "string" },
@@ -321,7 +321,7 @@
         "callerPhotoURL": { "type": "string" },
         "calleeId": { "type": "string" },
         "calleeName": { "type": "string" },
-        "kind": { "type": "string", "enum": ["voice", "video"] },
+        "kind": { "type": "string", "enum": ["voice"] },
         "status": { "type": "string", "enum": ["ringing", "active", "ended", "declined", "missed"] },
         "offer": { "type": "object" },
         "answer": { "type": "object" },
@@ -384,6 +384,25 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["invitedUid", "invitedUsername", "invitedDisplayName", "referrerUid", "referrerUsername", "referrerDisplayName", "source", "status", "createdAt"]
+    },
+    "ReleaseAnnouncement": {
+      "title": "ReleaseAnnouncement",
+      "description": "Remotely managed release announcement banner/modal configuration stored under /app_config/release_announcement. Read-only to clients; edited via Firebase Console or Admin SDK.",
+      "type": "object",
+      "properties": {
+        "version": { "type": "string" },
+        "title": { "type": "string" },
+        "subtitle": { "type": "string" },
+        "releaseDate": { "type": "string" },
+        "whatsNew": { "type": "array" },
+        "androidDownloadUrl": { "type": "string" },
+        "windowsDownloadUrl": { "type": "string" },
+        "websiteUrl": { "type": "string" },
+        "minSupportedVersion": { "type": "string" },
+        "mandatory": { "type": "boolean" },
+        "enabled": { "type": "boolean" }
+      },
+      "required": ["version", "title", "releaseDate", "whatsNew", "enabled"]
     }
   },
   "firestore": {
@@ -453,7 +472,7 @@
     },
     "/calls/{callId}": {
       "schema": { "$ref": "#/entities/CallSession" },
-      "description": "WebRTC voice/video call signaling sessions."
+      "description": "WebRTC voice call signaling sessions."
     },
     "/calls/{callId}/candidates/{candidateId}": {
       "schema": { "$ref": "#/entities/IceCandidate" },
@@ -470,6 +489,10 @@
     "/referrals/{invitedUid}": {
       "schema": { "$ref": "#/entities/Referral" },
       "description": "Single-attribution referral records keyed by invited user UID."
+    },
+    "/app_config/{configId}": {
+      "schema": { "$ref": "#/entities/ReleaseAnnouncement" },
+      "description": "Remote app release announcement and version metadata (e.g. release_announcement)."
     }
   }
 }

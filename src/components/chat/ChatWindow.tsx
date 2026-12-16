@@ -35,7 +35,6 @@ import {
   Star,
   Timer,
   Trash2,
-  Video,
   X,
 } from 'lucide-react';
 import { useVibe } from '../../context/VibeContext';
@@ -68,7 +67,11 @@ import {
 } from '../../lib/links';
 import { getMessageDeliveryState } from '../../lib/messagingUtils';
 import { isNativeAndroidApp } from '../../lib/nativeAuth';
-import { LITTLE_LOVE_MESSAGES, resolvePalette } from '../../lib/themes';
+import {
+  QUICK_REACTION_CATEGORIES,
+  QuickReactionCategoryId,
+} from '../../lib/quickReactions';
+import { LITTLE_LOVE_MESSAGES, pickNonRepeatingLoveMessage, resolvePalette } from '../../lib/themes';
 import {
   cancelScheduledMessage,
   dispatchScheduledMessage,
@@ -105,7 +108,7 @@ import { VoiceMessagePlayer } from './VoiceMessagePlayer';
 interface ChatWindowProps {
   conversation: Conversation;
   onBack: () => void;
-  onStartCall: (kind: 'voice' | 'video', targetUid: string, targetName: string) => void;
+  onStartCall: (targetUid: string, targetName: string) => void;
 }
 
 const QUICK_EMOJIS = ['❤️', '😂', '😍', '🔥', '🥹', '👍', '✨', '🎉', '🫶', '🙏', '🥰', '🌹'];
@@ -269,6 +272,9 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
   const [forwardingMsg, setForwardingMsg] = useState<Message | null>(null);
   const [showEmojiPicker, setShowEmojiPicker] = useState(false);
   const [showAttachSheet, setShowAttachSheet] = useState(false);
+  const [attachSheetTab, setAttachSheetTab] = useState<'attachments' | 'reactions'>('attachments');
+  const [activeReactionCat, setActiveReactionCat] = useState<QuickReactionCategoryId>('love');
+  const [sendingQuickText, setSendingQuickText] = useState<string | null>(null);
   const [showScheduler, setShowScheduler] = useState(false);
   const [scheduleDateTime, setScheduleDateTime] = useState('');
   const [selectedEffect, setSelectedEffect] = useState<MessageEffect>('none');
@@ -317,6 +323,24 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
   const ackedDeliveredIdsRef = useRef<Set<string>>(new Set());
   const ackedReadIdsRef = useRef<Set<string>>(new Set());
   const clearedUnreadConvRef = useRef<string | null>(null);
+  const quickSendLockRef = useRef<number>(0);
+  const loveHistoryRef = useRef<string[]>([]);
+
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem(`vibe_love_history_${conversation.id}`);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          loveHistoryRef.current = parsed.filter((x): x is string => typeof x === 'string');
+          return;
+        }
+      }
+    } catch {
+      // ignore storage errors
+    }
+    loveHistoryRef.current = [];
+  }, [conversation.id]);
 
   // Apply per-chat theme dynamically to whole UI while chat is open
   useEffect(() => {
@@ -983,9 +1007,22 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
       notify('Messaging is disabled in a blocked chat.', 'error');
       return;
     }
+    const now = Date.now();
+    if (now - quickSendLockRef.current < 450) return;
+    quickSendLockRef.current = now;
+
     setShowAttachSheet(false);
-    const randomLine =
-      LITTLE_LOVE_MESSAGES[Math.floor(Math.random() * LITTLE_LOVE_MESSAGES.length)];
+    const { message: randomLine, nextHistory } = pickNonRepeatingLoveMessage(
+      loveHistoryRef.current,
+      LITTLE_LOVE_MESSAGES
+    );
+    loveHistoryRef.current = nextHistory;
+    try {
+      localStorage.setItem(`vibe_love_history_${conversation.id}`, JSON.stringify(nextHistory));
+    } catch {
+      // ignore storage errors
+    }
+
     setHeartBurstVisible(true);
     if (settings?.loveSoundEnabled !== false) playNotificationChime('love');
     if (settings?.vibrationEnabled !== false) triggerHaptic([35, 45, 35]);
@@ -1003,6 +1040,34 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
       scrollToBottom(true);
     } catch {
       notify('Could not send message.', 'error');
+    }
+  };
+
+  const handleSendQuickReaction = async (reactionText: string) => {
+    if (!profile || !reactionText.trim()) return;
+    if (isChatBlocked) {
+      notify('Messaging is disabled in a blocked chat.', 'error');
+      return;
+    }
+    const now = Date.now();
+    if (now - quickSendLockRef.current < 500 || sendingQuickText !== null) return;
+    quickSendLockRef.current = now;
+    setSendingQuickText(reactionText);
+    setShowAttachSheet(false);
+
+    try {
+      await sendMessage({
+        conversation,
+        senderId: profile.uid,
+        senderName: profile.displayName,
+        type: 'text',
+        text: reactionText,
+      });
+      scrollToBottom(true);
+    } catch {
+      notify('Could not send reaction.', 'error');
+    } finally {
+      setSendingQuickText(null);
     }
   };
 
@@ -1390,24 +1455,14 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
 
           <div className="flex items-center gap-0.5 shrink-0">
             {conversation.type === 'direct' && otherUid && otherProfile && !isChatBlocked && (
-              <>
-                <button
-                  onClick={() => onStartCall('voice', otherUid, headerTitle)}
-                  className="min-w-[44px] min-h-[44px] rounded-xl active:scale-95 hover:bg-[var(--vibe-surface-elevated)] flex items-center justify-center transition cursor-pointer"
-                  title="Voice call"
-                  aria-label="Start voice call"
-                >
-                  <Phone className="w-[18px] h-[18px]" />
-                </button>
-                <button
-                  onClick={() => onStartCall('video', otherUid, headerTitle)}
-                  className="min-w-[44px] min-h-[44px] rounded-xl active:scale-95 hover:bg-[var(--vibe-surface-elevated)] flex items-center justify-center transition cursor-pointer"
-                  title="Video call"
-                  aria-label="Start video call"
-                >
-                  <Video className="w-[18px] h-[18px]" />
-                </button>
-              </>
+              <button
+                onClick={() => onStartCall(otherUid, headerTitle)}
+                className="min-w-[44px] min-h-[44px] rounded-xl active:scale-95 hover:bg-[var(--vibe-surface-elevated)] flex items-center justify-center transition cursor-pointer"
+                title="Voice call"
+                aria-label="Start voice call"
+              >
+                <Phone className="w-[18px] h-[18px]" />
+              </button>
             )}
             <button
               onClick={() => {
@@ -2132,7 +2187,7 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
       </div>
       )}
 
-      {/* Mobile & Desktop Attachment Bottom Sheet */}
+      {/* Mobile & Desktop Attachment + Quick Reactions Bottom Sheet */}
       {showAttachSheet && (
         <div
           onClick={() => setShowAttachSheet(false)}
@@ -2140,99 +2195,180 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full sm:max-w-sm rounded-t-3xl sm:rounded-3xl bg-[var(--vibe-surface)] border-t sm:border border-[var(--vibe-border)] p-5 pb-safe shadow-2xl"
+            className="w-full sm:max-w-md max-h-[85vh] flex flex-col rounded-t-3xl sm:rounded-3xl bg-[var(--vibe-surface)] border-t sm:border border-[var(--vibe-border)] p-5 pb-safe shadow-2xl"
           >
-            <div className="w-10 h-1.5 bg-slate-300 dark:bg-slate-700 rounded-full mx-auto mb-4 sm:hidden" />
-            <div className="flex items-center justify-between mb-4">
-              <h3 className="text-base font-bold font-display">Share & Tools</h3>
+            <div className="w-10 h-1.5 bg-slate-300 dark:bg-slate-700 rounded-full mx-auto mb-3 sm:hidden shrink-0" />
+            <div className="flex items-center justify-between gap-2 mb-3 shrink-0">
+              <h3 className="text-base font-bold font-display">
+                {attachSheetTab === 'attachments' ? 'Share & Tools' : 'Quick Reactions'}
+              </h3>
               <button
+                type="button"
                 onClick={() => setShowAttachSheet(false)}
-                className="min-w-[36px] min-h-[36px] rounded-xl hover:bg-[var(--vibe-surface-elevated)] flex items-center justify-center cursor-pointer"
+                className="min-w-[40px] min-h-[40px] rounded-xl hover:bg-[var(--vibe-surface-elevated)] flex items-center justify-center cursor-pointer"
+                aria-label="Close menu without sending"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
-            <div className="grid grid-cols-3 gap-3 pb-2">
-              <label className="flex flex-col items-center gap-2 p-3.5 rounded-2xl bg-[var(--vibe-surface-elevated)] active:scale-95 transition cursor-pointer">
-                <div className="w-11 h-11 rounded-2xl bg-blue-500/15 text-blue-600 dark:text-blue-400 flex items-center justify-center">
-                  <ImageIcon className="w-5 h-5" />
-                </div>
-                <span className="text-xs font-semibold">Photo</span>
-                <input
-                  type="file"
-                  accept="image/*"
-                  className="hidden"
-                  onChange={(e) => void handleFileUpload(e, 'image')}
-                />
-              </label>
-
-              <label className="flex flex-col items-center gap-2 p-3.5 rounded-2xl bg-[var(--vibe-surface-elevated)] active:scale-95 transition cursor-pointer">
-                <div className="w-11 h-11 rounded-2xl bg-violet-500/15 text-violet-600 dark:text-violet-400 flex items-center justify-center">
-                  <Film className="w-5 h-5" />
-                </div>
-                <span className="text-xs font-semibold">Video</span>
-                <input
-                  type="file"
-                  accept="video/*"
-                  className="hidden"
-                  onChange={(e) => void handleFileUpload(e, 'video')}
-                />
-              </label>
-
-              <label className="flex flex-col items-center gap-2 p-3.5 rounded-2xl bg-[var(--vibe-surface-elevated)] active:scale-95 transition cursor-pointer">
-                <div className="w-11 h-11 rounded-2xl bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 flex items-center justify-center">
-                  <Paperclip className="w-5 h-5" />
-                </div>
-                <span className="text-xs font-semibold">File</span>
-                <input
-                  type="file"
-                  className="hidden"
-                  onChange={(e) => void handleFileUpload(e, 'file')}
-                />
-              </label>
-
+            {/* Switcher between Existing Attachments & Quick Reactions */}
+            <div className="grid grid-cols-2 gap-1.5 p-1 rounded-2xl bg-[var(--vibe-surface-elevated)] mb-4 shrink-0">
               <button
                 type="button"
-                onClick={() => {
-                  setShowAttachSheet(false);
-                  setShowScheduler(true);
-                }}
-                className="flex flex-col items-center gap-2 p-3.5 rounded-2xl bg-[var(--vibe-surface-elevated)] active:scale-95 transition cursor-pointer"
+                onClick={() => setAttachSheetTab('attachments')}
+                className={`min-h-[40px] rounded-xl text-xs font-bold transition cursor-pointer ${
+                  attachSheetTab === 'attachments'
+                    ? 'bg-[var(--vibe-card-bg)] text-[var(--vibe-text)] shadow-xs'
+                    : 'text-[var(--vibe-text-muted)] hover:text-[var(--vibe-text)]'
+                }`}
               >
-                <div className="w-11 h-11 rounded-2xl bg-amber-500/15 text-amber-600 dark:text-amber-400 flex items-center justify-center">
-                  <CalendarClock className="w-5 h-5" />
-                </div>
-                <span className="text-xs font-semibold">Schedule</span>
+                Attachments
               </button>
-
               <button
                 type="button"
-                onClick={() => {
-                  setShowAttachSheet(false);
-                  setShowSearch(true);
-                }}
-                className="flex flex-col items-center gap-2 p-3.5 rounded-2xl bg-[var(--vibe-surface-elevated)] active:scale-95 transition cursor-pointer"
+                onClick={() => setAttachSheetTab('reactions')}
+                className={`min-h-[40px] rounded-xl text-xs font-bold transition cursor-pointer flex items-center justify-center gap-1.5 ${
+                  attachSheetTab === 'reactions'
+                    ? 'bg-[var(--vibe-card-bg)] text-[var(--vibe-text)] shadow-xs'
+                    : 'text-[var(--vibe-text-muted)] hover:text-[var(--vibe-text)]'
+                }`}
               >
-                <div className="w-11 h-11 rounded-2xl bg-slate-500/15 text-[var(--vibe-text)] flex items-center justify-center">
-                  <Search className="w-5 h-5" />
-                </div>
-                <span className="text-xs font-semibold">Search</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={handleSendLittleLove}
-                className="flex flex-col items-center gap-2 p-3.5 rounded-2xl bg-rose-500/12 active:scale-95 transition cursor-pointer"
-              >
-                <div className="w-11 h-11 rounded-2xl bg-rose-500/20 text-rose-600 dark:text-rose-400 flex items-center justify-center">
-                  <Heart className="w-5 h-5 fill-current" />
-                </div>
-                <span className="text-xs font-semibold text-rose-600 dark:text-rose-300">
-                  Little Love
-                </span>
+                <Sparkles className="w-3.5 h-3.5" style={{ color: 'var(--vibe-accent)' }} />
+                <span>Quick Reactions</span>
               </button>
             </div>
+
+            {attachSheetTab === 'attachments' ? (
+              <div className="grid grid-cols-3 gap-3 pb-2">
+                <label className="flex flex-col items-center gap-2 p-3.5 rounded-2xl bg-[var(--vibe-surface-elevated)] active:scale-95 transition cursor-pointer">
+                  <div className="w-11 h-11 rounded-2xl bg-blue-500/15 text-blue-600 dark:text-blue-400 flex items-center justify-center">
+                    <ImageIcon className="w-5 h-5" />
+                  </div>
+                  <span className="text-xs font-semibold">Photo</span>
+                  <input
+                    type="file"
+                    accept="image/*"
+                    className="hidden"
+                    onChange={(e) => void handleFileUpload(e, 'image')}
+                  />
+                </label>
+
+                <label className="flex flex-col items-center gap-2 p-3.5 rounded-2xl bg-[var(--vibe-surface-elevated)] active:scale-95 transition cursor-pointer">
+                  <div className="w-11 h-11 rounded-2xl bg-violet-500/15 text-violet-600 dark:text-violet-400 flex items-center justify-center">
+                    <Film className="w-5 h-5" />
+                  </div>
+                  <span className="text-xs font-semibold">Video</span>
+                  <input
+                    type="file"
+                    accept="video/*"
+                    className="hidden"
+                    onChange={(e) => void handleFileUpload(e, 'video')}
+                  />
+                </label>
+
+                <label className="flex flex-col items-center gap-2 p-3.5 rounded-2xl bg-[var(--vibe-surface-elevated)] active:scale-95 transition cursor-pointer">
+                  <div className="w-11 h-11 rounded-2xl bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 flex items-center justify-center">
+                    <Paperclip className="w-5 h-5" />
+                  </div>
+                  <span className="text-xs font-semibold">File</span>
+                  <input
+                    type="file"
+                    className="hidden"
+                    onChange={(e) => void handleFileUpload(e, 'file')}
+                  />
+                </label>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowAttachSheet(false);
+                    setShowScheduler(true);
+                  }}
+                  className="flex flex-col items-center gap-2 p-3.5 rounded-2xl bg-[var(--vibe-surface-elevated)] active:scale-95 transition cursor-pointer"
+                >
+                  <div className="w-11 h-11 rounded-2xl bg-amber-500/15 text-amber-600 dark:text-amber-400 flex items-center justify-center">
+                    <CalendarClock className="w-5 h-5" />
+                  </div>
+                  <span className="text-xs font-semibold">Schedule</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowAttachSheet(false);
+                    setShowSearch(true);
+                  }}
+                  className="flex flex-col items-center gap-2 p-3.5 rounded-2xl bg-[var(--vibe-surface-elevated)] active:scale-95 transition cursor-pointer"
+                >
+                  <div className="w-11 h-11 rounded-2xl bg-slate-500/15 text-[var(--vibe-text)] flex items-center justify-center">
+                    <Search className="w-5 h-5" />
+                  </div>
+                  <span className="text-xs font-semibold">Search</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleSendLittleLove}
+                  className="flex flex-col items-center gap-2 p-3.5 rounded-2xl bg-rose-500/12 active:scale-95 transition cursor-pointer"
+                >
+                  <div className="w-11 h-11 rounded-2xl bg-rose-500/20 text-rose-600 dark:text-rose-400 flex items-center justify-center">
+                    <Heart className="w-5 h-5 fill-current" />
+                  </div>
+                  <span className="text-xs font-semibold text-rose-600 dark:text-rose-300">
+                    Little Love
+                  </span>
+                </button>
+              </div>
+            ) : (
+              (() => {
+                const selectedCategory =
+                  QUICK_REACTION_CATEGORIES.find((c) => c.id === activeReactionCat) ||
+                  QUICK_REACTION_CATEGORIES[0];
+                return (
+                  <div className="flex flex-col min-h-0 flex-1 space-y-3">
+                    {/* 8 Emotion Categories */}
+                    <div className="grid grid-cols-4 gap-1.5 shrink-0">
+                      {QUICK_REACTION_CATEGORIES.map((cat) => {
+                        const active = cat.id === selectedCategory.id;
+                        return (
+                          <button
+                            key={cat.id}
+                            type="button"
+                            onClick={() => setActiveReactionCat(cat.id)}
+                            className={`min-h-[38px] px-2 rounded-xl text-xs font-semibold border transition cursor-pointer truncate ${
+                              active
+                                ? 'text-white border-transparent shadow-xs'
+                                : 'bg-[var(--vibe-surface-elevated)] border-[var(--vibe-border)] text-[var(--vibe-text-muted)] hover:text-[var(--vibe-text)]'
+                            }`}
+                            style={active ? { backgroundColor: cat.accentHex } : undefined}
+                          >
+                            {cat.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    {/* Ready-to-Send One-Click Reactions */}
+                    <div className="flex-1 overflow-y-auto touch-scroll pr-0.5 space-y-2 max-h-[42vh]">
+                      <div className="grid grid-cols-2 gap-2 pb-1">
+                        {selectedCategory.items.map((text) => (
+                          <button
+                            key={text}
+                            type="button"
+                            disabled={sendingQuickText !== null}
+                            onClick={() => void handleSendQuickReaction(text)}
+                            className="min-h-[44px] px-3 py-2 rounded-xl border border-[var(--vibe-border)] bg-[var(--vibe-app-bg)] hover:bg-[var(--vibe-surface-elevated)] hover:border-[var(--vibe-accent)]/60 active:scale-[0.98] text-left text-xs font-semibold text-[var(--vibe-text)] transition cursor-pointer disabled:opacity-50"
+                          >
+                            {text}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })()
+            )}
           </div>
         </div>
       )}

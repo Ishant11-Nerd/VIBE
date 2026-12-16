@@ -2,6 +2,14 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { getInstalledAppInfo, InstalledAppInfo } from '../lib/appVersion';
 import { consumeNativeApkUpdateEvent } from '../lib/nativeAuth';
 import {
+  dismissAnnouncementForVersion,
+  fetchActiveReleaseAnnouncement,
+  getAnnouncementInteraction,
+  RemoteReleaseAnnouncement,
+  shouldShowReleaseAnnouncement,
+  snoozeAnnouncementForVersion,
+} from '../lib/releaseAnnouncement';
+import {
   AUTO_CHECK_INTERVAL_MS,
   cancelActiveUpdateDownload,
   checkForAppUpdates,
@@ -25,6 +33,9 @@ export interface AppUpdaterState {
   installed: InstalledAppInfo;
   status: UpdateCheckStatus;
   latestRelease: VibeReleaseInfo | null;
+  remoteAnnouncement: RemoteReleaseAnnouncement | null;
+  announcementOpen: boolean;
+  announcementMandatory: boolean;
   lastCheckedAt: string | null;
   autoCheckEnabled: boolean;
   errorMessage: string | null;
@@ -34,6 +45,8 @@ export interface AppUpdaterState {
   toggleAutoCheck: (enabled: boolean) => void;
   openUpdateModal: () => void;
   dismissModal: () => void;
+  snoozeAnnouncement: () => void;
+  dismissAnnouncement: () => void;
   startDownload: () => Promise<void>;
   cancelDownload: () => void;
   openAndroidInstallPermission: () => void;
@@ -54,6 +67,10 @@ export function useAppUpdater(active: boolean): AppUpdaterState {
   const [latestRelease, setLatestRelease] = useState<VibeReleaseInfo | null>(() =>
     getCachedLatestRelease()
   );
+  const [remoteAnnouncement, setRemoteAnnouncement] =
+    useState<RemoteReleaseAnnouncement | null>(null);
+  const [announcementOpen, setAnnouncementOpen] = useState(false);
+  const [announcementMandatory, setAnnouncementMandatory] = useState(false);
   const [lastCheckedAt, setLastCheckedAt] = useState<string | null>(() => getLastCheckedAt());
   const [autoCheckEnabled, setAutoCheckEnabledState] = useState<boolean>(() =>
     getAutoUpdateCheckEnabled()
@@ -74,13 +91,43 @@ export function useAppUpdater(active: boolean): AppUpdaterState {
       setErrorMessage(null);
 
       try {
-        const result = await checkForAppUpdates();
+        const [result, announcement] = await Promise.all([
+          checkForAppUpdates(),
+          fetchActiveReleaseAnnouncement(),
+        ]);
+
         setStatus(result.status);
         setLastCheckedAt(result.checkedAt);
         if (result.latestRelease) {
           setLatestRelease(result.latestRelease);
         }
+        setRemoteAnnouncement(announcement);
         setErrorMessage(result.errorMessage || null);
+
+        // Coordinate remote Firestore Release Announcement vs GitHub Release modal (never stack both)
+        const interaction = getAnnouncementInteraction();
+        const annDecision = shouldShowReleaseAnnouncement({
+          announcement,
+          installedVersion: installed.versionName,
+          interaction,
+        });
+        setAnnouncementMandatory(annDecision.isMandatory);
+
+        const canShowRemoteForManual = Boolean(
+          opts?.openModalIfAvailable &&
+            announcement &&
+            announcement.enabled &&
+            annDecision.reason !== 'up_to_date' &&
+            annDecision.reason !== 'invalid_version'
+        );
+
+        if (annDecision.shouldShow || canShowRemoteForManual) {
+          if (opts?.openModalIfAvailable || !opts?.silent || annDecision.isMandatory) {
+            setAnnouncementOpen(true);
+            setModalOpen(false);
+          }
+          return;
+        }
 
         if (result.status === 'update_available' && result.latestRelease) {
           const dismissed = isUpdateDismissedForSession(result.latestRelease.tagName);
@@ -92,7 +139,7 @@ export function useAppUpdater(active: boolean): AppUpdaterState {
         checkingRef.current = false;
       }
     },
-    []
+    [installed.versionName]
   );
 
   // Check on launch (after short settle delay so UI boots instantaneously) & periodically every 4 hours
@@ -178,8 +225,20 @@ export function useAppUpdater(active: boolean): AppUpdaterState {
   }, []);
 
   const openUpdateModal = useCallback(() => {
+    if (remoteAnnouncement && remoteAnnouncement.enabled) {
+      const decision = shouldShowReleaseAnnouncement({
+        announcement: remoteAnnouncement,
+        installedVersion: installed.versionName,
+        interaction: null,
+      });
+      if (decision.shouldShow) {
+        setAnnouncementMandatory(decision.isMandatory);
+        setAnnouncementOpen(true);
+        return;
+      }
+    }
     setModalOpen(true);
-  }, []);
+  }, [remoteAnnouncement, installed.versionName]);
 
   const dismissModal = useCallback(() => {
     if (latestRelease) {
@@ -187,6 +246,22 @@ export function useAppUpdater(active: boolean): AppUpdaterState {
     }
     setModalOpen(false);
   }, [latestRelease]);
+
+  const snoozeAnnouncement = useCallback(() => {
+    if (announcementMandatory) return;
+    if (remoteAnnouncement) {
+      snoozeAnnouncementForVersion(remoteAnnouncement.version);
+    }
+    setAnnouncementOpen(false);
+  }, [announcementMandatory, remoteAnnouncement]);
+
+  const dismissAnnouncement = useCallback(() => {
+    if (announcementMandatory) return;
+    if (remoteAnnouncement) {
+      dismissAnnouncementForVersion(remoteAnnouncement.version);
+    }
+    setAnnouncementOpen(false);
+  }, [announcementMandatory, remoteAnnouncement]);
 
   const startDownload = useCallback(async () => {
     if (!latestRelease) return;
@@ -210,6 +285,9 @@ export function useAppUpdater(active: boolean): AppUpdaterState {
     installed,
     status,
     latestRelease,
+    remoteAnnouncement,
+    announcementOpen,
+    announcementMandatory,
     lastCheckedAt,
     autoCheckEnabled,
     errorMessage,
@@ -219,6 +297,8 @@ export function useAppUpdater(active: boolean): AppUpdaterState {
     toggleAutoCheck,
     openUpdateModal,
     dismissModal,
+    snoozeAnnouncement,
+    dismissAnnouncement,
     startDownload,
     cancelDownload,
     openAndroidInstallPermission: promptAndroidInstallPermission,

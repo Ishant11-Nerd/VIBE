@@ -6,9 +6,6 @@ import {
   PhoneOff,
   RefreshCw,
   Settings,
-  SwitchCamera,
-  Video,
-  VideoOff,
   Volume2,
   VolumeX,
   Wifi,
@@ -40,7 +37,7 @@ interface ActiveCallConfig {
   mode: 'outgoing' | 'incoming';
   callId: string;
   conversationId: string;
-  kind: 'voice' | 'video';
+  kind: 'voice';
   peerName: string;
   peerPhotoURL?: string;
   myUid: string;
@@ -147,7 +144,7 @@ export const IncomingCallBanner: React.FC<{
         </div>
         <div className="min-w-0">
           <p className="text-[11px] font-semibold uppercase tracking-wider text-sky-400">
-            Incoming {call.kind === 'video' ? 'Video' : 'Voice'} Call
+            Incoming Voice Call
           </p>
           <p className="text-base font-bold truncate mt-0.5">{call.callerName}</p>
           <p className="text-xs text-slate-300 truncate">VIBE Peer-to-Peer</p>
@@ -168,7 +165,7 @@ export const IncomingCallBanner: React.FC<{
           className="w-12 h-12 rounded-full bg-emerald-500 hover:bg-emerald-600 active:scale-95 transition flex items-center justify-center cursor-pointer shadow-lg"
           aria-label="Accept call"
         >
-          {call.kind === 'video' ? <Video className="w-5 h-5" /> : <Phone className="w-5 h-5" />}
+          <Phone className="w-5 h-5" />
         </button>
       </div>
     </div>
@@ -182,12 +179,8 @@ export const ActiveCallModal: React.FC<{
   const [stage, setStage] = useState<CallUiStage>(
     config.mode === 'outgoing' ? 'initializing' : 'connecting'
   );
-  const [hasRemoteVideo, setHasRemoteVideo] = useState(false);
   const [muted, setMuted] = useState(false);
-  const [camOff, setCamOff] = useState(config.kind === 'voice');
-  const [speakerOn, setSpeakerOn] = useState(config.kind === 'video');
-  const [facingMode, setFacingMode] = useState<'user' | 'environment'>('user');
-  const [switchingCam, setSwitchingCam] = useState(false);
+  const [speakerOn, setSpeakerOn] = useState(false);
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [isPermissionError, setIsPermissionError] = useState(false);
@@ -198,8 +191,6 @@ export const ActiveCallModal: React.FC<{
     config.peerPhotoURL
   );
 
-  const localVideoRef = useRef<HTMLVideoElement | null>(null);
-  const remoteVideoRef = useRef<HTMLVideoElement | null>(null);
   const remoteAudioRef = useRef<HTMLAudioElement | null>(null);
   const controllerRef = useRef<WebRTCController | null>(null);
   const closeTimerRef = useRef<number | null>(null);
@@ -230,10 +221,6 @@ export const ActiveCallModal: React.FC<{
   );
 
   const attachRemoteMedia = useCallback((stream: MediaStream) => {
-    if (remoteVideoRef.current) {
-      remoteVideoRef.current.srcObject = stream;
-      void remoteVideoRef.current.play().catch(() => {});
-    }
     if (remoteAudioRef.current) {
       remoteAudioRef.current.srcObject = stream;
       remoteAudioRef.current.muted = false;
@@ -415,14 +402,10 @@ export const ActiveCallModal: React.FC<{
 
       try {
         if (isNativeAndroidApp()) {
-          const granted = await ensureAndroidCallMediaPermissions(config.kind === 'video');
+          const granted = await ensureAndroidCallMediaPermissions();
           if (!granted) {
             throw Object.assign(
-              new Error(
-                config.kind === 'video'
-                  ? 'Camera and microphone permissions are required for video calls.'
-                  : 'Microphone permission is required for voice calls.'
-              ),
+              new Error('Microphone permission is required for voice calls.'),
               { name: 'NotAllowedError' }
             );
           }
@@ -438,19 +421,15 @@ export const ActiveCallModal: React.FC<{
                 callerName: config.myName,
                 callerPhotoURL: config.myPhotoURL,
                 calleeName: config.peerName,
-                kind: config.kind,
                 onRemoteStream: attachRemoteMedia,
-                onRemoteVideoState: setHasRemoteVideo,
                 onConnectionState: handleConnectionState,
                 onStatusChange: handleRemoteStatus,
               })
             : await answerIncomingCall({
                 callId: config.callId,
                 calleeId: config.myUid,
-                kind: config.kind,
                 offer: config.incomingOffer!,
                 onRemoteStream: attachRemoteMedia,
-                onRemoteVideoState: setHasRemoteVideo,
                 onConnectionState: handleConnectionState,
                 onStatusChange: handleRemoteStatus,
               });
@@ -460,13 +439,7 @@ export const ActiveCallModal: React.FC<{
           return;
         }
         controllerRef.current = ctrl;
-        setFacingMode(ctrl.facingMode);
         setAndroidCallAudioRoute(speakerRef.current, true);
-
-        if (localVideoRef.current) {
-          localVideoRef.current.srcObject = ctrl.localStream;
-          void localVideoRef.current.play().catch(() => {});
-        }
 
         if (config.mode === 'outgoing') {
           setStage((prev) => (prev === 'initializing' ? 'ringing' : prev));
@@ -484,7 +457,7 @@ export const ActiveCallModal: React.FC<{
         }
       } catch (err) {
         if (cancelled) return;
-        const mapped = mapCallMediaError(err, config.kind);
+        const mapped = mapCallMediaError(err);
         setErrorMsg(mapped.message);
         setIsPermissionError(mapped.isPermissionError);
         setStage('error');
@@ -511,38 +484,10 @@ export const ActiveCallModal: React.FC<{
     setMuted(nextMuted);
   };
 
-  const toggleCam = () => {
-    const stream = controllerRef.current?.localStream;
-    if (!stream) return;
-    const nextCamOff = !camOff;
-    stream.getVideoTracks().forEach((t) => {
-      t.enabled = !nextCamOff;
-    });
-    setCamOff(nextCamOff);
-  };
-
   const toggleSpeaker = () => {
     const next = !speakerOn;
     setSpeakerOn(next);
     setAndroidCallAudioRoute(next, true);
-  };
-
-  const handleSwitchCamera = async () => {
-    const ctrl = controllerRef.current;
-    if (!ctrl || switchingCam) return;
-    setSwitchingCam(true);
-    try {
-      const nextFacing = await ctrl.switchCamera();
-      if (nextFacing) {
-        setFacingMode(nextFacing);
-        if (localVideoRef.current) {
-          localVideoRef.current.srcObject = ctrl.localStream;
-          void localVideoRef.current.play().catch(() => {});
-        }
-      }
-    } finally {
-      setSwitchingCam(false);
-    }
   };
 
   const handleHangup = async () => {
@@ -562,7 +507,7 @@ export const ActiveCallModal: React.FC<{
   const statusText = (() => {
     switch (stage) {
       case 'initializing':
-        return 'Preparing media...';
+        return 'Preparing audio...';
       case 'ringing':
         return 'Ringing...';
       case 'connecting':
@@ -582,8 +527,6 @@ export const ActiveCallModal: React.FC<{
     }
   })();
 
-  const showCallerAvatarStage = config.kind === 'voice' || !hasRemoteVideo;
-
   return (
     <div className="fixed inset-0 z-50 bg-[#070a12] text-white flex flex-col justify-between p-5 pt-safe pb-safe select-none">
       {/* Dedicated audio sink ensures Android WebView, iOS Safari & Desktop play audio cleanly */}
@@ -592,7 +535,7 @@ export const ActiveCallModal: React.FC<{
       {/* Top Call Header */}
       <div className="relative z-10 text-center pt-3">
         <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-sky-400">
-          {config.kind === 'video' ? 'VIBE Video Call' : 'VIBE Voice Call'}
+          VIBE Voice Call
         </p>
         <h2 className="mt-1 text-2xl font-bold font-display">{config.peerName}</h2>
         <div className="mt-1.5 inline-flex items-center justify-center gap-2">
@@ -644,66 +587,31 @@ export const ActiveCallModal: React.FC<{
         )}
       </div>
 
-      {/* Media Stage */}
+      {/* Voice Call Stage */}
       <div className="relative flex-1 my-5 rounded-3xl overflow-hidden bg-slate-950 border border-white/10 flex items-center justify-center shadow-2xl">
-        <video
-          ref={remoteVideoRef}
-          autoPlay
-          playsInline
-          onPlaying={() => setHasRemoteVideo(true)}
-          className={`w-full h-full object-cover ${
-            config.kind === 'voice' || !hasRemoteVideo ? 'hidden' : ''
-          }`}
-        />
-
-        {showCallerAvatarStage && (
-          <div className="flex flex-col items-center gap-5 px-6 text-center">
-            <div className="relative">
-              {(stage === 'ringing' || stage === 'connecting' || stage === 'reconnecting') && (
-                <span
-                  className="pointer-events-none absolute -inset-4 rounded-full animate-ping opacity-25"
-                  style={{ background: 'linear-gradient(135deg, #3b82f6, #ef4444)' }}
-                />
-              )}
-              <div
-                className={`p-1.5 rounded-full ring-2 ring-white/20 shadow-2xl ${
-                  peerPhotoLoading ? 'animate-pulse' : ''
-                }`}
-              >
-                <Avatar src={resolvedPeerPhoto} name={config.peerName} size="xl" />
-              </div>
-            </div>
-            <div>
-              <p className="text-base font-semibold text-white">{config.peerName}</p>
-              <p className="text-xs text-slate-400 mt-1">
-                {config.kind === 'video'
-                  ? stage === 'connected'
-                    ? 'Camera paused by participant'
-                    : 'Connecting video stream...'
-                  : 'Encrypted WebRTC peer-to-peer audio'}
-              </p>
-            </div>
-          </div>
-        )}
-
-        {config.kind === 'video' && (
-          <div className="absolute bottom-4 right-4 w-28 sm:w-40 aspect-[3/4] rounded-2xl overflow-hidden ring-2 ring-white/25 bg-slate-900 shadow-xl">
-            <video
-              ref={localVideoRef}
-              autoPlay
-              muted
-              playsInline
-              className={`w-full h-full object-cover ${facingMode === 'user' ? '-scale-x-100' : ''} ${
-                camOff ? 'opacity-20' : 'opacity-100'
-              }`}
-            />
-            {camOff && (
-              <div className="absolute inset-0 flex items-center justify-center bg-black/50">
-                <VideoOff className="w-5 h-5 text-white/80" />
-              </div>
+        <div className="flex flex-col items-center gap-5 px-6 text-center">
+          <div className="relative">
+            {(stage === 'ringing' || stage === 'connecting' || stage === 'reconnecting') && (
+              <span
+                className="pointer-events-none absolute -inset-4 rounded-full animate-ping opacity-25"
+                style={{ background: 'linear-gradient(135deg, #3b82f6, #ef4444)' }}
+              />
             )}
+            <div
+              className={`p-1.5 rounded-full ring-2 ring-white/20 shadow-2xl ${
+                peerPhotoLoading ? 'animate-pulse' : ''
+              }`}
+            >
+              <Avatar src={resolvedPeerPhoto} name={config.peerName} size="xl" />
+            </div>
           </div>
-        )}
+          <div>
+            <p className="text-base font-semibold text-white">{config.peerName}</p>
+            <p className="text-xs text-slate-400 mt-1">
+              Encrypted WebRTC peer-to-peer audio
+            </p>
+          </div>
+        </div>
       </div>
 
       {/* Controls */}
@@ -733,35 +641,6 @@ export const ActiveCallModal: React.FC<{
         >
           {speakerOn ? <Volume2 className="w-5 h-5" /> : <VolumeX className="w-5 h-5" />}
         </button>
-
-        {config.kind === 'video' && (
-          <>
-            <button
-              type="button"
-              onClick={toggleCam}
-              className={`w-13 h-13 sm:w-14 sm:h-14 rounded-full flex items-center justify-center active:scale-95 transition cursor-pointer ${
-                camOff
-                  ? 'bg-white text-slate-900'
-                  : 'bg-white/12 hover:bg-white/22 text-white border border-white/10'
-              }`}
-              aria-label={camOff ? 'Turn camera on' : 'Turn camera off'}
-              title={camOff ? 'Camera On' : 'Camera Off'}
-            >
-              {camOff ? <VideoOff className="w-5 h-5" /> : <Video className="w-5 h-5" />}
-            </button>
-
-            <button
-              type="button"
-              onClick={() => void handleSwitchCamera()}
-              disabled={switchingCam || camOff}
-              className="w-13 h-13 sm:w-14 sm:h-14 rounded-full bg-white/12 hover:bg-white/22 disabled:opacity-45 text-white border border-white/10 flex items-center justify-center active:scale-95 transition cursor-pointer"
-              aria-label="Switch camera"
-              title="Switch camera"
-            >
-              <SwitchCamera className="w-5 h-5" />
-            </button>
-          </>
-        )}
 
         <button
           type="button"

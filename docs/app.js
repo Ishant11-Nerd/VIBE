@@ -11,17 +11,17 @@
   const RELEASE_CONFIG = {
     owner: 'Ishant11-Nerd',
     repo: 'VIBE',
-    tag: 'v1.0.0',
-    releasePageUrl: 'https://github.com/Ishant11-Nerd/VIBE/releases/tag/v1.0.0',
+    tag: 'v1.1.0',
+    releasePageUrl: 'https://github.com/Ishant11-Nerd/VIBE/releases/tag/v1.1.0',
     android: {
-      filename: 'VIBE.V1.0.0.apk',
+      filename: 'VIBE-v1.1.0-android.apk',
       sizeText: '15.6 MB',
-      url: 'https://github.com/Ishant11-Nerd/VIBE/releases/download/v1.0.0/VIBE.V1.0.0.apk',
+      url: 'https://github.com/Ishant11-Nerd/VIBE/releases/download/v1.1.0/VIBE-v1.1.0-android.apk',
     },
     windows: {
-      filename: 'VIBE-v1.0.0-windows-setup.1.exe',
+      filename: 'VIBE-v1.1.0-windows-setup.exe',
       sizeText: '8.4 MB',
-      url: 'https://github.com/Ishant11-Nerd/VIBE/releases/download/v1.0.0/VIBE-v1.0.0-windows-setup.1.exe',
+      url: 'https://github.com/Ishant11-Nerd/VIBE/releases/download/v1.1.0/VIBE-v1.1.0-windows-setup.exe',
     },
   };
 
@@ -42,9 +42,9 @@
     },
     chat: {
       windowLabel: 'VIBE — Real-Time Chat',
-      title: 'Live Chat, Voice Notes & Calls',
+      title: 'Live Chat, Voice Notes & Voice Calls',
       description:
-        'Reply inline, react with emojis, send waveform voice notes, photos, videos, or files, toggle disappearing timers, and start WebRTC calls.',
+        'Reply inline, send Quick Reactions, share waveform voice notes, photos, videos, or link previews, track 3-state delivery chevrons, and start WebRTC voice calls.',
       desktopSrc: './assets/Chat%20-%20DESKTOP.png',
       desktopAlt: 'VIBE desktop chat thread with voice messages, emoji reactions, and theme styling',
       mobileSrc: './assets/Chat%20-%20MOBILE.jpeg',

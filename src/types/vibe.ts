@@ -432,7 +432,7 @@ export interface CallSession {
   callerPhotoURL?: string;
   calleeId: string;
   calleeName: string;
-  kind: 'voice' | 'video';
+  kind: 'voice';
   status: 'ringing' | 'active' | 'ended' | 'declined' | 'missed';
   offer?: { type: RTCSdpType; sdp: string } | null;
   answer?: { type: RTCSdpType; sdp: string } | null;

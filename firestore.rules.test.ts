@@ -163,6 +163,21 @@ export async function runDirtyDozenChecks() {
       updatedAt: serverTimestamp(),
     })
   );
+  await assertFails(
+    setDoc(doc(alice.firestore(), 'calls', 'call_video_blocked'), {
+      conversationId: 'dm_alice_bob',
+      callerId: 'alice',
+      callerName: 'Alice',
+      callerPhotoURL: '',
+      calleeId: 'bob',
+      calleeName: 'Bob',
+      kind: 'video',
+      status: 'ringing',
+      offer: { type: 'offer', sdp: 'v=0' },
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    })
+  );
   await assertSucceeds(
     setDoc(doc(alice.firestore(), 'calls', 'call_1'), {
       conversationId: 'dm_alice_bob',
@@ -375,6 +390,19 @@ export async function runDirtyDozenChecks() {
       updatedAt: serverTimestamp(),
     })
   );
+
+  // 18. Remote Release Announcements (/app_config/release_announcement): client read-only
+  await assertFails(
+    setDoc(doc(alice.firestore(), 'app_config', 'release_announcement'), {
+      version: '1.1.0',
+      title: 'Spoofed Release',
+      releaseDate: '2026-04-15',
+      whatsNew: ['Malicious'],
+      enabled: true,
+    })
+  );
+  await assertFails(getDocs(collection(alice.firestore(), 'app_config')));
+  await assertSucceeds(getDoc(doc(alice.firestore(), 'app_config', 'release_announcement')));
 
   await testEnv.cleanup();
 }

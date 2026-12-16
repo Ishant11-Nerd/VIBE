@@ -1,6 +1,17 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
-  <rect width="512" height="512" rx="136" fill="#18181B"/>
-  <rect x="14" y="14" width="484" height="484" rx="124" stroke="rgba(255,255,255,0.12)" stroke-width="11"/>
-  <path d="M150 162 L256 286 L362 162" stroke="#FFFFFF" stroke-width="32" stroke-linecap="round" stroke-linejoin="round"/>
-  <path d="M178 258 L256 350 L334 258" stroke="#22C55E" stroke-width="28" stroke-linecap="round" stroke-linejoin="round"/>
+  <defs>
+    <filter id="vibe-neon-glow" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="12" result="blur"/>
+      <feMerge>
+        <feMergeNode in="blur"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+  </defs>
+  <rect width="512" height="512" rx="136" fill="#070B19"/>
+  <rect x="10" y="10" width="492" height="492" rx="126" stroke="rgba(248,250,252,0.14)" stroke-width="8"/>
+  <path d="M150 162 L256 286 L362 162" stroke="#22D3EE" stroke-width="30" stroke-linecap="round" stroke-linejoin="round" filter="url(#vibe-neon-glow)"/>
+  <path d="M150 162 L256 286 L362 162" stroke="#CFFAFE" stroke-width="14" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M178 258 L256 350 L334 258" stroke="#EC4899" stroke-width="26" stroke-linecap="round" stroke-linejoin="round" filter="url(#vibe-neon-glow)"/>
+  <path d="M178 258 L256 350 L334 258" stroke="#FBCFE8" stroke-width="12" stroke-linecap="round" stroke-linejoin="round"/>
 </svg>

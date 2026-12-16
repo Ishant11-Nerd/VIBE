@@ -90,8 +90,7 @@ export function formatCallDuration(totalSeconds: number): string {
 }
 
 export function mapCallMediaError(
-  err: unknown,
-  kind: 'voice' | 'video'
+  err: unknown
 ): { message: string; isPermissionError: boolean } {
   const name =
     err && typeof err === 'object' && 'name' in err ? String((err as { name?: string }).name) : '';
@@ -105,27 +104,21 @@ export function mapCallMediaError(
     lower.includes('not allowed')
   ) {
     return {
-      message:
-        kind === 'video'
-          ? 'Camera and microphone access were denied. Allow access and tap Retry.'
-          : 'Microphone access was denied. Allow microphone permission and tap Retry.',
+      message: 'Microphone access was denied. Allow microphone permission and tap Retry.',
       isPermissionError: true,
     };
   }
 
   if (name === 'NotFoundError' || name === 'DevicesNotFoundError' || lower.includes('not found')) {
     return {
-      message:
-        kind === 'video'
-          ? 'No camera or microphone was detected on this device.'
-          : 'No microphone was detected on this device.',
+      message: 'No microphone was detected on this device.',
       isPermissionError: false,
     };
   }
 
   if (name === 'NotReadableError' || name === 'TrackStartError' || lower.includes('in use')) {
     return {
-      message: 'Your camera or microphone is currently busy in another app. Close it and retry.',
+      message: 'Your microphone is currently busy in another app. Close it and retry.',
       isPermissionError: false,
     };
   }

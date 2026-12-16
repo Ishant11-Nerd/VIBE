@@ -57,10 +57,12 @@ import {
   StatusViewerModal,
 } from './components/status/StatusModals';
 import { THEME_DECOR_META, ThemeDecorations } from './components/themes/ThemeDecorations';
+import { ReleaseAnnouncementModal } from './components/updates/ReleaseAnnouncementModal';
 import { UpdateModal } from './components/updates/UpdateModal';
+import { GroupedAuthorStatuses } from './lib/statusUtils';
 import { VIBE_THEMES } from './lib/themes';
 import { endCallSession } from './lib/webrtc';
-import { CallSession, DailyStatus, NavTab } from './types/vibe';
+import { CallSession, NavTab } from './types/vibe';
 
 const NAV_ITEMS: { id: NavTab; label: string; Icon: React.FC<{ className?: string }> }[] = [
   { id: 'chats', label: 'Chats', Icon: MessageCircle },
@@ -116,7 +118,7 @@ export default function App() {
   const [showNewGroup, setShowNewGroup] = useState(false);
   const [showStarred, setShowStarred] = useState(false);
   const [showStatusCreator, setShowStatusCreator] = useState(false);
-  const [viewingStatus, setViewingStatus] = useState<DailyStatus | null>(null);
+  const [viewingStatusGroup, setViewingStatusGroup] = useState<GroupedAuthorStatuses | null>(null);
   const [activeCall, setActiveCall] = useState<ActiveCallConfig | null>(null);
   const [pendingSharedText, setPendingSharedText] = useState<string>(() => consumePendingSharedText());
   const [notifStatus, setNotifStatus] = useState<AppNotificationStatus>(() => getNotificationStatus());
@@ -139,7 +141,7 @@ export default function App() {
     setShowNewGroup(false);
     setShowStarred(false);
     setShowStatusCreator(false);
-    setViewingStatus(null);
+    setViewingStatusGroup(null);
     setActiveCall(null);
     setPendingSharedText('');
   }, [firebaseUser?.uid]);
@@ -262,13 +264,14 @@ export default function App() {
   const acceptCallSession = useCallback(
     (call: CallSession) => {
       if (!profile || !call.offer) return;
+      if (call.kind !== 'voice') return;
       if (activeCallRef.current) return;
       dismissIncomingCallAlert(call.id);
       setActiveCall({
         mode: 'incoming',
         callId: call.id,
         conversationId: call.conversationId,
-        kind: call.kind,
+        kind: 'voice',
         peerName: call.callerName,
         peerPhotoURL: call.callerPhotoURL || profilesCache[call.callerId]?.photoURL || '',
         myUid: profile.uid,
@@ -306,7 +309,7 @@ export default function App() {
             const snap = await getDoc(doc(db, 'calls', callId));
             if (snap.exists()) {
               const data = snap.data() as Omit<CallSession, 'id'>;
-              if (data.status === 'ringing' && data.offer) {
+              if (data.status === 'ringing' && data.offer && data.kind === 'voice') {
                 targetCall = { id: snap.id, ...data };
               }
             }
@@ -332,8 +335,9 @@ export default function App() {
 
   // Android predictive back button / swipe-back coordination
   const canNavigateBack = Boolean(
-    updater.modalOpen ||
-      viewingStatus ||
+    (updater.announcementOpen && !updater.announcementMandatory) ||
+      updater.modalOpen ||
+      viewingStatusGroup ||
       showStatusCreator ||
       showStarred ||
       showNewGroup ||
@@ -360,12 +364,18 @@ export default function App() {
       }
 
       // 2. Close active global modals
+      if (updater.announcementOpen) {
+        if (!updater.announcementMandatory) {
+          updater.snoozeAnnouncement();
+        }
+        return;
+      }
       if (updater.modalOpen) {
         updater.dismissModal();
         return;
       }
-      if (viewingStatus) {
-        setViewingStatus(null);
+      if (viewingStatusGroup) {
+        setViewingStatusGroup(null);
         return;
       }
       if (showStatusCreator) {
@@ -407,9 +417,12 @@ export default function App() {
     window.addEventListener('vibe-android-back', onAndroidBack);
     return () => window.removeEventListener('vibe-android-back', onAndroidBack);
   }, [
+    updater.announcementOpen,
+    updater.announcementMandatory,
+    updater.snoozeAnnouncement,
     updater.modalOpen,
     updater.dismissModal,
-    viewingStatus,
+    viewingStatusGroup,
     showStatusCreator,
     showStarred,
     showNewGroup,
@@ -453,7 +466,7 @@ export default function App() {
     setActiveTab('chats');
   };
 
-  const handleStartCall = (kind: 'voice' | 'video', targetUid: string, targetName: string) => {
+  const handleStartCall = (targetUid: string, targetName: string) => {
     if (!profile || !selectedConversation) return;
     if (activeCallRef.current) {
       notify('A call is already in progress.', 'info');
@@ -467,7 +480,7 @@ export default function App() {
       mode: 'outgoing',
       callId: `call_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
       conversationId: selectedConversation.id,
-      kind,
+      kind: 'voice',
       peerName: targetName,
       peerPhotoURL: profilesCache[targetUid]?.photoURL || '',
       myUid: profile.uid,
@@ -659,7 +672,7 @@ export default function App() {
                   onOpenNewGroup={() => setShowNewGroup(true)}
                   onOpenStarred={() => setShowStarred(true)}
                   onOpenStatusCreator={() => setShowStatusCreator(true)}
-                  onViewStatus={(st) => setViewingStatus(st)}
+                  onViewStatus={(group) => setViewingStatusGroup(group)}
                 />
               </div>
 
@@ -872,8 +885,11 @@ export default function App() {
 
       {showStatusCreator && <StatusCreatorModal onClose={() => setShowStatusCreator(false)} />}
 
-      {viewingStatus && (
-        <StatusViewerModal status={viewingStatus} onClose={() => setViewingStatus(null)} />
+      {viewingStatusGroup && (
+        <StatusViewerModal
+          group={viewingStatusGroup}
+          onClose={() => setViewingStatusGroup(null)}
+        />
       )}
 
       {incomingCall && !activeCall && (
@@ -900,7 +916,23 @@ export default function App() {
         />
       )}
 
-      {updater.modalOpen && updater.latestRelease && (
+      {updater.announcementOpen && updater.remoteAnnouncement && (
+        <ReleaseAnnouncementModal
+          installed={updater.installed}
+          announcement={updater.remoteAnnouncement}
+          isMandatory={updater.announcementMandatory}
+          matchingRelease={updater.latestRelease}
+          progress={updater.downloadProgress}
+          onStartInAppUpdate={() => void updater.startDownload()}
+          onCancelDownload={updater.cancelDownload}
+          onOpenInstallPermission={updater.openAndroidInstallPermission}
+          onRetryInstall={updater.retryAndroidInstall}
+          onMaybeLater={updater.snoozeAnnouncement}
+          onDismissForVersion={updater.dismissAnnouncement}
+        />
+      )}
+
+      {!updater.announcementOpen && updater.modalOpen && updater.latestRelease && (
         <UpdateModal
           installed={updater.installed}
           release={updater.latestRelease}

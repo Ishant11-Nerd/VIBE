@@ -890,7 +890,7 @@ service cloud.firestore {
     }
 
     // -------------------------------------------------------------------------
-    // /calls/{callId} — WebRTC voice & video signaling
+    // /calls/{callId} — WebRTC voice call signaling
     // -------------------------------------------------------------------------
     match /calls/{callId} {
       allow get: if isVerified()
@@ -915,7 +915,7 @@ service cloud.firestore {
         && isNonEmptyString(incoming().callerName, 60)
         && (!('callerPhotoURL' in incoming()) || isSafeUrl(incoming().callerPhotoURL, 1000))
         && isNonEmptyString(incoming().calleeName, 60)
-        && incoming().kind in ['voice', 'video']
+        && incoming().kind == 'voice'
         && incoming().status == 'ringing'
         && incoming().offer is map
         && incoming().offer.keys().hasAll(['type', 'sdp'])
@@ -1015,6 +1015,15 @@ service cloud.firestore {
         && incoming().createdAt == request.time;
       allow update: if false;
       allow delete: if isVerified() && existing().ownerId == request.auth.uid;
+    }
+
+    // -------------------------------------------------------------------------
+    // /app_config/{configId} — Remotely managed release announcements (Console/Admin only writes)
+    // -------------------------------------------------------------------------
+    match /app_config/{configId} {
+      allow get: if isSignedIn();
+      allow list: if false;
+      allow create, update, delete: if false;
     }
 
     // Default deny everything else

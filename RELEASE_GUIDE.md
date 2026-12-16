@@ -9,7 +9,7 @@ This guide explains how to configure the public GitHub repository, store your pe
 Configure your public repository at `https://github.com/Ishant11-Nerd/VIBE`:
 
 - **Description:**
-  `VIBE — Modern real-time messaging app for Android, Windows Desktop, and Web with custom themes, WebRTC calls, shared Memories, and built-in auto-updates.`
+  `VIBE — Modern real-time messaging app for Android, Windows Desktop, and Web with custom themes, WebRTC voice calls, shared Memories, and built-in auto-updates.`
 - **Topics:**
   `messaging-app`, `react`, `typescript`, `firebase`, `capacitor`, `android-apk`, `tauri`, `windows-desktop`, `webrtc`, `pwa`
 - **Never commit secrets:** Keep `.env`, `*.keystore`, `*.jks`, `google-services.json`, and Firebase service account keys strictly out of Git (already enforced in `.gitignore`).
@@ -68,20 +68,20 @@ Official multi-platform releases are automated by `.github/workflows/release.yml
 
 1. **Bump version in one place** (`version.json` + synced manifests):
    ```bash
-   node scripts/sync-version.mjs 1.0.0 10000
+   node scripts/sync-version.mjs 1.1.0 10101
    ```
-   For future updates, increment semantic version and `versionCode` monotonically (for example `1.1.0` -> `10100`, `1.2.0` -> `10200`, `2.0.0` -> `20000`).
+   For future updates, increment semantic version and `versionCode` monotonically without ever resetting `versionCode` (for example `1.1.0` -> `10101` with Android `versionName "1.1"`, `1.2.0` -> `10200`, `2.0.0` -> `20000`).
 2. **Document changes in `CHANGELOG.md`** under a matching `## [1.1.0] - YYYY-MM-DD` heading with `### What's New`, `### New Features`, `### Improvements`, and `### Bug Fixes`. The release workflow automatically extracts this section for GitHub Release notes and the in-app **NEW UPDATE AVAILABLE** popup.
 3. **Commit and push to `main`:**
    ```bash
-   git add version.json package.json src-tauri/tauri.conf.json src-tauri/Cargo.toml CHANGELOG.md
-   git commit -m "chore(release): prepare v1.0.0"
+   git add -A
+   git commit -m "chore(release): prepare VIBE 1.1 (v1.1.0)"
    git push origin main
    ```
 4. **Create and push the version tag:**
    ```bash
-   git tag v1.0.0
-   git push origin v1.0.0
+   git tag v1.1.0
+   git push origin v1.1.0
    ```
 5. Monitor **GitHub -> Actions -> Release VIBE (Android + Windows)**. Once green, the new release appears automatically at `https://github.com/Ishant11-Nerd/VIBE/releases/latest`, and existing Android and Windows users will see the **NEW UPDATE AVAILABLE** prompt on launch or from **Settings -> Application Updates**.
 

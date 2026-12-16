@@ -774,10 +774,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onSubViewChange, upd
           </div>
           <p className="text-xs text-[var(--vibe-text-muted)] leading-relaxed">
             Personal real-time messaging built on Cloud Firestore, Firebase Auth, Firebase Storage,
-            WebRTC P2P calling, Android Capacitor, and Windows Tauri Desktop.
+            WebRTC P2P voice calling, Android Capacitor, and Windows Tauri Desktop.
           </p>
           <p className="text-[11px] font-mono text-[var(--vibe-text-muted)]">
-            Version: v{updater?.installed.versionName || '1.0.0'} · Project:{' '}
+            Version: {updater?.installed.releaseLabel || 'VIBE 1.1'} (v{updater?.installed.versionName || '1.1.0'}) · Project:{' '}
             {firebaseProjectConfig.projectId}
           </p>
         </section>

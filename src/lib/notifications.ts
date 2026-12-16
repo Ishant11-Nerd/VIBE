@@ -168,7 +168,6 @@ const activeWebCallNotifications = new Map<string, Notification>();
 export function showIncomingCallAlert(params: {
   callId: string;
   callerName: string;
-  kind: 'voice' | 'video';
   callerPhotoURL?: string;
 }): boolean {
   const androidBridge = getAndroidBridge();
@@ -177,7 +176,7 @@ export function showIncomingCallAlert(params: {
       androidBridge.showIncomingCallNotification(
         params.callId,
         params.callerName || 'VIBE Contact',
-        params.kind,
+        'voice',
         params.callerPhotoURL || ''
       );
       return true;
@@ -194,16 +193,13 @@ export function showIncomingCallAlert(params: {
     try {
       const existing = activeWebCallNotifications.get(params.callId);
       existing?.close();
-      const notif = new Notification(
-        `Incoming ${params.kind === 'video' ? 'Video' : 'Voice'} Call`,
-        {
-          body: `${params.callerName || 'Someone'} is calling you on VIBE`,
-          icon: params.callerPhotoURL || '/pwa-192x192.png',
-          badge: '/pwa-192x192.png',
-          tag: `call_${params.callId}`,
-          requireInteraction: true,
-        }
-      );
+      const notif = new Notification('Incoming Voice Call', {
+        body: `${params.callerName || 'Someone'} is calling you on VIBE`,
+        icon: params.callerPhotoURL || '/pwa-192x192.png',
+        badge: '/pwa-192x192.png',
+        tag: `call_${params.callId}`,
+        requireInteraction: true,
+      });
       notif.onclick = () => {
         window.focus();
         notif.close();

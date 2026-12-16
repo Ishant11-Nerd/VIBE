@@ -15,8 +15,8 @@ if (!fs.existsSync(androidDir)) {
 }
 
 const CHEVRON_LAUNCHER_STYLES = [
-  { id: 'chevron-classic', alias: 'LauncherChevronClassic', icon: 'ic_vibe_chevron_classic', isDefault: true },
-  { id: 'chevron-neon', alias: 'LauncherChevronNeon', icon: 'ic_vibe_chevron_neon', isDefault: false },
+  { id: 'chevron-neon', alias: 'LauncherChevronNeon', icon: 'ic_vibe_chevron_neon', isDefault: true },
+  { id: 'chevron-classic', alias: 'LauncherChevronClassic', icon: 'ic_vibe_chevron_classic', isDefault: false },
   { id: 'chevron-gold', alias: 'LauncherChevronGold', icon: 'ic_vibe_chevron_gold', isDefault: false },
   { id: 'chevron-glass', alias: 'LauncherChevronGlass', icon: 'ic_vibe_chevron_glass', isDefault: false },
   { id: 'chevron-sunset', alias: 'LauncherChevronSunset', icon: 'ic_vibe_chevron_sunset', isDefault: false },
@@ -43,7 +43,6 @@ function patchManifest() {
   const permissions = [
     '<uses-permission android:name="android.permission.INTERNET" />',
     '<uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />',
-    '<uses-permission android:name="android.permission.CAMERA" />',
     '<uses-permission android:name="android.permission.RECORD_AUDIO" />',
     '<uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />',
     '<uses-permission android:name="android.permission.VIBRATE" />',
@@ -54,7 +53,6 @@ function patchManifest() {
     '<uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />',
     '<uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />',
     '<uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />',
-    '<uses-feature android:name="android.hardware.camera" android:required="false" />',
     '<uses-feature android:name="android.hardware.microphone" android:required="false" />',
   ];
 
@@ -255,7 +253,7 @@ public class MainActivity extends BridgeActivity {
     private static final String PREFS_NAME = "vibe_android_prefs";
     private static final String KEY_NOTIF_ASKED = "notif_permission_asked";
     private static final String KEY_ACTIVE_LOGO = "active_chevron_logo_id";
-    private static final String DEFAULT_LOGO_ID = "chevron-classic";
+    private static final String DEFAULT_LOGO_ID = "chevron-neon";
     private static final String CHANNEL_MESSAGES = "vibe_messages";
     private static final String CHANNEL_UPDATES = "vibe_updates";
     private static final String CHANNEL_CALLS = "vibe_calls";
@@ -342,41 +340,27 @@ ${aliasMapInit}
         }
 
         @JavascriptInterface
-        public String getCallMediaPermissionStatus(final boolean needsVideo) {
+        public String getCallMediaPermissionStatus() {
             boolean audioGranted = ContextCompat.checkSelfPermission(
                 MainActivity.this,
                 Manifest.permission.RECORD_AUDIO
             ) == PackageManager.PERMISSION_GRANTED;
-            boolean cameraGranted = !needsVideo || ContextCompat.checkSelfPermission(
-                MainActivity.this,
-                Manifest.permission.CAMERA
-            ) == PackageManager.PERMISSION_GRANTED;
-            return (audioGranted && cameraGranted) ? "granted" : "denied";
+            return audioGranted ? "granted" : "denied";
         }
 
         @JavascriptInterface
-        public void requestCallMediaPermissions(final boolean needsVideo) {
+        public void requestCallMediaPermissions() {
             runOnUiThread(() -> {
-                List<String> missing = new ArrayList<>();
                 if (ContextCompat.checkSelfPermission(
                         MainActivity.this,
                         Manifest.permission.RECORD_AUDIO
-                    ) != PackageManager.PERMISSION_GRANTED) {
-                    missing.add(Manifest.permission.RECORD_AUDIO);
-                }
-                if (needsVideo && ContextCompat.checkSelfPermission(
-                        MainActivity.this,
-                        Manifest.permission.CAMERA
-                    ) != PackageManager.PERMISSION_GRANTED) {
-                    missing.add(Manifest.permission.CAMERA);
-                }
-                if (missing.isEmpty()) {
+                    ) == PackageManager.PERMISSION_GRANTED) {
                     dispatchMediaPermissionEvent("granted");
                     return;
                 }
                 ActivityCompat.requestPermissions(
                     MainActivity.this,
-                    missing.toArray(new String[0]),
+                    new String[] { Manifest.permission.RECORD_AUDIO },
                     REQ_CALL_MEDIA
                 );
             });
@@ -477,6 +461,7 @@ ${aliasMapInit}
             final String callerPhotoUrl
         ) {
             if (callId == null || callId.trim().isEmpty()) return;
+            if (!"voice".equalsIgnoreCase(callKind)) return;
             ioExecutor.execute(() -> {
                 Bitmap avatarBitmap = fetchAvatarBitmap(callerPhotoUrl);
                 runOnUiThread(() -> postIncomingCallNotification(callId.trim(), callerName, callKind, avatarBitmap));
@@ -697,7 +682,7 @@ ${aliasMapInit}
         try {
             PackageInfo pkgInfo = getCurrentPackageInfoWithCert();
             info.put("packageName", getPackageName());
-            info.put("versionName", pkgInfo != null && pkgInfo.versionName != null ? pkgInfo.versionName : "1.0.0");
+            info.put("versionName", pkgInfo != null && pkgInfo.versionName != null ? pkgInfo.versionName : "1.1");
             info.put("versionCode", getInstalledVersionCode(pkgInfo));
             JSONArray abis = new JSONArray();
             if (Build.SUPPORTED_ABIS != null) {
@@ -1172,7 +1157,7 @@ ${aliasMapInit}
             "Incoming Calls",
             NotificationManager.IMPORTANCE_HIGH
         );
-        callChannel.setDescription("Incoming voice and video calls on VIBE");
+        callChannel.setDescription("Incoming voice calls on VIBE");
         callChannel.enableVibration(true);
         callChannel.setVibrationPattern(new long[] { 0, 500, 300, 500 });
         callChannel.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
@@ -1222,9 +1207,11 @@ ${aliasMapInit}
         }
         ensureNotificationChannels();
 
+        if (!"voice".equalsIgnoreCase(callKind)) {
+            return;
+        }
         final String safeCaller = (callerName != null && !callerName.trim().isEmpty()) ? callerName.trim() : "VIBE Caller";
-        final boolean isVideo = "video".equalsIgnoreCase(callKind);
-        final String subtitle = isVideo ? "Incoming video call on VIBE" : "Incoming voice call on VIBE";
+        final String subtitle = "Incoming voice call on VIBE";
 
         int pendingFlags = PendingIntent.FLAG_UPDATE_CURRENT;
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
@@ -1714,13 +1701,19 @@ function copyLauncherIcons() {
     .filter((d) => d.isDirectory() && d.name.startsWith('mipmap-'))
     .map((d) => path.join(resDir, d.name));
 
+  const neonSquareIcon = path.join(rootDir, 'scripts', 'android-icons', 'ic_vibe_chevron_neon.png');
+  const foregroundIcon = fs.existsSync(neonSquareIcon) ? neonSquareIcon : sourceIcon;
+
   let copied = 0;
   if (fs.existsSync(sourceIcon)) {
     for (const dir of mipmapDirs) {
       for (const targetName of ['ic_launcher.png', 'ic_launcher_round.png', 'ic_launcher_foreground.png']) {
         const targetPath = path.join(dir, targetName);
         if (fs.existsSync(targetPath)) {
-          fs.copyFileSync(sourceIcon, targetPath);
+          fs.copyFileSync(
+            targetName === 'ic_launcher_foreground.png' ? foregroundIcon : sourceIcon,
+            targetPath
+          );
           copied++;
         }
       }
@@ -1764,7 +1757,7 @@ function patchColorsXml() {
   const launcherBgPath = path.join(valuesDir, 'ic_launcher_background.xml');
   const launcherBgXml = `<?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="ic_launcher_background">#18181b</color>
+    <color name="ic_launcher_background">#070b19</color>
 </resources>
 `;
   fs.writeFileSync(launcherBgPath, launcherBgXml, 'utf8');
@@ -1816,11 +1809,13 @@ function patchBuildGradle() {
   }
   let gradle = fs.readFileSync(buildGradlePath, 'utf8');
 
-  let defaultVersionName = '1.0.0';
-  let defaultVersionCode = '10';
+  let defaultVersionName = '1.1';
+  let defaultVersionCode = '10101';
   try {
     const vCfg = JSON.parse(fs.readFileSync(path.join(rootDir, 'version.json'), 'utf8'));
-    if (vCfg.versionName) defaultVersionName = String(vCfg.versionName);
+    if (vCfg.androidVersionName || vCfg.versionName) {
+      defaultVersionName = String(vCfg.androidVersionName || vCfg.versionName);
+    }
     if (vCfg.versionCode) defaultVersionCode = String(vCfg.versionCode);
   } catch {
     // Fallback to defaults if version.json is missing
@@ -1830,8 +1825,12 @@ function patchBuildGradle() {
     process.env.VIBE_VERSION_CODE || process.env.GITHUB_RUN_NUMBER || defaultVersionCode,
     10
   );
-  const versionCode = Number.isFinite(parsedCode) && parsedCode >= 1 ? parsedCode : 10;
-  const versionName = (process.env.VIBE_VERSION_NAME || defaultVersionName).replace(/[^0-9A-Za-z._-]/g, '');
+  const versionCode = Number.isFinite(parsedCode) && parsedCode >= 1 ? parsedCode : 10101;
+  const versionName = (
+    process.env.VIBE_ANDROID_VERSION_NAME ||
+    process.env.VIBE_VERSION_NAME ||
+    defaultVersionName
+  ).replace(/[^0-9A-Za-z._-]/g, '');
 
   gradle = gradle.replace(/versionCode\s+\d+/, `versionCode ${versionCode}`);
   gradle = gradle.replace(/versionName\s+"[^"]*"/, `versionName "${versionName}"`);

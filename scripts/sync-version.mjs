@@ -19,9 +19,10 @@ if (cliVersion) {
   }
   cfg.versionName = cliVersion;
   const [maj, min, pat] = cliVersion.split('.').map(Number);
-  cfg.releaseLabel = `VIBE V${maj}`;
+  cfg.androidVersionName = pat === 0 ? `${maj}.${min}` : cliVersion;
+  cfg.releaseLabel = `VIBE ${maj}.${min}`;
   if (!cliCode) {
-    // Monotonically increasing versionCode scheme: 1.0.0 -> 10000, 1.1.0 -> 10100, 2.0.0 -> 20000
+    // Monotonically increasing versionCode scheme: never reset or regress below existing versionCode
     const computed = maj * 10000 + min * 100 + pat;
     cfg.versionCode = Math.max(computed, Number(cfg.versionCode || 1));
   }

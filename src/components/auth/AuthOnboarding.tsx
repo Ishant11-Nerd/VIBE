@@ -669,7 +669,7 @@ export const AuthOnboarding: React.FC = () => {
           </h1>
           <p className="mt-5 text-base text-slate-200 leading-relaxed max-w-lg">
             Real-time conversations, bespoke chat themes, romantic Love Mode, shared memories, and
-            crystal-clear voice and video calls — built to feel calm, fast, and personal.
+            crystal-clear voice calls — built to feel calm, fast, and personal.
           </p>
 
           <div className="mt-10 grid grid-cols-3 gap-6 pt-8 border-t border-white/15">

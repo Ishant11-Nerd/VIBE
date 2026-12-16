@@ -1,7 +1,7 @@
 {
   "name": "vibe-messaging",
   "private": true,
-  "version": "1.0.0",
+  "version": "1.1.0",
   "type": "module",
   "scripts": {
     "dev": "vite --port=3000 --host=0.0.0.0",
@@ -16,7 +16,8 @@
     "desktop:build": "node scripts/sync-version.mjs && npx --yes @tauri-apps/cli@2 build --bundles nsis",
     "test:updater": "node scripts/test-updater.mjs",
     "test:messaging": "npx tsx scripts/test-messaging.ts",
-    "test:calling": "npx tsx scripts/test-calling-and-links.ts"
+    "test:calling": "npx tsx scripts/test-calling-and-links.ts",
+    "test:v11": "npx tsx scripts/test-vibe-11.ts"
   },
   "dependencies": {
     "@capacitor/android": "7",

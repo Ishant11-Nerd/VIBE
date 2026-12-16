@@ -508,6 +508,21 @@ export const VibeProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (prevUid !== nextUid) {
         resetAccountState();
         lastUidRef.current = nextUid;
+        if (nextUid) {
+          try {
+            const savedRaw = localStorage.getItem(`vibe_seen_status_ids_${nextUid}`);
+            if (savedRaw) {
+              const parsed = JSON.parse(savedRaw);
+              if (Array.isArray(parsed)) {
+                setSeenStatusIds(
+                  parsed.filter((id): id is string => typeof id === 'string' && id.length > 0).slice(-200)
+                );
+              }
+            }
+          } catch {
+            // ignore malformed storage
+          }
+        }
       }
       setFirebaseUser(user);
       setAuthReady(true);
@@ -1229,7 +1244,7 @@ export const VibeProvider: React.FC<{ children: React.ReactNode }> = ({ children
         collection(db, 'statuses'),
         where('visibleTo', 'array-contains', uid),
         orderBy('createdAt', 'desc'),
-        limit(40)
+        limit(100)
       ),
       (snap) => {
         const s = settingsRef.current;
@@ -1290,6 +1305,7 @@ export const VibeProvider: React.FC<{ children: React.ReactNode }> = ({ children
         const allowedCalls = snap.docs
           .map((d) => ({ id: d.id, ...(d.data() as Omit<CallSession, 'id'>) }))
           .filter((c) => {
+            if (c.kind !== 'voice') return false;
             if (blockedSet.has(c.callerId)) return false;
             const createdMs = c.createdAt?.toMillis?.() || 0;
             // Ignore orphaned ringing sessions older than 75 seconds
@@ -1318,7 +1334,6 @@ export const VibeProvider: React.FC<{ children: React.ReactNode }> = ({ children
               showIncomingCallAlert({
                 callId: call.id,
                 callerName: call.callerName,
-                kind: call.kind,
                 callerPhotoURL: resolvedPhoto,
               });
             }

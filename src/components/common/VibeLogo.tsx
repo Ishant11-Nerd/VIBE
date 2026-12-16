@@ -28,8 +28,8 @@ export interface VibeLogoDefinition {
 }
 
 export const VIBE_LOGOS: VibeLogoDefinition[] = [
-  { id: 'chevron-classic', name: 'Classic', tagline: 'Obsidian & vivid emerald' },
   { id: 'chevron-neon', name: 'Cyber Neon', tagline: 'Glowing cyan & magenta' },
+  { id: 'chevron-classic', name: 'Obsidian Mint', tagline: 'Obsidian & vivid emerald' },
   { id: 'chevron-gold', name: 'Luxe Gold', tagline: 'Onyx & brushed champagne' },
   { id: 'chevron-glass', name: 'Frosted Glass', tagline: 'Translucent indigo prism' },
   { id: 'chevron-sunset', name: 'Sunset Glow', tagline: 'Warm coral & amber dusk' },
@@ -88,13 +88,13 @@ export function getStoredLogoId(): VibeLogoId {
   } catch {
     // ignore storage restriction
   }
-  return 'chevron-classic';
+  return 'chevron-neon';
 }
 
 function buildFaviconSvgString(logoId: VibeLogoId): string {
   const palette: Record<VibeLogoId, { bg: string; top: string; bot: string }> = {
     'chevron-classic': { bg: '#18181B', top: '#FFFFFF', bot: '#22C55E' },
-    'chevron-neon': { bg: '#070B19', top: '#67E8F9', bot: '#F472B6' },
+    'chevron-neon': { bg: '#070B19', top: '#22D3EE', bot: '#EC4899' },
     'chevron-gold': { bg: '#0A0A0C', top: '#F5D061', bot: '#D97706' },
     'chevron-glass': { bg: '#4C1D95', top: '#FFFFFF', bot: '#BAE6FD' },
     'chevron-sunset': { bg: '#EA580C', top: '#FFFFFF', bot: '#FEF3C7' },
@@ -109,7 +109,10 @@ function buildFaviconSvgString(logoId: VibeLogoId): string {
     'chevron-prism': { bg: '#0F172A', top: '#F8FAFC', bot: '#38BDF8' },
     'chevron-ink': { bg: '#FAF7F2', top: '#111827', bot: '#2563EB' },
   };
-  const c = palette[logoId] || palette['chevron-classic'];
+  const c = palette[logoId] || palette['chevron-neon'];
+  if (logoId === 'chevron-neon') {
+    return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none"><rect width="512" height="512" rx="136" fill="#070B19"/><path d="M150 162 L256 286 L362 162" stroke="#22D3EE" stroke-width="34" stroke-linecap="round" stroke-linejoin="round"/><path d="M150 162 L256 286 L362 162" stroke="#CFFAFE" stroke-width="14" stroke-linecap="round" stroke-linejoin="round"/><path d="M178 258 L256 350 L334 258" stroke="#EC4899" stroke-width="30" stroke-linecap="round" stroke-linejoin="round"/><path d="M178 258 L256 350 L334 258" stroke="#FBCFE8" stroke-width="12" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+  }
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none"><rect width="512" height="512" rx="136" fill="${c.bg}"/><path d="M150 162 L256 286 L362 162" stroke="${c.top}" stroke-width="32" stroke-linecap="round" stroke-linejoin="round"/><path d="M178 258 L256 350 L334 258" stroke="${c.bot}" stroke-width="28" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
 }
 

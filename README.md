@@ -5,7 +5,7 @@
 <h1 align="center">VIBE</h1>
 
 <p align="center">
-  <strong>Real-time messaging, voice &amp; video calls, shared Memories, and full custom theming — natively packaged for Android, Windows Desktop, and Web.</strong>
+  <strong>Real-time messaging, WebRTC voice calls, shared Memories, and full custom theming — natively packaged for Android, Windows Desktop, and Web.</strong>
 </p>
 
 <p align="center">
@@ -33,24 +33,25 @@
 
 ## Main Features
 
-- **Real-Time Messaging & Media:** Instant direct and group conversations with typing indicators, reactions, replies, voice notes, photo sharing, rich keyboard GIFs/stickers, and mobile-optimized multi-line typing.
-- **Voice & Video Calls:** Peer-to-peer WebRTC voice and video calling with native incoming call notifications.
+- **Real-Time Messaging & Media:** Instant direct and group conversations with 3-state VIBE chevron delivery & read receipts, typing indicators, Quick Reactions, replies, voice notes, photo & video attachment sharing, link previews, and mobile-optimized multi-line typing.
+- **WebRTC Voice Calls:** Peer-to-peer WebRTC voice calling with native incoming call notifications. *(Video calling is temporarily unavailable and postponed for a future update.)*
+- **Multiple 24-Hour Statuses:** Upload multiple photo and text status updates in sequence with a fullscreen uncropped viewer.
 - **Complete Custom Theme Engine:** Customize application backgrounds, headers, navigation, bubbles, fonts, icons, wallpapers, and accents — or switch between curated presets.
 - **Shared Memories & Scrapbook:** Capture and revisit shared photo memories with Polaroid and scrapbook card layouts.
 - **Friend Invite Links & Spaces:** Add friends effortlessly with invite links and organize conversations into Spaces.
-- **Native Android & Windows Apps:** Standalone native packaging with persistent login sessions, custom app icons, and desktop notifications.
+- **Native Android & Windows Apps:** Standalone native packaging with persistent login sessions, Cyber Neon default icon & selectable launcher icons, and desktop notifications.
 - **Built-In Automatic Updates:** Automatically checks official [GitHub Releases](https://github.com/Ishant11-Nerd/VIBE/releases), previews what's new, verifies **SHA-256 checksums** (and Android package signatures), and upgrades smoothly without wiping your account or local preferences.
 
 ---
 
 ## Downloads
 
-**Latest Stable Version:** `v1.0.0` (*VIBE V1*)
+**Latest Stable Version:** `v1.1.0` (*VIBE 1.1*)
 
 | Platform | Package | Download |
 | --- | --- | --- |
-| **Android** (Android 8.0+) | Signed APK (`VIBE-v1.0.0-android.apk`) | **[Download Latest Android APK](https://github.com/Ishant11-Nerd/VIBE/releases/latest)** |
-| **Windows Desktop** (Windows 10 / 11 64-bit) | NSIS Installer (`VIBE-v1.0.0-windows-setup.exe`) | **[Download Latest Windows Installer](https://github.com/Ishant11-Nerd/VIBE/releases/latest)** |
+| **Android** (Android 8.0+, App Version `1.1`) | Signed APK (`VIBE-v1.1.0-android.apk`) | **[Download Latest Android APK](https://github.com/Ishant11-Nerd/VIBE/releases/latest)** |
+| **Windows Desktop** (Windows 10 / 11 64-bit, Version `1.1.0`) | NSIS Installer (`VIBE-v1.1.0-windows-setup.exe`) | **[Download Latest Windows Installer](https://github.com/Ishant11-Nerd/VIBE/releases/latest)** |
 | **Checksums** | Integrity Manifest (`SHA256SUMS.txt`) | **[Verify Release Checksums](https://github.com/Ishant11-Nerd/VIBE/releases/latest)** |
 | **All Versions** | Archive of Previous Releases | **[Browse Previous Releases](https://github.com/Ishant11-Nerd/VIBE/releases)** |
 
@@ -88,6 +89,7 @@
 
 | Version | Release Label | Platforms | Highlights | Release Link |
 | --- | --- | --- | --- | --- |
+| `v1.1.0` | **VIBE 1.1** | Android (`1.1`), Windows (`1.1.0`), Web | 3-state chevron delivery & read receipts, multiple statuses & uncropped fullscreen viewer, Quick Reactions, reliable UID identity, mobile keyboard & media viewer fixes, WebRTC voice calling (video calling postponed). | [View v1.1.0](https://github.com/Ishant11-Nerd/VIBE/releases/tag/v1.1.0) |
 | `v1.0.0` | **VIBE V1** | Android, Windows, Web | Initial public multi-platform release with native Android/Windows auto-updater, Tauri v2 desktop app, full custom theme engine, and automated release pipeline. | [View v1.0.0](https://github.com/Ishant11-Nerd/VIBE/releases/tag/v1.0.0) |
 
 See the full history in [`CHANGELOG.md`](./CHANGELOG.md).
@@ -134,7 +136,7 @@ For full release automation, keystore setup, and publishing workflows, read [`RE
 
 Recommended GitHub repository settings for `Ishant11-Nerd/VIBE`:
 
-- **Description:** `VIBE — Real-time messaging app for Android, Windows Desktop, and Web with custom themes, WebRTC calls, shared Memories, and built-in GitHub Releases auto-updates.`
+- **Description:** `VIBE — Real-time messaging app for Android, Windows Desktop, and Web with custom themes, WebRTC voice calls, shared Memories, and built-in GitHub Releases auto-updates.`
 - **Topics:** `messaging-app` `react` `typescript` `firebase` `capacitor` `android-apk` `tauri` `windows-desktop` `webrtc` `pwa`
 
 ---

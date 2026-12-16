@@ -1549,11 +1549,4 @@ export function applyThemeToDocument(
   return palette;
 }
 
-export const LITTLE_LOVE_MESSAGES = [
-  'Thinking of you right now',
-  'Sending you the biggest warm hug',
-  'You are my favorite notification',
-  'Counting down until I see you next',
-  'Just a little reminder that you mean the world to me',
-  'Hope your day is as bright as your smile',
-];
+export { LITTLE_LOVE_MESSAGES, pickNonRepeatingLoveMessage } from './loveMessages';
