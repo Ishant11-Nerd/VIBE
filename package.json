@@ -14,7 +14,9 @@
     "android:apk": "npm run android:prepare && chmod +x android/gradlew && (cd android && ./gradlew assembleDebug)",
     "desktop:dev": "npx --yes @tauri-apps/cli@2 dev",
     "desktop:build": "node scripts/sync-version.mjs && npx --yes @tauri-apps/cli@2 build --bundles nsis",
-    "test:updater": "node scripts/test-updater.mjs"
+    "test:updater": "node scripts/test-updater.mjs",
+    "test:messaging": "npx tsx scripts/test-messaging.ts",
+    "test:calling": "npx tsx scripts/test-calling-and-links.ts"
   },
   "dependencies": {
     "@capacitor/android": "7",

@@ -1,33 +1,105 @@
 import { Timestamp } from 'firebase/firestore';
 import { UserProfile } from '../types/vibe';
 
-export const ONLINE_FRESHNESS_MS = 30_000;
+export const ONLINE_FRESHNESS_MS = 28_000;
 
-export function toDateSafe(ts?: Timestamp | Date | null): Date | null {
-  if (!ts) return null;
-  if (ts instanceof Date) return ts;
+let serverClockOffsetMs = 0;
+
+/**
+ * Records the offset between Firestore server time and local device clock
+ * so clock-skewed phones never show false offline/online presence dots.
+ */
+export function setServerClockOffsetMs(serverTimeMs: number, clientTimeMs: number = Date.now()): void {
+  if (!Number.isFinite(serverTimeMs) || !Number.isFinite(clientTimeMs)) return;
+  serverClockOffsetMs = serverTimeMs - clientTimeMs;
+}
+
+export function getServerNowMs(): number {
+  return Date.now() + serverClockOffsetMs;
+}
+
+export function resetServerClockOffset(): void {
+  serverClockOffsetMs = 0;
+}
+
+export function toDateSafe(ts?: Timestamp | Date | { seconds: number; nanoseconds?: number } | number | null): Date | null {
+  if (ts === null || ts === undefined) return null;
+  if (ts instanceof Date) {
+    return Number.isNaN(ts.getTime()) ? null : ts;
+  }
+  if (typeof ts === 'number' && Number.isFinite(ts)) {
+    const d = new Date(ts);
+    return Number.isNaN(d.getTime()) ? null : d;
+  }
   if (typeof ts === 'object' && 'toDate' in ts && typeof ts.toDate === 'function') {
-    return ts.toDate();
+    const d = ts.toDate();
+    return d instanceof Date && !Number.isNaN(d.getTime()) ? d : null;
+  }
+  if (typeof ts === 'object' && 'seconds' in ts && typeof ts.seconds === 'number') {
+    const ms = ts.seconds * 1000 + Math.floor(((ts.nanoseconds as number) || 0) / 1e6);
+    const d = new Date(ms);
+    return Number.isNaN(d.getTime()) ? null : d;
   }
   return null;
 }
 
 export function isUserActuallyOnline(
   user: Pick<UserProfile, 'isOnline' | 'showOnlineStatus' | 'lastSeen'> | null | undefined,
-  nowMs: number = Date.now()
+  nowMs: number = getServerNowMs(),
+  requireLocalNetwork = true
 ): boolean {
   if (!user || !user.showOnlineStatus || !user.isOnline) return false;
+  if (requireLocalNetwork && typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return false;
+  }
   const lastSeenDate = toDateSafe(user.lastSeen);
   if (!lastSeenDate) return false;
   const age = nowMs - lastSeenDate.getTime();
-  // Allow slight client/server clock skew (-60s) up to ONLINE_FRESHNESS_MS
-  return age >= -60_000 && age <= ONLINE_FRESHNESS_MS;
+  return age >= -15_000 && age <= ONLINE_FRESHNESS_MS;
 }
 
 export function formatMessageTime(ts?: Timestamp | Date | null): string {
   const d = toDateSafe(ts);
   if (!d) return '';
   return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+}
+
+export function getLocalCalendarDayKey(
+  ts?: Timestamp | Date | { seconds: number; nanoseconds?: number } | number | null
+): string {
+  const d = toDateSafe(ts);
+  if (!d) return '';
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+export function formatChatDateSeparator(
+  ts?: Timestamp | Date | { seconds: number; nanoseconds?: number } | number | null,
+  nowDate: Date = new Date()
+): string {
+  const d = toDateSafe(ts);
+  if (!d) return '';
+
+  const msgDay = new Date(d.getFullYear(), d.getMonth(), d.getDate());
+  const today = new Date(nowDate.getFullYear(), nowDate.getMonth(), nowDate.getDate());
+  const yesterday = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 1);
+
+  if (msgDay.getTime() === today.getTime()) {
+    return 'Today';
+  }
+  if (msgDay.getTime() === yesterday.getTime()) {
+    return 'Yesterday';
+  }
+
+  const sameYear = d.getFullYear() === nowDate.getFullYear();
+  return d.toLocaleDateString([], {
+    weekday: 'long',
+    day: 'numeric',
+    month: 'long',
+    ...(sameYear ? {} : { year: 'numeric' }),
+  });
 }
 
 export function formatConversationTime(ts?: Timestamp | Date | null): string {
@@ -41,9 +113,16 @@ export function formatConversationTime(ts?: Timestamp | Date | null): string {
   if (isToday) {
     return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
   }
+  const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+  if (
+    d.getDate() === yesterday.getDate() &&
+    d.getMonth() === yesterday.getMonth() &&
+    d.getFullYear() === yesterday.getFullYear()
+  ) {
+    return 'Yesterday';
+  }
   const diffDays = Math.floor((now.getTime() - d.getTime()) / (1000 * 60 * 60 * 24));
-  if (diffDays === 1) return 'Yesterday';
-  if (diffDays < 7) return d.toLocaleDateString([], { weekday: 'short' });
+  if (diffDays < 7 && diffDays >= 0) return d.toLocaleDateString([], { weekday: 'short' });
   return d.toLocaleDateString([], { month: 'short', day: 'numeric' });
 }
 

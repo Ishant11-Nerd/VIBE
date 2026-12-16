@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { addDoc, collection, doc, getDoc, serverTimestamp } from 'firebase/firestore';
-import { getDownloadURL, ref, uploadBytesResumable } from 'firebase/storage';
+import { deleteObject, getDownloadURL, ref, uploadBytesResumable } from 'firebase/storage';
 import { auth, db, storage } from './firebase';
 
 export const VIBE_MEDIA_PREFIX = 'vibe-media://';
@@ -487,6 +487,23 @@ export async function uploadMediaToStorage(
     return await tryFirebaseStorageUpload(blob, storagePath, contentType, onProgress);
   } catch {
     return await uploadToFirestoreFallback(blob, contentType, onProgress);
+  }
+}
+
+/**
+ * Best-effort cleanup of a previous user-owned Firebase Storage avatar object.
+ * Never throws so profile updates or removals always succeed cleanly.
+ */
+export async function deleteAvatarMediaIfOwned(url?: string | null, uid?: string): Promise<void> {
+  if (!url || !uid) return;
+  if (!url.startsWith('https://')) return;
+  try {
+    if (url.includes(`avatars%2F${uid}%2F`) || url.includes(`avatars/${uid}/`)) {
+      const storageRef = ref(storage, url);
+      await deleteObject(storageRef);
+    }
+  } catch {
+    // Non-fatal: ignore missing object or unconfigured Storage bucket
   }
 }
 

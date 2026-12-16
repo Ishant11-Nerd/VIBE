@@ -23,6 +23,7 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import { db, firebaseProjectConfig, handleFirestoreError, OperationType } from './firebase';
+import { collectPendingReceiptTargets } from './messagingUtils';
 import { DEFAULT_CUSTOM_THEME } from './themes';
 import {
   ColorMode,
@@ -35,6 +36,7 @@ import {
   MessageEffect,
   MessageReplyPreview,
   MessageType,
+  ReferralRecord,
   StarredMessage,
   StatusViewRecord,
   UserPrivateSettings,
@@ -56,6 +58,22 @@ export function makeDirectConversationId(uidA: string, uidB: string): string {
   return uidA < uidB ? `dm_${uidA}_${uidB}` : `dm_${uidB}_${uidA}`;
 }
 
+export function parseDirectPeerUidFromConvId(convId: string, myUid?: string | null): string {
+  if (!convId || !convId.startsWith('dm_') || !myUid) return '';
+  const rest = convId.slice(3);
+  if (rest.startsWith(`${myUid}_`)) {
+    return rest.slice(myUid.length + 1);
+  }
+  if (rest.endsWith(`_${myUid}`)) {
+    return rest.slice(0, rest.length - myUid.length - 1);
+  }
+  const parts = rest.split('_').filter(Boolean);
+  if (parts.length === 2) {
+    return parts[0] === myUid ? parts[1] : parts[1] === myUid ? parts[0] : '';
+  }
+  return '';
+}
+
 export function makeFriendshipId(uidA: string, uidB: string): string {
   return uidA < uidB ? `${uidA}_${uidB}` : `${uidB}_${uidA}`;
 }
@@ -72,6 +90,133 @@ export async function isUsernameAvailable(username: string): Promise<boolean> {
   }
 }
 
+export async function recordReferralAttribution(params: {
+  invitedProfile: Pick<UserProfile, 'uid' | 'username' | 'displayName' | 'photoURL'>;
+  referrer: UserProfile;
+  source: 'invite_link' | 'manual_code';
+}): Promise<{ recorded: boolean; alreadyAttributed?: boolean; reason?: string }> {
+  const { invitedProfile, referrer, source } = params;
+  if (!invitedProfile?.uid || !referrer?.uid) {
+    return { recorded: false, reason: 'missing_profile' };
+  }
+  if (invitedProfile.uid === referrer.uid) {
+    return { recorded: false, reason: 'self_referral' };
+  }
+
+  const refDocRef = doc(db, 'referrals', invitedProfile.uid);
+  try {
+    const existingSnap = await getDoc(refDocRef);
+    if (existingSnap.exists()) {
+      return { recorded: false, alreadyAttributed: true, reason: 'already_attributed' };
+    }
+  } catch {
+    // Non-existent doc on get is permitted by rules; ignore unexpected read errors and proceed to create
+  }
+
+  const cleanInvitedUsername = sanitizeUsername(invitedProfile.username);
+  const cleanReferrerUsername = sanitizeUsername(referrer.username);
+  if (!VIBE_PATTERNS.USERNAME.test(cleanInvitedUsername) || !VIBE_PATTERNS.USERNAME.test(cleanReferrerUsername)) {
+    return { recorded: false, reason: 'invalid_username' };
+  }
+
+  try {
+    await setDoc(refDocRef, {
+      invitedUid: invitedProfile.uid,
+      invitedUsername: cleanInvitedUsername,
+      invitedDisplayName:
+        invitedProfile.displayName.trim().slice(0, VIBE_LIMITS.DISPLAY_NAME_MAX) || cleanInvitedUsername,
+      invitedPhotoURL: (invitedProfile.photoURL || '').slice(0, VIBE_LIMITS.URL_MAX),
+      referrerUid: referrer.uid,
+      referrerUsername: cleanReferrerUsername,
+      referrerDisplayName:
+        referrer.displayName.trim().slice(0, VIBE_LIMITS.DISPLAY_NAME_MAX) || cleanReferrerUsername,
+      source,
+      status: 'completed',
+      createdAt: serverTimestamp(),
+    });
+    return { recorded: true };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, `referrals/${invitedProfile.uid}`, false);
+    return { recorded: false, reason: 'write_failed' };
+  }
+}
+
+export async function applyReferralByUsername(params: {
+  invitedProfile: UserProfile;
+  referrerUsername: string;
+  source: 'invite_link' | 'manual_code';
+  sendFriendReq?: boolean;
+}): Promise<{
+  recorded: boolean;
+  alreadyAttributed?: boolean;
+  referrer?: UserProfile;
+  reason?: string;
+}> {
+  const cleanRef = extractUsernameFromInput(params.referrerUsername);
+  if (!VIBE_PATTERNS.USERNAME.test(cleanRef)) {
+    return { recorded: false, reason: 'invalid_username' };
+  }
+  if (cleanRef === params.invitedProfile.username) {
+    return { recorded: false, reason: 'self_referral' };
+  }
+  const referrer = await lookupUserByUsername(cleanRef);
+  if (!referrer) {
+    return { recorded: false, reason: 'referrer_not_found' };
+  }
+  const res = await recordReferralAttribution({
+    invitedProfile: params.invitedProfile,
+    referrer,
+    source: params.source,
+  });
+  if (res.recorded && params.sendFriendReq !== false) {
+    try {
+      await sendFriendRequest(params.invitedProfile, referrer);
+    } catch {
+      // Friend request is best-effort (e.g. if already friends or pending)
+    }
+  }
+  return { ...res, referrer };
+}
+
+export async function healOwnAccountConsistency(
+  uid: string,
+  authDisplayName: string | null | undefined,
+  currentProfile: UserProfile
+): Promise<void> {
+  if (!uid || !currentProfile?.username) return;
+  const cleanUsername = sanitizeUsername(currentProfile.username);
+  if (VIBE_PATTERNS.USERNAME.test(cleanUsername)) {
+    try {
+      const idxRef = doc(db, 'usernames', cleanUsername);
+      const idxSnap = await getDoc(idxRef);
+      if (!idxSnap.exists()) {
+        await setDoc(idxRef, {
+          uid,
+          username: cleanUsername,
+          createdAt: serverTimestamp(),
+        });
+      }
+    } catch {
+      // Ignore if username index belongs to another account or offline
+    }
+  }
+  if (!currentProfile.displayName || !currentProfile.displayName.trim()) {
+    const recoveredName = (authDisplayName || cleanUsername || 'VIBE User')
+      .trim()
+      .slice(0, VIBE_LIMITS.DISPLAY_NAME_MAX);
+    if (recoveredName) {
+      try {
+        await updateDoc(doc(db, 'users', uid), {
+          displayName: recoveredName,
+          updatedAt: serverTimestamp(),
+        });
+      } catch {
+        // Non-fatal
+      }
+    }
+  }
+}
+
 export async function completeUserOnboarding(params: {
   uid: string;
   email: string;
@@ -80,6 +225,8 @@ export async function completeUserOnboarding(params: {
   photoURL: string;
   bio: string;
   initialMode?: ColorMode;
+  invitedByUsername?: string | null;
+  referralSource?: 'invite_link' | 'manual_code';
 }): Promise<void> {
   // Guard against double-submission or duplicate profile initialization for an existing account
   const existingProfile = await getDoc(doc(db, 'users', params.uid));
@@ -98,6 +245,9 @@ export async function completeUserOnboarding(params: {
 
   const batch = writeBatch(db);
   const now = serverTimestamp();
+  const cleanDisplayName =
+    params.displayName.trim().slice(0, VIBE_LIMITS.DISPLAY_NAME_MAX) || cleanUsername;
+  const cleanPhotoUrl = params.photoURL.slice(0, VIBE_LIMITS.URL_MAX);
 
   batch.set(doc(db, 'usernames', cleanUsername), {
     uid: params.uid,
@@ -108,8 +258,8 @@ export async function completeUserOnboarding(params: {
   batch.set(doc(db, 'users', params.uid), {
     uid: params.uid,
     username: cleanUsername,
-    displayName: params.displayName.trim().slice(0, VIBE_LIMITS.DISPLAY_NAME_MAX) || cleanUsername,
-    photoURL: params.photoURL.slice(0, VIBE_LIMITS.URL_MAX),
+    displayName: cleanDisplayName,
+    photoURL: cleanPhotoUrl,
     bio: params.bio.trim().slice(0, VIBE_LIMITS.BIO_MAX),
     isOnline: true,
     lastSeen: now,
@@ -178,6 +328,36 @@ export async function completeUserOnboarding(params: {
     await batch.commit();
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, `users/${params.uid}`);
+    return;
+  }
+
+  // Non-fatal referral attribution & automatic friend request once profile creation succeeds
+  if (params.invitedByUsername) {
+    try {
+      const invitedProfile: UserProfile = {
+        uid: params.uid,
+        username: cleanUsername,
+        displayName: cleanDisplayName,
+        photoURL: cleanPhotoUrl,
+        bio: params.bio.trim().slice(0, VIBE_LIMITS.BIO_MAX),
+        isOnline: true,
+        lastSeen: null,
+        showOnlineStatus: true,
+        showLastSeen: true,
+        showReadReceipts: true,
+        whoCanMessage: 'everyone',
+        createdAt: null,
+        updatedAt: null,
+      };
+      await applyReferralByUsername({
+        invitedProfile,
+        referrerUsername: params.invitedByUsername,
+        source: params.referralSource || 'invite_link',
+        sendFriendReq: true,
+      });
+    } catch {
+      // Never block onboarding if referral attribution fails
+    }
   }
 }
 
@@ -288,22 +468,130 @@ export async function updatePrivateSettings(
   }
 }
 
+export async function isUserBlockedBetween(uidA: string, uidB: string): Promise<boolean> {
+  if (!uidA || !uidB || uidA === uidB) return false;
+  try {
+    const [aBlockedB, bBlockedA] = await Promise.all([
+      getDoc(doc(db, 'users', uidA, 'blocked', uidB)),
+      getDoc(doc(db, 'users', uidB, 'blocked', uidA)),
+    ]);
+    return aBlockedB.exists() || bBlockedA.exists();
+  } catch {
+    return false;
+  }
+}
+
+export async function blockUser(myUid: string, targetUid: string): Promise<void> {
+  if (!myUid || !targetUid || myUid === targetUid) {
+    throw new Error('Invalid user specified for blocking.');
+  }
+  const now = serverTimestamp();
+  const blockRef = doc(db, 'users', myUid, 'blocked', targetUid);
+  const settingsRef = doc(db, 'users', myUid, 'private', 'settings');
+  const blockPayload = {
+    blockerId: myUid,
+    blockedUid: targetUid,
+    createdAt: now,
+  };
+
+  try {
+    const batch = writeBatch(db);
+    batch.set(blockRef, blockPayload);
+    batch.update(settingsRef, {
+      blockedUserIds: arrayUnion(targetUid),
+      updatedAt: now,
+    });
+    await batch.commit();
+  } catch (err) {
+    if (isNotFoundFirestoreError(err)) {
+      try {
+        await setDoc(blockRef, blockPayload);
+        return;
+      } catch (innerErr) {
+        handleFirestoreError(innerErr, OperationType.WRITE, `users/${myUid}/blocked/${targetUid}`);
+        return;
+      }
+    }
+    handleFirestoreError(err, OperationType.WRITE, `users/${myUid}/blocked/${targetUid}`);
+  }
+}
+
+export async function unblockUser(myUid: string, targetUid: string): Promise<void> {
+  if (!myUid || !targetUid || myUid === targetUid) return;
+  const now = serverTimestamp();
+  const blockRef = doc(db, 'users', myUid, 'blocked', targetUid);
+  const settingsRef = doc(db, 'users', myUid, 'private', 'settings');
+
+  try {
+    const batch = writeBatch(db);
+    batch.delete(blockRef);
+    batch.update(settingsRef, {
+      blockedUserIds: arrayRemove(targetUid),
+      updatedAt: now,
+    });
+    await batch.commit();
+  } catch (err) {
+    if (isNotFoundFirestoreError(err)) {
+      try {
+        await deleteDoc(blockRef);
+        return;
+      } catch (innerErr) {
+        handleFirestoreError(innerErr, OperationType.DELETE, `users/${myUid}/blocked/${targetUid}`);
+        return;
+      }
+    }
+    handleFirestoreError(err, OperationType.DELETE, `users/${myUid}/blocked/${targetUid}`);
+  }
+}
+
+export async function syncLegacyBlockedDocs(
+  myUid: string,
+  legacyBlockedIds: string[] = []
+): Promise<void> {
+  if (!myUid || legacyBlockedIds.length === 0) return;
+  try {
+    const existingSnap = await getDocs(collection(db, 'users', myUid, 'blocked'));
+    const existingIds = new Set(existingSnap.docs.map((d) => d.id));
+    const missing = legacyBlockedIds.filter((id) => id && id !== myUid && !existingIds.has(id));
+    if (missing.length === 0) return;
+
+    const batch = writeBatch(db);
+    const now = serverTimestamp();
+    for (const targetUid of missing.slice(0, 100)) {
+      batch.set(doc(db, 'users', myUid, 'blocked', targetUid), {
+        blockerId: myUid,
+        blockedUid: targetUid,
+        createdAt: now,
+      });
+    }
+    await batch.commit();
+  } catch {
+    // Non-fatal background sync for legacy block lists
+  }
+}
+
 export function extractUsernameFromInput(raw: string): string {
   const trimmed = (raw || '').trim();
   if (!trimmed) return '';
 
-  // Support full web invite URLs (?invite=user, #invite=user, /invite/user)
+  // Support full web invite URLs (?invite=user, ?u=user, #invite=user, /invite/user, /VIBE/invite/user)
   // and Android deep links (com.vibe.messaging://invite/user)
-  if (/^(https?:\/\/|com\.vibe\.messaging:\/\/)/i.test(trimmed) || trimmed.includes('invite=')) {
+  if (
+    /^(https?:\/\/|com\.vibe\.messaging:\/\/)/i.test(trimmed) ||
+    trimmed.includes('invite=') ||
+    trimmed.includes('/invite/')
+  ) {
     try {
-      const normalizedUrl = trimmed.includes('://') ? trimmed : `https://vibe.app/${trimmed.replace(/^\/+/, '')}`;
+      const normalizedUrl = trimmed.includes('://')
+        ? trimmed
+        : `https://vibe.app/${trimmed.replace(/^\/+/, '')}`;
       const parsed = new URL(normalizedUrl);
-      const fromQuery = parsed.searchParams.get('invite');
+      const fromQuery = parsed.searchParams.get('invite') || parsed.searchParams.get('u');
       if (fromQuery) return sanitizeUsername(fromQuery);
 
       if (parsed.hash) {
         const hashParams = new URLSearchParams(parsed.hash.replace(/^#/, ''));
-        const fromHash = hashParams.get('invite');
+        const fromHash = hashParams.get('invite') || hashParams.get('u');
         if (fromHash) return sanitizeUsername(fromHash);
       }
 
@@ -316,7 +604,7 @@ export function extractUsernameFromInput(raw: string): string {
         return sanitizeUsername(pathSegments[inviteIdx + 1]);
       }
     } catch {
-      const match = trimmed.match(/[?&#]invite=([a-zA-Z0-9_@.-]+)/i);
+      const match = trimmed.match(/[?&#](?:invite|u)=([a-zA-Z0-9_@.-]+)/i);
       if (match?.[1]) return sanitizeUsername(match[1]);
     }
   }
@@ -364,6 +652,9 @@ export async function sendFriendRequest(
 ): Promise<'sent' | 'accepted'> {
   if (fromProfile.uid === toProfile.uid) {
     throw new Error('You cannot send a friend request to yourself.');
+  }
+  if (await isUserBlockedBetween(fromProfile.uid, toProfile.uid)) {
+    throw new Error('Cannot send friend request because one of you has blocked the other.');
   }
   const friendshipId = makeFriendshipId(fromProfile.uid, toProfile.uid);
   const existingFriend = await getDoc(doc(db, 'friends', friendshipId));
@@ -469,19 +760,148 @@ export async function removeFriend(uidA: string, uidB: string): Promise<void> {
   }
 }
 
+function buildDefaultMemberState(
+  uid: string,
+  role: 'admin' | 'member',
+  now: ReturnType<typeof serverTimestamp>,
+  overrides?: Partial<{
+    pinned: boolean;
+    archived: boolean;
+    muted: boolean;
+    unreadCount: number;
+    isTyping: boolean;
+  }>
+) {
+  return {
+    uid,
+    role,
+    pinned: overrides?.pinned ?? false,
+    archived: overrides?.archived ?? false,
+    muted: overrides?.muted ?? false,
+    unreadCount: overrides?.unreadCount ?? 0,
+    isTyping: overrides?.isTyping ?? false,
+    typingUpdatedAt: now,
+    lastReadAt: now,
+    joinedAt: now,
+  };
+}
+
+export async function ensureMemberStateDoc(
+  conversationId: string,
+  uid: string,
+  role: 'admin' | 'member' = 'admin'
+): Promise<void> {
+  if (!conversationId || !uid) return;
+  try {
+    const memberRef = doc(db, 'conversations', conversationId, 'members', uid);
+    const snap = await getDoc(memberRef);
+    if (!snap.exists()) {
+      await setDoc(memberRef, buildDefaultMemberState(uid, role, serverTimestamp()));
+    }
+  } catch (err) {
+    handleFirestoreError(
+      err,
+      OperationType.WRITE,
+      `conversations/${conversationId}/members/${uid}`,
+      false
+    );
+  }
+}
+
 export async function openOrCreateDirectConversation(
   me: UserProfile,
   other: UserProfile
 ): Promise<string> {
   const convId = makeDirectConversationId(me.uid, other.uid);
   const convRef = doc(db, 'conversations', convId);
+  let readDenied = false;
+
   try {
     const snap = await getDoc(convRef);
     if (snap.exists()) {
+      const data = snap.data() as Omit<Conversation, 'id'>;
+      const alreadyMember = Boolean(data.memberIds?.includes(me.uid));
+      const blocked = await isUserBlockedBetween(me.uid, other.uid);
+      if (blocked && !alreadyMember) {
+        throw new Error('Cannot open or rejoin chat because one of you has blocked the other.');
+      }
+      if (blocked && alreadyMember) {
+        return convId;
+      }
+
+      const batch = writeBatch(db);
+      const now = serverTimestamp();
+      let needsCommit = false;
+
+      if (!alreadyMember) {
+        batch.update(convRef, {
+          memberIds: arrayUnion(me.uid),
+          adminIds: arrayUnion(me.uid),
+          updatedAt: now,
+        });
+        needsCommit = true;
+      }
+
+      const myMemberRef = doc(db, 'conversations', convId, 'members', me.uid);
+      const myMemberSnap = await getDoc(myMemberRef);
+      if (!myMemberSnap.exists()) {
+        batch.set(myMemberRef, buildDefaultMemberState(me.uid, 'admin', now));
+        needsCommit = true;
+      }
+
+      if (data.memberIds?.includes(other.uid)) {
+        const otherMemberRef = doc(db, 'conversations', convId, 'members', other.uid);
+        const otherMemberSnap = await getDoc(otherMemberRef);
+        if (!otherMemberSnap.exists()) {
+          batch.set(otherMemberRef, buildDefaultMemberState(other.uid, 'admin', now));
+          needsCommit = true;
+        }
+      }
+
+      if (needsCommit) {
+        await batch.commit();
+      }
       return convId;
     }
-  } catch {
-    // Non-existent document on restricted read falls through to creation
+  } catch (err) {
+    if (err instanceof Error && err.message.includes('blocked')) {
+      throw err;
+    }
+    const code = (err as { code?: string })?.code || '';
+    const msg = (err instanceof Error ? err.message : '').toLowerCase();
+    if (code === 'permission-denied' || msg.includes('permission') || msg.includes('insufficient')) {
+      readDenied = true;
+    }
+  }
+
+  if (await isUserBlockedBetween(me.uid, other.uid)) {
+    throw new Error('Cannot start a conversation because one of you has blocked the other.');
+  }
+
+  // If reading dm_{uidA}_{uidB} threw permission-denied, the conversation likely already exists
+  // with our UID removed earlier via deleteConversationForUser — safely rejoin while preserving history!
+  if (readDenied) {
+    try {
+      const rejoinBatch = writeBatch(db);
+      const now = serverTimestamp();
+      rejoinBatch.update(convRef, {
+        memberIds: arrayUnion(me.uid),
+        adminIds: arrayUnion(me.uid),
+        updatedAt: now,
+      });
+      rejoinBatch.set(
+        doc(db, 'conversations', convId, 'members', me.uid),
+        buildDefaultMemberState(me.uid, 'admin', now)
+      );
+      await rejoinBatch.commit();
+      return convId;
+    } catch (rejoinErr) {
+      const code = (rejoinErr as { code?: string })?.code || '';
+      if (code !== 'not-found') {
+        handleFirestoreError(rejoinErr, OperationType.UPDATE, `conversations/${convId}`);
+        return convId;
+      }
+    }
   }
 
   const batch = writeBatch(db);
@@ -504,31 +924,15 @@ export async function openOrCreateDirectConversation(
     updatedAt: now,
   });
 
-  batch.set(doc(db, 'conversations', convId, 'members', me.uid), {
-    uid: me.uid,
-    role: 'admin',
-    pinned: false,
-    archived: false,
-    muted: false,
-    unreadCount: 0,
-    isTyping: false,
-    typingUpdatedAt: now,
-    lastReadAt: now,
-    joinedAt: now,
-  });
+  batch.set(
+    doc(db, 'conversations', convId, 'members', me.uid),
+    buildDefaultMemberState(me.uid, 'admin', now)
+  );
 
-  batch.set(doc(db, 'conversations', convId, 'members', other.uid), {
-    uid: other.uid,
-    role: 'admin',
-    pinned: false,
-    archived: false,
-    muted: false,
-    unreadCount: 0,
-    isTyping: false,
-    typingUpdatedAt: now,
-    lastReadAt: now,
-    joinedAt: now,
-  });
+  batch.set(
+    doc(db, 'conversations', convId, 'members', other.uid),
+    buildDefaultMemberState(other.uid, 'admin', now)
+  );
 
   try {
     await batch.commit();
@@ -596,6 +1000,15 @@ export async function createGroupConversation(params: {
   }
 }
 
+export function getConversationLoveNickname(
+  conv: Pick<Conversation, 'type' | 'loveMode'> | undefined | null,
+  targetUid?: string | null
+): string {
+  if (!conv || conv.type !== 'direct' || !conv.loveMode?.enabled || !targetUid) return '';
+  const raw = conv.loveMode.nicknames?.[targetUid];
+  return typeof raw === 'string' ? raw.trim() : '';
+}
+
 export async function updateConversationSettings(
   conversationId: string,
   updates: Partial<
@@ -614,7 +1027,27 @@ export async function updateConversationSettings(
   if (updates.themeId !== undefined) payload.themeId = updates.themeId.slice(0, 40);
   if (updates.disappearingSeconds !== undefined)
     payload.disappearingSeconds = updates.disappearingSeconds;
-  if (updates.loveMode !== undefined) payload.loveMode = updates.loveMode as LoveModeConfig;
+  if (updates.loveMode !== undefined) {
+    const cleanNicknames: Record<string, string> = {};
+    if (updates.loveMode.nicknames) {
+      for (const [uidKey, nickVal] of Object.entries(updates.loveMode.nicknames).slice(0, 10)) {
+        const cleanKey = uidKey.trim().slice(0, 128);
+        const cleanVal = typeof nickVal === 'string' ? nickVal.trim().slice(0, 40) : '';
+        if (cleanKey && cleanVal) {
+          cleanNicknames[cleanKey] = cleanVal;
+        }
+      }
+    }
+    payload.loveMode = {
+      enabled: Boolean(updates.loveMode.enabled),
+      nicknames: cleanNicknames,
+      partnerNickname: '',
+      myNickname: '',
+      relationshipStartDate: (updates.loveMode.relationshipStartDate || '').slice(0, 20),
+      anniversaryDate: (updates.loveMode.anniversaryDate || '').slice(0, 20),
+      specialDates: (updates.loveMode.specialDates || []).slice(0, 20),
+    } satisfies LoveModeConfig;
+  }
 
   try {
     await updateDoc(doc(db, 'conversations', conversationId), payload);
@@ -664,14 +1097,34 @@ export async function removeGroupMember(conversationId: string, targetUid: strin
   }
 }
 
+function isNotFoundFirestoreError(err: unknown): boolean {
+  const code = (err as { code?: string })?.code || '';
+  const msg = (err instanceof Error ? err.message : '').toLowerCase();
+  return code === 'not-found' || msg.includes('no document to update');
+}
+
 export async function updateMemberPreferences(
   conversationId: string,
   uid: string,
   updates: Partial<{ pinned: boolean; archived: boolean; muted: boolean; unreadCount: number }>
 ): Promise<void> {
+  const memberRef = doc(db, 'conversations', conversationId, 'members', uid);
   try {
-    await updateDoc(doc(db, 'conversations', conversationId, 'members', uid), updates);
+    await updateDoc(memberRef, updates);
   } catch (err) {
+    if (isNotFoundFirestoreError(err)) {
+      try {
+        await setDoc(memberRef, buildDefaultMemberState(uid, 'admin', serverTimestamp(), updates));
+        return;
+      } catch (createErr) {
+        handleFirestoreError(
+          createErr,
+          OperationType.CREATE,
+          `conversations/${conversationId}/members/${uid}`
+        );
+        return;
+      }
+    }
     handleFirestoreError(
       err,
       OperationType.UPDATE,
@@ -685,12 +1138,24 @@ export async function setTypingStatus(
   uid: string,
   isTyping: boolean
 ): Promise<void> {
+  const memberRef = doc(db, 'conversations', conversationId, 'members', uid);
   try {
-    await updateDoc(doc(db, 'conversations', conversationId, 'members', uid), {
+    await updateDoc(memberRef, {
       isTyping,
       typingUpdatedAt: serverTimestamp(),
     });
   } catch (err) {
+    if (isNotFoundFirestoreError(err)) {
+      try {
+        await setDoc(
+          memberRef,
+          buildDefaultMemberState(uid, 'admin', serverTimestamp(), { isTyping })
+        );
+        return;
+      } catch {
+        // Ignore non-fatal self-heal failure
+      }
+    }
     handleFirestoreError(
       err,
       OperationType.UPDATE,
@@ -701,12 +1166,24 @@ export async function setTypingStatus(
 }
 
 export async function markConversationRead(conversationId: string, uid: string): Promise<void> {
+  const memberRef = doc(db, 'conversations', conversationId, 'members', uid);
   try {
-    await updateDoc(doc(db, 'conversations', conversationId, 'members', uid), {
+    await updateDoc(memberRef, {
       unreadCount: 0,
       lastReadAt: serverTimestamp(),
     });
   } catch (err) {
+    if (isNotFoundFirestoreError(err)) {
+      try {
+        await setDoc(
+          memberRef,
+          buildDefaultMemberState(uid, 'admin', serverTimestamp(), { unreadCount: 0 })
+        );
+        return;
+      } catch {
+        // Ignore non-fatal self-heal failure
+      }
+    }
     handleFirestoreError(
       err,
       OperationType.UPDATE,
@@ -776,7 +1253,9 @@ export async function sendMessage(params: {
           ? 'Voice message'
           : params.type === 'file'
             ? params.mediaName || 'Attachment'
-            : 'Sent a little love');
+            : params.type === 'system'
+              ? 'Chat update'
+              : 'Sent a little love');
 
   const msgData: Record<string, unknown> = {
     conversationId: params.conversation.id,
@@ -795,6 +1274,8 @@ export async function sendMessage(params: {
     reactions: {},
     readBy: [params.senderId],
     deliveredTo: [params.senderId],
+    deliveredAt: {},
+    readAt: {},
     effect: params.effect || 'none',
     status: isScheduled ? 'scheduled' : 'sent',
     createdAt: now,
@@ -816,6 +1297,19 @@ export async function sendMessage(params: {
     msgData.scheduledFor = Timestamp.fromDate(params.scheduledFor);
   }
 
+  const existingMemberDocIds = new Set<string>();
+  if (!isScheduled && params.conversation.memberIds.some((id) => id !== params.senderId)) {
+    try {
+      const membersSnap = await getDocs(
+        collection(db, 'conversations', params.conversation.id, 'members')
+      );
+      membersSnap.forEach((d) => existingMemberDocIds.add(d.id));
+    } catch {
+      // Fallback: assume memberIds exist unless missing
+      params.conversation.memberIds.forEach((id) => existingMemberDocIds.add(id));
+    }
+  }
+
   const batch = writeBatch(db);
   batch.set(msgRef, msgData);
 
@@ -830,9 +1324,28 @@ export async function sendMessage(params: {
 
     for (const memberUid of params.conversation.memberIds) {
       if (memberUid !== params.senderId) {
-        batch.update(doc(db, 'conversations', params.conversation.id, 'members', memberUid), {
-          unreadCount: increment(1),
-        });
+        const targetMemberRef = doc(
+          db,
+          'conversations',
+          params.conversation.id,
+          'members',
+          memberUid
+        );
+        if (existingMemberDocIds.has(memberUid)) {
+          batch.update(targetMemberRef, {
+            unreadCount: increment(1),
+          });
+        } else {
+          batch.set(
+            targetMemberRef,
+            buildDefaultMemberState(
+              memberUid,
+              params.conversation.adminIds?.includes(memberUid) ? 'admin' : 'member',
+              now,
+              { unreadCount: 1 }
+            )
+          );
+        }
       }
     }
   }
@@ -850,6 +1363,16 @@ export async function dispatchScheduledMessage(
   conversation: Conversation,
   message: Message
 ): Promise<void> {
+  const existingMemberDocIds = new Set<string>();
+  if (conversation.memberIds.some((id) => id !== message.senderId)) {
+    try {
+      const membersSnap = await getDocs(collection(db, 'conversations', conversation.id, 'members'));
+      membersSnap.forEach((d) => existingMemberDocIds.add(d.id));
+    } catch {
+      conversation.memberIds.forEach((id) => existingMemberDocIds.add(id));
+    }
+  }
+
   const batch = writeBatch(db);
   const now = serverTimestamp();
   batch.update(doc(db, 'conversations', conversation.id, 'messages', message.id), {
@@ -865,9 +1388,22 @@ export async function dispatchScheduledMessage(
   });
   for (const memberUid of conversation.memberIds) {
     if (memberUid !== message.senderId) {
-      batch.update(doc(db, 'conversations', conversation.id, 'members', memberUid), {
-        unreadCount: increment(1),
-      });
+      const targetMemberRef = doc(db, 'conversations', conversation.id, 'members', memberUid);
+      if (existingMemberDocIds.has(memberUid)) {
+        batch.update(targetMemberRef, {
+          unreadCount: increment(1),
+        });
+      } else {
+        batch.set(
+          targetMemberRef,
+          buildDefaultMemberState(
+            memberUid,
+            conversation.adminIds?.includes(memberUid) ? 'admin' : 'member',
+            now,
+            { unreadCount: 1 }
+          )
+        );
+      }
     }
   }
   try {
@@ -974,27 +1510,79 @@ export async function markMessagesReadByUser(
   conversationId: string,
   messages: Message[],
   uid: string,
-  allowReadReceipts: boolean
-): Promise<void> {
-  const batch = writeBatch(db);
-  let dirty = false;
-  for (const m of messages) {
-    if (m.senderId === uid || m.status !== 'sent') continue;
-    const needsDelivered = !m.deliveredTo?.includes(uid);
-    const needsRead = allowReadReceipts && !m.readBy?.includes(uid);
-    if (needsDelivered || needsRead) {
-      const updates: Record<string, unknown> = { updatedAt: serverTimestamp() };
-      if (needsDelivered) updates.deliveredTo = arrayUnion(uid);
-      if (needsRead) updates.readBy = arrayUnion(uid);
-      batch.update(doc(db, 'conversations', conversationId, 'messages', m.id), updates);
-      dirty = true;
-    }
+  allowReadReceipts: boolean,
+  options?: {
+    markRead?: boolean;
+    excludeDeliveredIds?: Set<string>;
+    excludeReadIds?: Set<string>;
+    onAcked?: (deliveredIds: string[], readIds: string[]) => void;
   }
-  if (!dirty) return;
+): Promise<void> {
+  if (!conversationId || !uid || messages.length === 0) return;
+
+  const targets = collectPendingReceiptTargets(messages, uid, {
+    allowReadReceipts,
+    markRead: options?.markRead !== false,
+    alreadyAckedDelivered: options?.excludeDeliveredIds,
+    alreadyAckedRead: options?.excludeReadIds,
+  });
+  if (targets.length === 0) return;
+
+  const deliveredIds = targets.filter((t) => t.needsDelivered).map((t) => t.id);
+  const readIds = targets.filter((t) => t.needsRead).map((t) => t.id);
+  options?.onAcked?.(deliveredIds, readIds);
+
+  const now = serverTimestamp();
   try {
-    await batch.commit();
+    for (let i = 0; i < targets.length; i += 400) {
+      const chunk = targets.slice(i, i + 400);
+      const batch = writeBatch(db);
+      for (const target of chunk) {
+        const updates: Record<string, unknown> = { updatedAt: now };
+        if (target.needsDelivered) {
+          updates.deliveredTo = arrayUnion(uid);
+          updates[`deliveredAt.${uid}`] = now;
+        }
+        if (target.needsRead) {
+          updates.readBy = arrayUnion(uid);
+          updates[`readAt.${uid}`] = now;
+        }
+        batch.update(doc(db, 'conversations', conversationId, 'messages', target.id), updates);
+      }
+      await batch.commit();
+    }
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, `conversations/${conversationId}/messages`, false);
+  }
+}
+
+/**
+ * Called by the recipient's running device when a conversation receives a new message
+ * while the user is NOT viewing that chat (or app is backgrounded in memory).
+ * Records ONLY `deliveredTo` + `deliveredAt` and NEVER mutates `readBy` or `unreadCount`.
+ */
+export async function acknowledgeConversationDelivery(
+  conversationId: string,
+  uid: string
+): Promise<void> {
+  if (!conversationId || !uid) return;
+  try {
+    const snap = await getDocs(
+      query(
+        collection(db, 'conversations', conversationId, 'messages'),
+        orderBy('createdAt', 'desc'),
+        limit(15)
+      )
+    );
+    const recentMsgs = snap.docs.map((d) => ({
+      id: d.id,
+      ...(d.data() as Omit<Message, 'id'>),
+    }));
+    await markMessagesReadByUser(conversationId, recentMsgs, uid, false, {
+      markRead: false,
+    });
+  } catch {
+    // Non-fatal background delivery ack
   }
 }
 
@@ -1581,22 +2169,38 @@ export async function submitUserReport(params: {
   }
 }
 
-export async function fetchUserProfilesBatch(uids: string[]): Promise<Record<string, UserProfile>> {
-  const unique = Array.from(new Set(uids.filter(Boolean))).slice(0, 50);
-  const results: Record<string, UserProfile> = {};
-  await Promise.all(
-    unique.map(async (targetUid) => {
-      try {
-        const snap = await getDoc(doc(db, 'users', targetUid));
-        if (snap.exists()) {
-          results[targetUid] = snap.data() as UserProfile;
+export async function fetchUserProfilesWithStatus(uids: string[]): Promise<{
+  profiles: Record<string, UserProfile>;
+  missingUids: string[];
+}> {
+  const unique = Array.from(new Set(uids.filter(Boolean)));
+  const profiles: Record<string, UserProfile> = {};
+  const missingUids: string[] = [];
+
+  for (let i = 0; i < unique.length; i += 30) {
+    const chunk = unique.slice(i, i + 30);
+    await Promise.all(
+      chunk.map(async (targetUid) => {
+        try {
+          const snap = await getDoc(doc(db, 'users', targetUid));
+          if (snap.exists()) {
+            profiles[targetUid] = snap.data() as UserProfile;
+          } else {
+            missingUids.push(targetUid);
+          }
+        } catch (err) {
+          handleFirestoreError(err, OperationType.GET, `users/${targetUid}`, false);
         }
-      } catch (err) {
-        handleFirestoreError(err, OperationType.GET, `users/${targetUid}`, false);
-      }
-    })
-  );
-  return results;
+      })
+    );
+  }
+
+  return { profiles, missingUids };
 }
 
-export type { StarredMessage, MemoryItem, DailyStatus, StatusViewRecord };
+export async function fetchUserProfilesBatch(uids: string[]): Promise<Record<string, UserProfile>> {
+  const { profiles } = await fetchUserProfilesWithStatus(uids);
+  return profiles;
+}
+
+export type { StarredMessage, MemoryItem, DailyStatus, StatusViewRecord, ReferralRecord };

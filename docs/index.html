@@ -202,6 +202,66 @@
 
   <main id="main-content">
     <!-- ====================================================================
+         INVITE LANDING CARD — Shown when opened via ?invite=username link
+         ==================================================================== -->
+    <section
+      class="invite-banner-wrap"
+      id="invite-landing-card"
+      aria-labelledby="invite-heading"
+      hidden
+    >
+      <div class="container">
+        <div class="invite-card">
+          <div class="invite-card-head">
+            <div>
+              <p class="section-kicker">Friend Invitation</p>
+              <h2 class="invite-card-title" id="invite-heading">
+                <span class="mono" id="invite-handle-display">@friend</span> invited you to VIBE
+              </h2>
+              <p class="invite-card-copy">
+                VIBE is a real-time messaging app for Android and Windows with live themes, voice notes, video calls, and shared memories. Already have VIBE installed? Open the invite directly in the app. New here? Download VIBE below and enter <strong class="mono" id="invite-code-inline">@friend</strong> during onboarding.
+              </p>
+            </div>
+            <button
+              type="button"
+              class="invite-dismiss-btn"
+              id="invite-dismiss-btn"
+              aria-label="Dismiss invitation banner"
+            >
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+                <line x1="18" y1="6" x2="6" y2="18" />
+                <line x1="6" y1="6" x2="18" y2="18" />
+              </svg>
+            </button>
+          </div>
+
+          <div class="invite-card-actions">
+            <a href="#" class="btn btn-primary" id="invite-open-app-btn">
+              <span>Open in VIBE App</span>
+            </a>
+            <button type="button" class="btn btn-secondary" id="invite-copy-code-btn">
+              <span>Copy Invite Code</span>
+            </button>
+            <a
+              href="https://github.com/Ishant11-Nerd/VIBE/releases/download/v1.0.0/VIBE.V1.0.0.apk"
+              class="btn btn-emerald"
+              data-android-download
+            >
+              <span>Download Android APK</span>
+            </a>
+            <a
+              href="https://github.com/Ishant11-Nerd/VIBE/releases/download/v1.0.0/VIBE-v1.0.0-windows-setup.1.exe"
+              class="btn btn-secondary"
+              data-windows-download
+            >
+              <span>Download Windows (.exe)</span>
+            </a>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ====================================================================
          HERO — Expressive Obsidian-Sapphire Stage + Real Desktop & Mobile App
          ==================================================================== -->
     <section class="hero" id="top">

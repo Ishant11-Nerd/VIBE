@@ -47,6 +47,13 @@ interface VibeAndroidBridgeApi {
   setAppLauncherIcon?: (logoId: string) => boolean;
   getAppLauncherIcon?: () => string;
   consumePendingInviteUsername?: () => string;
+  consumePendingSharedText?: () => string;
+  openExternalUrl?: (url: string) => boolean;
+  setCallAudioRoute?: (speakerOn: boolean, inCall: boolean) => void;
+  setCallKeepScreenOn?: (keepOn: boolean) => void;
+  getCallMediaPermissionStatus?: (needsVideo: boolean) => string;
+  requestCallMediaPermissions?: (needsVideo: boolean) => void;
+  openAppSettings?: () => void;
   setPresenceCredentials?: (
     projectId: string,
     databaseId: string,
@@ -122,6 +129,79 @@ export function consumePendingNativeCallAction(): NativeCallActionPayload | null
     // ignore
   }
   return null;
+}
+
+export function consumePendingSharedText(): string {
+  if (typeof window === 'undefined') return '';
+  try {
+    return window.VibeAndroidBridge?.consumePendingSharedText?.() || '';
+  } catch {
+    return '';
+  }
+}
+
+export function setAndroidCallAudioRoute(speakerOn: boolean, inCall: boolean): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.VibeAndroidBridge?.setCallAudioRoute?.(speakerOn, inCall);
+  } catch {
+    // ignore
+  }
+}
+
+export function setAndroidCallKeepScreenOn(keepOn: boolean): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.VibeAndroidBridge?.setCallKeepScreenOn?.(keepOn);
+  } catch {
+    // ignore
+  }
+}
+
+export function openAndroidAppSettings(): boolean {
+  if (typeof window === 'undefined') return false;
+  const fn = window.VibeAndroidBridge?.openAppSettings;
+  if (!fn) return false;
+  try {
+    fn();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function ensureAndroidCallMediaPermissions(needsVideo: boolean): Promise<boolean> {
+  if (typeof window === 'undefined') return true;
+  const bridge = window.VibeAndroidBridge;
+  if (!bridge?.requestCallMediaPermissions || !bridge?.getCallMediaPermissionStatus) {
+    return true;
+  }
+  try {
+    if (bridge.getCallMediaPermissionStatus(needsVideo) === 'granted') {
+      return true;
+    }
+    return await new Promise<boolean>((resolve) => {
+      let settled = false;
+      const done = (granted: boolean) => {
+        if (settled) return;
+        settled = true;
+        window.removeEventListener('vibe-media-perm', onResult);
+        window.clearTimeout(timer);
+        resolve(granted);
+      };
+      const onResult = (ev: Event) => {
+        const detail = (ev as CustomEvent<string>).detail;
+        done(detail === 'granted');
+      };
+      const timer = window.setTimeout(() => {
+        done(bridge.getCallMediaPermissionStatus?.(needsVideo) === 'granted');
+      }, 20_000);
+      window.addEventListener('vibe-media-perm', onResult);
+      bridge.requestCallMediaPermissions?.(needsVideo);
+    });
+  } catch {
+    return true;
+  }
 }
 
 export function getInstalledAndroidAppInfo(): NativeInstalledAppInfo | null {

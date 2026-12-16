@@ -51,6 +51,17 @@
       },
       "required": ["ownerId", "email", "activeThemeId", "mode", "fontFamily", "notificationsEnabled", "updatedAt"]
     },
+    "BlockedUser": {
+      "title": "BlockedUser",
+      "description": "Server-enforced block record stored under /users/{userId}/blocked/{blockedUserId}.",
+      "type": "object",
+      "properties": {
+        "blockerId": { "type": "string" },
+        "blockedId": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["blockerId", "blockedId", "createdAt"]
+    },
     "UsernameIndex": {
       "title": "UsernameIndex",
       "description": "Unique lowercase username reservation mapping to a Firebase UID.",
@@ -156,6 +167,8 @@
         "reactions": { "type": "object" },
         "readBy": { "type": "array" },
         "deliveredTo": { "type": "array" },
+        "deliveredAt": { "type": "object" },
+        "readAt": { "type": "object" },
         "effect": { "type": "string" },
         "status": { "type": "string", "enum": ["sent", "scheduled", "cancelled"] },
         "scheduledFor": { "type": "string", "format": "date-time" },
@@ -305,6 +318,7 @@
         "conversationId": { "type": "string" },
         "callerId": { "type": "string" },
         "callerName": { "type": "string" },
+        "callerPhotoURL": { "type": "string" },
         "calleeId": { "type": "string" },
         "calleeName": { "type": "string" },
         "kind": { "type": "string", "enum": ["voice", "video"] },
@@ -314,7 +328,7 @@
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["conversationId", "callerId", "calleeId", "kind", "status", "createdAt", "updatedAt"]
+      "required": ["conversationId", "callerId", "callerName", "calleeId", "calleeName", "kind", "status", "offer", "createdAt", "updatedAt"]
     },
     "IceCandidate": {
       "title": "IceCandidate",
@@ -352,6 +366,24 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["ownerId", "contentType", "dataUrl", "size", "createdAt"]
+    },
+    "Referral": {
+      "title": "Referral",
+      "description": "Immutable single-attribution referral record keyed by invitedUid preventing duplicate referral attribution.",
+      "type": "object",
+      "properties": {
+        "invitedUid": { "type": "string" },
+        "invitedUsername": { "type": "string" },
+        "invitedDisplayName": { "type": "string" },
+        "invitedPhotoURL": { "type": "string" },
+        "referrerUid": { "type": "string" },
+        "referrerUsername": { "type": "string" },
+        "referrerDisplayName": { "type": "string" },
+        "source": { "type": "string", "enum": ["invite_link", "manual_code"] },
+        "status": { "type": "string", "enum": ["completed"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["invitedUid", "invitedUsername", "invitedDisplayName", "referrerUid", "referrerUsername", "referrerDisplayName", "source", "status", "createdAt"]
     }
   },
   "firestore": {
@@ -362,6 +394,10 @@
     "/users/{userId}/private/{docId}": {
       "schema": { "$ref": "#/entities/UserPrivateSettings" },
       "description": "Private user settings, saved custom themes, palettes, typography config, and blocked users."
+    },
+    "/users/{userId}/blocked/{blockedUserId}": {
+      "schema": { "$ref": "#/entities/BlockedUser" },
+      "description": "Backend-enforced block relationships between VIBE users."
     },
     "/users/{userId}/starredMessages/{starId}": {
       "schema": { "$ref": "#/entities/StarredMessage" },
@@ -430,6 +466,10 @@
     "/media/{mediaId}": {
       "schema": { "$ref": "#/entities/MediaBlob" },
       "description": "Immutable compressed fallback media blobs (photos, videos, avatars, wallpapers)."
+    },
+    "/referrals/{invitedUid}": {
+      "schema": { "$ref": "#/entities/Referral" },
+      "description": "Single-attribution referral records keyed by invited user UID."
     }
   }
 }

@@ -38,6 +38,15 @@ service cloud.firestore {
       return val is string && val.matches('^[a-z0-9_]{3,24}$');
     }
 
+    function isDeterministicDirectParticipant(convId) {
+      return isVerified()
+        && request.auth.uid.matches('^[a-zA-Z0-9-]+$')
+        && (
+          convId.matches('^dm_' + request.auth.uid + '_[a-zA-Z0-9-]+$')
+          || convId.matches('^dm_[a-zA-Z0-9-]+_' + request.auth.uid + '$')
+        );
+    }
+
     function isSafeUrl(val, maxLen) {
       return val is string && val.size() <= maxLen
         && (val == ''
@@ -138,6 +147,29 @@ service cloud.firestore {
       return isVerified() && request.auth.uid in convDoc(convId).data.adminIds;
     }
 
+    function isBlockedBetween(uid1, uid2) {
+      return isVerified()
+        && uid1 is string
+        && uid2 is string
+        && (
+          exists(/databases/$(database)/documents/users/$(uid1)/blocked/$(uid2))
+          || exists(/databases/$(database)/documents/users/$(uid2)/blocked/$(uid1))
+        );
+    }
+
+    function isBlockedInDirectConvData(convData) {
+      return convData.type == 'direct' && (
+        (convData.memberIds.size() == 2
+          && isBlockedBetween(convData.memberIds[0], convData.memberIds[1]))
+        || (convData.memberIds.size() == 1
+            && convData.memberIds[0] != request.auth.uid
+            && isBlockedBetween(request.auth.uid, convData.memberIds[0]))
+        || (convData.memberIds.size() == 1
+            && convData.createdBy != request.auth.uid
+            && isBlockedBetween(request.auth.uid, convData.createdBy))
+      );
+    }
+
     function isValidConversation() {
       return incoming().keys().hasAll([
           'type', 'memberIds', 'adminIds', 'createdBy', 'name',
@@ -209,8 +241,8 @@ service cloud.firestore {
           'conversationId', 'senderId', 'senderName', 'type', 'text',
           'mediaURL', 'mediaName', 'mediaSize', 'mediaMime', 'mediaDuration',
           'replyTo', 'forwarded', 'edited', 'deleted', 'reactions', 'readBy',
-          'deliveredTo', 'effect', 'status', 'scheduledFor', 'expiresAt',
-          'createdAt', 'updatedAt'
+          'deliveredTo', 'deliveredAt', 'readAt', 'effect', 'status', 'scheduledFor',
+          'expiresAt', 'createdAt', 'updatedAt'
         ])
         && incoming().conversationId == convId
         && isNonEmptyString(incoming().senderName, 60)
@@ -232,6 +264,8 @@ service cloud.firestore {
         && incoming().reactions is map
         && incoming().readBy is list && incoming().readBy.size() <= 50
         && incoming().deliveredTo is list && incoming().deliveredTo.size() <= 50
+        && (!('deliveredAt' in incoming()) || incoming().deliveredAt is map)
+        && (!('readAt' in incoming()) || incoming().readAt is map)
         && incoming().effect in ['none', 'love_burst', 'sparkle']
         && incoming().status in ['sent', 'scheduled', 'cancelled']
         && (!('scheduledFor' in incoming()) || incoming().scheduledFor is timestamp)
@@ -390,6 +424,30 @@ service cloud.firestore {
         && incoming().viewedAt == request.time;
     }
 
+    function isValidReferral(invitedUid) {
+      return incoming().keys().hasAll([
+          'invitedUid', 'invitedUsername', 'invitedDisplayName', 'invitedPhotoURL',
+          'referrerUid', 'referrerUsername', 'referrerDisplayName',
+          'source', 'status', 'createdAt'
+        ])
+        && incoming().keys().hasOnly([
+          'invitedUid', 'invitedUsername', 'invitedDisplayName', 'invitedPhotoURL',
+          'referrerUid', 'referrerUsername', 'referrerDisplayName',
+          'source', 'status', 'createdAt'
+        ])
+        && incoming().invitedUid == invitedUid
+        && isValidUsername(incoming().invitedUsername)
+        && isNonEmptyString(incoming().invitedDisplayName, 50)
+        && isSafeUrl(incoming().invitedPhotoURL, 1000)
+        && isNonEmptyString(incoming().referrerUid, 128)
+        && incoming().referrerUid != invitedUid
+        && isValidUsername(incoming().referrerUsername)
+        && isNonEmptyString(incoming().referrerDisplayName, 50)
+        && incoming().source in ['invite_link', 'manual_code']
+        && incoming().status == 'completed'
+        && incoming().createdAt is timestamp;
+    }
+
     // -------------------------------------------------------------------------
     // /usernames/{username} — Unique lowercase username reservations
     // -------------------------------------------------------------------------
@@ -437,6 +495,22 @@ service cloud.firestore {
           && isValidPrivateSettings(userId)
           && incoming().ownerId == existing().ownerId
           && incoming().updatedAt == request.time;
+        allow delete: if isOwner(userId);
+      }
+
+      // Server-enforced blocked users subcollection
+      match /blocked/{blockedUserId} {
+        allow get: if isVerified()
+          && (request.auth.uid == userId || request.auth.uid == blockedUserId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId)
+          && blockedUserId != userId
+          && incoming().keys().hasAll(['blockerId', 'blockedId', 'createdAt'])
+          && incoming().keys().hasOnly(['blockerId', 'blockedId', 'createdAt'])
+          && incoming().blockerId == userId
+          && incoming().blockedId == blockedUserId
+          && incoming().createdAt == request.time;
+        allow update: if false;
         allow delete: if isOwner(userId);
       }
 
@@ -492,7 +566,8 @@ service cloud.firestore {
         && isNonEmptyString(incoming().toDisplayName, 50)
         && incoming().status == 'pending'
         && incoming().createdAt == request.time
-        && incoming().updatedAt == request.time;
+        && incoming().updatedAt == request.time
+        && !isBlockedBetween(incoming().fromUid, incoming().toUid);
       allow update: if isVerified()
         && existing().toUid == request.auth.uid
         && existing().status == 'pending'
@@ -524,6 +599,26 @@ service cloud.firestore {
     }
 
     // -------------------------------------------------------------------------
+    // /referrals/{invitedUid} — Single immutable referral per invited user
+    // -------------------------------------------------------------------------
+    match /referrals/{invitedUid} {
+      allow get: if isVerified()
+        && (resource == null
+            || existing().invitedUid == request.auth.uid
+            || existing().referrerUid == request.auth.uid);
+      allow list: if isVerified()
+        && (existing().invitedUid == request.auth.uid
+            || existing().referrerUid == request.auth.uid);
+      allow create: if isOwner(invitedUid)
+        && isValidReferral(invitedUid)
+        && incoming().createdAt == request.time
+        && exists(/databases/$(database)/documents/users/$(incoming().referrerUid))
+        && get(/databases/$(database)/documents/users/$(incoming().referrerUid)).data.username == incoming().referrerUsername;
+      allow update: if false;
+      allow delete: if false;
+    }
+
+    // -------------------------------------------------------------------------
     // /conversations/{conversationId}
     // -------------------------------------------------------------------------
     match /conversations/{conversationId} {
@@ -537,29 +632,45 @@ service cloud.firestore {
         && request.auth.uid in incoming().adminIds
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
-        && incoming().lastMessageAt == request.time;
+        && incoming().lastMessageAt == request.time
+        && !isBlockedInDirectConvData(incoming());
 
       allow update: if isVerified()
-        && request.auth.uid in existing().memberIds
         && isValidConversation()
         && incoming().type == existing().type
         && incoming().createdBy == existing().createdBy
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
-          // Action 1: Any member updating last message preview, theme, loveMode, or disappearing timer
-          incoming().diff(existing()).affectedKeys().hasOnly([
-            'lastMessageText', 'lastMessageSenderId', 'lastMessageType',
-            'lastMessageAt', 'themeId', 'loveMode', 'disappearingSeconds', 'updatedAt'
-          ])
+          // Action 1: Any current member updating last message preview, theme, loveMode, or disappearing timer
+          (request.auth.uid in existing().memberIds
+            && !isBlockedInDirectConvData(existing())
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'lastMessageText', 'lastMessageSenderId', 'lastMessageType',
+              'lastMessageAt', 'themeId', 'loveMode', 'disappearingSeconds', 'updatedAt'
+            ]))
           // Action 2: Group admin managing group metadata or members
-          || (existing().type == 'group' && request.auth.uid in existing().adminIds)
-          // Action 3: Any member leaving a group or direct chat (removing only themselves)
-          || (existing().type != 'self'
+          || (request.auth.uid in existing().memberIds
+              && existing().type == 'group'
+              && request.auth.uid in existing().adminIds)
+          // Action 3: Any current member leaving a group or direct chat (removing only themselves)
+          || (request.auth.uid in existing().memberIds
+              && existing().type != 'self'
               && incoming().diff(existing()).affectedKeys().hasOnly(['memberIds', 'adminIds', 'updatedAt'])
               && !(request.auth.uid in incoming().memberIds)
               && existing().memberIds.hasAll(incoming().memberIds)
               && incoming().memberIds.size() == existing().memberIds.size() - 1)
+          // Action 4: Rejoining a deterministic direct conversation (dm_uidA_uidB) after deleting local membership
+          || (existing().type == 'direct'
+              && !isBlockedInDirectConvData(existing())
+              && isDeterministicDirectParticipant(conversationId)
+              && incoming().diff(existing()).affectedKeys().hasOnly(['memberIds', 'adminIds', 'updatedAt'])
+              && request.auth.uid in incoming().memberIds
+              && request.auth.uid in incoming().adminIds
+              && incoming().memberIds.hasAll(existing().memberIds)
+              && incoming().adminIds.hasAll(existing().adminIds)
+              && incoming().memberIds.size() <= 2
+              && incoming().adminIds.size() <= 2)
         );
 
       allow delete: if isVerified()
@@ -601,6 +712,7 @@ service cloud.firestore {
         allow get, list: if isConversationMember(conversationId);
 
         allow create: if isConversationMember(conversationId)
+          && !isBlockedInDirectConvData(convDoc(conversationId).data)
           && isValidMessage(conversationId)
           && incoming().senderId == request.auth.uid
           && incoming().edited == false
@@ -627,9 +739,7 @@ service cloud.firestore {
               && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
               && incoming().status in ['sent', 'cancelled'])
             || incoming().diff(existing()).affectedKeys().hasOnly(['reactions', 'updatedAt'])
-            || incoming().diff(existing()).affectedKeys().hasOnly(['readBy', 'deliveredTo', 'updatedAt'])
-            || incoming().diff(existing()).affectedKeys().hasOnly(['readBy', 'updatedAt'])
-            || incoming().diff(existing()).affectedKeys().hasOnly(['deliveredTo', 'updatedAt'])
+            || incoming().diff(existing()).affectedKeys().hasOnly(['readBy', 'readAt', 'deliveredTo', 'deliveredAt', 'updatedAt'])
           );
 
         allow delete: if isConversationMember(conversationId)
@@ -799,19 +909,43 @@ service cloud.firestore {
         && incoming().callerId == request.auth.uid
         && incoming().calleeId != request.auth.uid
         && isNonEmptyString(incoming().conversationId, 128)
+        && exists(/databases/$(database)/documents/conversations/$(incoming().conversationId))
+        && incoming().callerId in convDoc(incoming().conversationId).data.memberIds
+        && incoming().calleeId in convDoc(incoming().conversationId).data.memberIds
         && isNonEmptyString(incoming().callerName, 60)
         && (!('callerPhotoURL' in incoming()) || isSafeUrl(incoming().callerPhotoURL, 1000))
         && isNonEmptyString(incoming().calleeName, 60)
         && incoming().kind in ['voice', 'video']
         && incoming().status == 'ringing'
         && incoming().offer is map
+        && incoming().offer.keys().hasAll(['type', 'sdp'])
+        && incoming().offer.keys().hasOnly(['type', 'sdp'])
+        && incoming().offer.type == 'offer'
+        && isNonEmptyString(incoming().offer.sdp, 25000)
         && incoming().createdAt == request.time
-        && incoming().updatedAt == request.time;
+        && incoming().updatedAt == request.time
+        && !isBlockedBetween(incoming().callerId, incoming().calleeId);
       allow update: if isVerified()
         && (existing().callerId == request.auth.uid || existing().calleeId == request.auth.uid)
-        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'answer', 'updatedAt'])
         && incoming().status in ['ringing', 'active', 'ended', 'declined', 'missed']
-        && incoming().updatedAt == request.time;
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          || (existing().calleeId == request.auth.uid
+              && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'answer', 'updatedAt'])
+              && incoming().answer is map
+              && incoming().answer.keys().hasAll(['type', 'sdp'])
+              && incoming().answer.keys().hasOnly(['type', 'sdp'])
+              && incoming().answer.type == 'answer'
+              && isNonEmptyString(incoming().answer.sdp, 25000))
+          || (existing().callerId == request.auth.uid
+              && incoming().diff(existing()).affectedKeys().hasOnly(['offer', 'updatedAt'])
+              && incoming().offer is map
+              && incoming().offer.keys().hasAll(['type', 'sdp'])
+              && incoming().offer.keys().hasOnly(['type', 'sdp'])
+              && incoming().offer.type == 'offer'
+              && isNonEmptyString(incoming().offer.sdp, 25000))
+        );
       allow delete: if isVerified()
         && (existing().callerId == request.auth.uid || existing().calleeId == request.auth.uid);
 
@@ -826,9 +960,13 @@ service cloud.firestore {
           && incoming().keys().hasOnly(['senderId', 'candidate', 'createdAt'])
           && incoming().senderId == request.auth.uid
           && incoming().candidate is map
+          && incoming().candidate.keys().hasOnly(['candidate', 'sdpMid', 'sdpMLineIndex', 'usernameFragment'])
+          && (!('candidate' in incoming().candidate) || isOptionalString(incoming().candidate.candidate, 1500))
           && incoming().createdAt == request.time;
         allow update: if false;
-        allow delete: if false;
+        allow delete: if isVerified()
+          && (get(/databases/$(database)/documents/calls/$(callId)).data.callerId == request.auth.uid
+              || get(/databases/$(database)/documents/calls/$(callId)).data.calleeId == request.auth.uid);
       }
     }
 

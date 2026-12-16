@@ -1,5 +1,4 @@
-import React, { useState } from 'react';
-import { arrayUnion } from 'firebase/firestore';
+import React, { useEffect, useState } from 'react';
 import {
   Ban,
   CalendarHeart,
@@ -18,11 +17,13 @@ import { daysBetween, daysUntilNextOccurrence } from '../../lib/dateUtils';
 import { VIBE_THEMES } from '../../lib/themes';
 import {
   addGroupMember,
+  blockUser,
   deleteConversationForUser,
   removeGroupMember,
+  sendMessage,
   submitUserReport,
+  unblockUser,
   updateConversationSettings,
-  updatePrivateSettings,
 } from '../../lib/vibeService';
 import { Conversation, LoveModeConfig, SpecialDateReminder, UserProfile } from '../../types/vibe';
 import { Avatar } from '../common/Avatar';
@@ -30,6 +31,8 @@ import { Avatar } from '../common/Avatar';
 interface ChatInfoDrawerProps {
   conversation: Conversation;
   otherProfile: UserProfile | null;
+  otherUid?: string;
+  isOtherProfileMissing?: boolean;
   onClose: () => void;
   onDeleted: () => void;
 }
@@ -37,19 +40,30 @@ interface ChatInfoDrawerProps {
 export const ChatInfoDrawer: React.FC<ChatInfoDrawerProps> = ({
   conversation,
   otherProfile,
+  otherUid,
+  isOtherProfileMissing,
   onClose,
   onDeleted,
 }) => {
-  const { profile, friends, profilesCache, notify } = useVibe();
+  const { profile, friends, blockedIds, profilesCache, notify } = useVibe();
 
   const isAdmin = profile ? conversation.adminIds.includes(profile.uid) : false;
+  const resolvedOtherUid =
+    otherUid || conversation.memberIds.find((m) => m !== profile?.uid) || '';
+  const targetBlockUid = resolvedOtherUid || otherProfile?.uid || '';
+  const isBlockedByMe = Boolean(targetBlockUid && blockedIds.includes(targetBlockUid));
+  const otherDisplayName =
+    otherProfile?.displayName?.trim() ||
+    (otherProfile?.username ? `@${otherProfile.username}` : 'Partner');
+  const currentOtherNickname =
+    (resolvedOtherUid ? conversation.loveMode?.nicknames?.[resolvedOtherUid] : '')?.trim() || '';
+  const myAssignedNickname =
+    (profile?.uid ? conversation.loveMode?.nicknames?.[profile.uid] : '')?.trim() || '';
 
   const [groupName, setGroupName] = useState(conversation.name || '');
   const [groupDesc, setGroupDesc] = useState(conversation.description || '');
   const [loveEnabled, setLoveEnabled] = useState(!!conversation.loveMode?.enabled);
-  const [partnerNickname, setPartnerNickname] = useState(
-    conversation.loveMode?.partnerNickname || ''
-  );
+  const [partnerNickname, setPartnerNickname] = useState(currentOtherNickname);
   const [relationshipStart, setRelationshipStart] = useState(
     conversation.loveMode?.relationshipStartDate || ''
   );
@@ -59,25 +73,101 @@ export const ChatInfoDrawer: React.FC<ChatInfoDrawerProps> = ({
   const [specialDates, setSpecialDates] = useState<SpecialDateReminder[]>(
     conversation.loveMode?.specialDates || []
   );
+  const [savingLoveMode, setSavingLoveMode] = useState(false);
   const [newReminderTitle, setNewReminderTitle] = useState('');
   const [newReminderDate, setNewReminderDate] = useState('');
   const [reportReason, setReportReason] = useState('');
   const [showReportBox, setShowReportBox] = useState(false);
+  const [confirmBlockAction, setConfirmBlockAction] = useState<'block' | 'unblock' | null>(null);
+  const [processingBlock, setProcessingBlock] = useState(false);
 
-  const saveLoveMode = async (overrides?: Partial<LoveModeConfig>) => {
-    const config: LoveModeConfig = {
-      enabled: overrides?.enabled ?? loveEnabled,
-      partnerNickname: (overrides?.partnerNickname ?? partnerNickname).trim().slice(0, 40),
-      myNickname: conversation.loveMode?.myNickname || '',
-      relationshipStartDate: overrides?.relationshipStartDate ?? relationshipStart,
-      anniversaryDate: overrides?.anniversaryDate ?? anniversaryDate,
-      specialDates: (overrides?.specialDates ?? specialDates).slice(0, 20),
-    };
-    await updateConversationSettings(conversation.id, {
-      loveMode: config,
-      themeId: config.enabled ? 'love' : conversation.themeId === 'love' ? '' : conversation.themeId,
-    });
-    notify(config.enabled ? 'Love Mode updated' : 'Love Mode turned off', config.enabled ? 'love' : 'info');
+  useEffect(() => {
+    setLoveEnabled(!!conversation.loveMode?.enabled);
+    setPartnerNickname(currentOtherNickname);
+    setRelationshipStart(conversation.loveMode?.relationshipStartDate || '');
+    setAnniversaryDate(conversation.loveMode?.anniversaryDate || '');
+    setSpecialDates(conversation.loveMode?.specialDates || []);
+  }, [
+    conversation.id,
+    conversation.loveMode?.enabled,
+    currentOtherNickname,
+    conversation.loveMode?.relationshipStartDate,
+    conversation.loveMode?.anniversaryDate,
+    conversation.loveMode?.specialDates,
+  ]);
+
+  const saveLoveMode = async (
+    overrides?: Partial<LoveModeConfig> & { partnerNicknameOverride?: string }
+  ) => {
+    if (savingLoveMode) return;
+    setSavingLoveMode(true);
+    try {
+      const nextPartnerNick = (
+        overrides?.partnerNicknameOverride !== undefined
+          ? overrides.partnerNicknameOverride
+          : partnerNickname
+      )
+        .trim()
+        .slice(0, 40);
+
+      const nextNicknames: Record<string, string> = {
+        ...(conversation.loveMode?.nicknames || {}),
+      };
+      if (resolvedOtherUid) {
+        if (nextPartnerNick) {
+          nextNicknames[resolvedOtherUid] = nextPartnerNick;
+        } else {
+          delete nextNicknames[resolvedOtherUid];
+        }
+      }
+
+      const config: LoveModeConfig = {
+        enabled: overrides?.enabled ?? loveEnabled,
+        nicknames: nextNicknames,
+        partnerNickname: '',
+        myNickname: '',
+        relationshipStartDate: overrides?.relationshipStartDate ?? relationshipStart,
+        anniversaryDate: overrides?.anniversaryDate ?? anniversaryDate,
+        specialDates: (overrides?.specialDates ?? specialDates).slice(0, 20),
+      };
+
+      await updateConversationSettings(conversation.id, {
+        loveMode: config,
+        themeId: config.enabled
+          ? 'love'
+          : conversation.themeId === 'love'
+            ? ''
+            : conversation.themeId,
+      });
+
+      const nicknameChanged =
+        Boolean(resolvedOtherUid) &&
+        config.enabled &&
+        nextPartnerNick !== currentOtherNickname;
+
+      if (nicknameChanged && profile) {
+        const actorName =
+          profile.displayName?.trim() ||
+          (profile.username ? `@${profile.username}` : 'Someone');
+        const noteText = nextPartnerNick
+          ? `${actorName} changed ${otherDisplayName}'s nickname to "${nextPartnerNick}"`
+          : `${actorName} cleared ${otherDisplayName}'s nickname`;
+        await sendMessage({
+          conversation,
+          senderId: profile.uid,
+          senderName: actorName,
+          type: 'system',
+          text: noteText,
+        });
+      }
+
+      notify(
+        config.enabled ? 'Love Mode updated' : 'Love Mode turned off',
+        config.enabled ? 'love' : 'info'
+      );
+    } finally {
+      setSavingLoveMode(false);
+    }
   };
 
   const addSpecialDate = async () => {
@@ -96,14 +186,28 @@ export const ChatInfoDrawer: React.FC<ChatInfoDrawerProps> = ({
     await saveLoveMode({ specialDates: next });
   };
 
-  const handleBlockUser = async () => {
-    if (!profile || !otherProfile) return;
-    await updatePrivateSettings(profile.uid, {
-      blockedUserIds: arrayUnion(otherProfile.uid) as unknown as string[],
-    });
-    notify(`Blocked @${otherProfile.username}`);
-    onClose();
-    onDeleted();
+  const handleConfirmBlockAction = async () => {
+    if (!profile || !targetBlockUid || !confirmBlockAction || processingBlock) return;
+    setProcessingBlock(true);
+    try {
+      const label = otherProfile?.username
+        ? `@${otherProfile.username}`
+        : otherDisplayName || 'this contact';
+      if (confirmBlockAction === 'block') {
+        await blockUser(profile.uid, targetBlockUid);
+        notify(`Blocked ${label}. Existing chat history is preserved.`);
+        setConfirmBlockAction(null);
+        onClose();
+      } else {
+        await unblockUser(profile.uid, targetBlockUid);
+        notify(`Unblocked ${label}`, 'success');
+        setConfirmBlockAction(null);
+      }
+    } catch {
+      notify('Could not update block setting. Please try again.', 'error');
+    } finally {
+      setProcessingBlock(false);
+    }
   };
 
   const handleSubmitReport = async () => {
@@ -121,7 +225,7 @@ export const ChatInfoDrawer: React.FC<ChatInfoDrawerProps> = ({
 
   const friendsNotInGroup = friends
     .map((f) => (f.userA === profile?.uid ? f.userB : f.userA))
-    .filter((id) => !conversation.memberIds.includes(id))
+    .filter((id) => !conversation.memberIds.includes(id) && !blockedIds.includes(id))
     .map((id) => profilesCache[id])
     .filter((p): p is UserProfile => !!p);
 
@@ -166,14 +270,22 @@ export const ChatInfoDrawer: React.FC<ChatInfoDrawerProps> = ({
                 ? conversation.name
                 : conversation.type === 'self'
                   ? 'Notes to Self'
-                  : otherProfile?.displayName}
+                  : otherProfile?.displayName ||
+                    (otherProfile?.username ? `@${otherProfile.username}` : '') ||
+                    (isOtherProfileMissing ? 'Account unavailable' : 'Direct Chat')}
             </h4>
-            {otherProfile && (
+            {otherProfile ? (
               <p className="text-xs text-[var(--vibe-text-muted)]">
                 @{otherProfile.username}
                 {otherProfile.bio ? ` · ${otherProfile.bio}` : ''}
               </p>
-            )}
+            ) : conversation.type === 'direct' ? (
+              <p className="text-xs text-[var(--vibe-text-muted)] mt-1 max-w-xs leading-relaxed">
+                {isOtherProfileMissing
+                  ? `Contact profile${otherUid ? ` (${otherUid.slice(0, 8)}…)` : ''} is currently unavailable. Your chat history remains preserved.`
+                  : 'Syncing contact profile...'}
+              </p>
+            ) : null}
           </div>
 
           {/* Per-Chat Theme Picker */}
@@ -259,15 +371,25 @@ export const ChatInfoDrawer: React.FC<ChatInfoDrawerProps> = ({
                   )}
 
                   <div>
-                    <label className="block text-xs font-medium mb-1">Partner nickname</label>
+                    <label className="block text-xs font-medium mb-1">
+                      Nickname for {otherDisplayName}
+                    </label>
                     <input
                       type="text"
                       value={partnerNickname}
                       onChange={(e) => setPartnerNickname(e.target.value)}
-                      placeholder="e.g. My Favorite Person"
+                      placeholder={`e.g. Nickname for ${otherDisplayName}`}
                       maxLength={40}
                       className="w-full h-10 px-3 rounded-xl bg-[var(--vibe-surface)] border border-[var(--vibe-border)] text-xs"
                     />
+                    <p className="text-[11px] text-[var(--vibe-text-muted)] mt-1 leading-relaxed">
+                      Changes {otherDisplayName}&apos;s nickname only — your own display name stays unchanged.
+                    </p>
+                    {myAssignedNickname && (
+                      <p className="mt-1.5 text-[11px] px-2.5 py-1.5 rounded-xl bg-white/70 dark:bg-black/25 text-rose-600 dark:text-rose-300 font-medium">
+                        {otherDisplayName} calls you &ldquo;{myAssignedNickname}&rdquo;
+                      </p>
+                    )}
                   </div>
 
                   <div className="grid grid-cols-2 gap-2.5">
@@ -292,10 +414,11 @@ export const ChatInfoDrawer: React.FC<ChatInfoDrawerProps> = ({
                   </div>
 
                   <button
+                    disabled={savingLoveMode}
                     onClick={() => void saveLoveMode()}
-                    className="w-full py-2 rounded-xl text-xs font-semibold bg-rose-600 text-white hover:bg-rose-700 transition cursor-pointer"
+                    className="w-full py-2 rounded-xl text-xs font-semibold bg-rose-600 text-white hover:bg-rose-700 disabled:opacity-60 transition cursor-pointer"
                   >
-                    Save Love Mode Settings
+                    {savingLoveMode ? 'Saving...' : 'Save Love Mode Settings'}
                   </button>
 
                   {/* Special Date Reminders */}
@@ -506,15 +629,23 @@ export const ChatInfoDrawer: React.FC<ChatInfoDrawerProps> = ({
           {/* Privacy & Safety Actions */}
           {conversation.type !== 'self' && (
             <section className="pt-4 border-t border-[var(--vibe-border)] space-y-2">
+              {conversation.type === 'direct' && targetBlockUid && (
+                <button
+                  onClick={() => setConfirmBlockAction(isBlockedByMe ? 'unblock' : 'block')}
+                  className={`w-full h-11 px-4 rounded-xl border text-xs font-semibold flex items-center gap-2.5 cursor-pointer ${
+                    isBlockedByMe
+                      ? 'border-[var(--vibe-accent)]/40 bg-[var(--vibe-accent-soft)] text-[var(--vibe-accent)]'
+                      : 'border-[var(--vibe-border)] hover:bg-rose-500/10 text-rose-500'
+                  }`}
+                >
+                  <Ban className="w-4 h-4" />
+                  {isBlockedByMe
+                    ? `Unblock ${otherProfile?.username ? `@${otherProfile.username}` : otherDisplayName}`
+                    : `Block ${otherProfile?.username ? `@${otherProfile.username}` : otherDisplayName}`}
+                </button>
+              )}
               {otherProfile && (
                 <>
-                  <button
-                    onClick={handleBlockUser}
-                    className="w-full h-11 px-4 rounded-xl border border-[var(--vibe-border)] hover:bg-rose-500/10 text-rose-500 text-xs font-semibold flex items-center gap-2.5 cursor-pointer"
-                  >
-                    <Ban className="w-4 h-4" />
-                    Block @{otherProfile.username}
-                  </button>
                   <button
                     onClick={() => setShowReportBox((s) => !s)}
                     className="w-full h-11 px-4 rounded-xl border border-[var(--vibe-border)] hover:bg-[var(--vibe-surface-elevated)] text-xs font-semibold flex items-center gap-2.5 cursor-pointer"
@@ -558,6 +689,64 @@ export const ChatInfoDrawer: React.FC<ChatInfoDrawerProps> = ({
             </section>
           )}
         </div>
+
+        {/* Block / Unblock Confirmation Dialog */}
+        {confirmBlockAction && (
+          <div
+            onClick={() => !processingBlock && setConfirmBlockAction(null)}
+            className="fixed inset-0 z-[60] flex items-center justify-center bg-black/55 backdrop-blur-xs p-4"
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-sm rounded-3xl bg-[var(--vibe-surface)] border border-[var(--vibe-border)] p-5 shadow-2xl space-y-3"
+            >
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-2xl bg-rose-500/12 text-rose-500 flex items-center justify-center shrink-0">
+                  <Ban className="w-4 h-4" />
+                </div>
+                <h4 className="text-base font-bold font-display">
+                  {confirmBlockAction === 'block'
+                    ? `Block ${otherProfile?.username ? `@${otherProfile.username}` : otherDisplayName}?`
+                    : `Unblock ${otherProfile?.username ? `@${otherProfile.username}` : otherDisplayName}?`}
+                </h4>
+              </div>
+              <p className="text-xs text-[var(--vibe-text-muted)] leading-relaxed">
+                {confirmBlockAction === 'block'
+                  ? 'They will not be able to send you messages, calls, friend requests, or notifications. Your existing chat history will remain preserved.'
+                  : 'They will once again be able to message and call you on VIBE.'}
+              </p>
+              <div className="flex items-center justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  disabled={processingBlock}
+                  onClick={() => setConfirmBlockAction(null)}
+                  className="h-10 px-4 rounded-xl border border-[var(--vibe-border)] text-xs font-semibold hover:bg-[var(--vibe-surface-elevated)] cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={processingBlock}
+                  onClick={() => void handleConfirmBlockAction()}
+                  className={`h-10 px-4 rounded-xl text-xs font-semibold text-white cursor-pointer disabled:opacity-60 ${
+                    confirmBlockAction === 'block' ? 'bg-rose-600 hover:bg-rose-700' : ''
+                  }`}
+                  style={
+                    confirmBlockAction === 'unblock'
+                      ? { backgroundColor: 'var(--vibe-accent)', color: 'var(--vibe-accent-text)' }
+                      : undefined
+                  }
+                >
+                  {processingBlock
+                    ? 'Updating...'
+                    : confirmBlockAction === 'block'
+                      ? 'Block User'
+                      : 'Unblock User'}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );

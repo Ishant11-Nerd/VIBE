@@ -11,7 +11,7 @@ interface NewGroupModalProps {
 }
 
 export const NewGroupModal: React.FC<NewGroupModalProps> = ({ onClose, onCreated }) => {
-  const { profile, friends, profilesCache, notify } = useVibe();
+  const { profile, friends, blockedIds, profilesCache, notify } = useVibe();
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
   const [selectedUids, setSelectedUids] = useState<string[]>([]);
@@ -19,7 +19,7 @@ export const NewGroupModal: React.FC<NewGroupModalProps> = ({ onClose, onCreated
 
   const friendProfiles = friends
     .map((f) => profilesCache[f.userA === profile?.uid ? f.userB : f.userA])
-    .filter((p): p is UserProfile => !!p);
+    .filter((p): p is UserProfile => !!p && !blockedIds.includes(p.uid));
 
   const toggleMember = (uid: string) => {
     setSelectedUids((prev) =>

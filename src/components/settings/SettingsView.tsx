@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { arrayRemove } from 'firebase/firestore';
+import { updateProfile } from 'firebase/auth';
 import {
   Ban,
   Bell,
@@ -15,13 +15,18 @@ import {
   Shield,
   Sparkles,
   Sun,
+  Trash2,
   User as UserIcon,
   Volume2,
 } from 'lucide-react';
 import { useVibe } from '../../context/VibeContext';
 import { AppUpdaterState } from '../../hooks/useAppUpdater';
-import { firebaseProjectConfig } from '../../lib/firebase';
-import { compressImage, playNotificationChime, uploadMediaToStorage } from '../../lib/media';
+import { auth, firebaseProjectConfig } from '../../lib/firebase';
+import {
+  deleteAvatarMediaIfOwned,
+  playNotificationChime,
+  uploadMediaToStorage,
+} from '../../lib/media';
 import {
   AppNotificationStatus,
   getNotificationStatus,
@@ -29,9 +34,10 @@ import {
   sendAppNotification,
 } from '../../lib/notifications';
 import { FONT_OPTIONS, FONT_SIZE_OPTIONS, VIBE_THEMES } from '../../lib/themes';
-import { updatePrivateSettings, updateUserProfileFields } from '../../lib/vibeService';
+import { unblockUser, updatePrivateSettings, updateUserProfileFields } from '../../lib/vibeService';
 import { ColorMode } from '../../types/vibe';
 import { Avatar } from '../common/Avatar';
+import { AvatarCropModal } from '../common/AvatarCropModal';
 import { PWAInstallButton } from '../common/PWAInstallButton';
 import { useVibeLogoId, VIBE_LOGOS, VibeLogoId, VibeMark } from '../common/VibeLogo';
 import { ThemeStoreView } from '../themes/ThemeStoreView';
@@ -43,15 +49,28 @@ interface SettingsViewProps {
 }
 
 export const SettingsView: React.FC<SettingsViewProps> = ({ onSubViewChange, updater }) => {
-  const { profile, settings, profilesCache, colorMode, setColorMode, logout, notify } = useVibe();
+  const {
+    profile,
+    settings,
+    blockedIds,
+    profilesCache,
+    ensureProfilesLoaded,
+    colorMode,
+    setColorMode,
+    logout,
+    notify,
+  } = useVibe();
 
   const [displayName, setDisplayName] = useState(profile?.displayName || '');
   const [bio, setBio] = useState(profile?.bio || '');
   const [savingProfile, setSavingProfile] = useState(false);
   const [uploadingAvatar, setUploadingAvatar] = useState(false);
+  const [cropFile, setCropFile] = useState<File | null>(null);
   const [notifPerm, setNotifPerm] = useState<AppNotificationStatus>(() => getNotificationStatus());
   const [activeLogoId, setActiveLogoId] = useVibeLogoId();
   const [subView, setSubView] = useState<'root' | 'themes'>('root');
+  const [confirmUnblockUid, setConfirmUnblockUid] = useState<string | null>(null);
+  const [unblockingUid, setUnblockingUid] = useState(false);
 
   useEffect(() => {
     onSubViewChange?.(subView !== 'root');
@@ -79,6 +98,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onSubViewChange, upd
     };
   }, []);
 
+  useEffect(() => {
+    if (blockedIds.length > 0) {
+      void ensureProfilesLoaded(blockedIds);
+    }
+  }, [blockedIds, ensureProfilesLoaded]);
+
   if (!profile) return null;
 
   const handleSaveProfile = async (e: React.FormEvent) => {
@@ -97,26 +122,60 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onSubViewChange, upd
     }
   };
 
-  const handleAvatarChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleAvatarSelected = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
+    if (!file.type.startsWith('image/') && !/\.(jpe?g|png|webp|gif|heic|heif|avif|bmp)$/i.test(file.name)) {
+      notify('Please choose an image file for your profile picture.', 'error');
+      return;
+    }
+    setCropFile(file);
+  };
+
+  const handleConfirmCroppedAvatar = async (croppedBlob: Blob) => {
+    const previousUrl = profile.photoURL;
     setUploadingAvatar(true);
     try {
-      const compressed = await compressImage(file, 512, 0.85);
       const url = await uploadMediaToStorage(
-        compressed,
+        croppedBlob,
         `avatars/${profile.uid}/avatar_${Date.now()}.jpg`,
         'image/jpeg'
       );
       await updateUserProfileFields(profile.uid, { photoURL: url });
+      if (auth.currentUser) {
+        await updateProfile(auth.currentUser, { photoURL: url.startsWith('https://') ? url : '' }).catch(() => {});
+      }
+      if (previousUrl && previousUrl !== url) {
+        void deleteAvatarMediaIfOwned(previousUrl, profile.uid);
+      }
+      setCropFile(null);
       notify('Profile photo updated', 'success');
     } catch (err) {
       notify(
         err instanceof Error && err.message ? err.message : 'Photo upload failed. Please try another image.',
         'error'
       );
+      throw err;
     } finally {
-      e.target.value = '';
+      setUploadingAvatar(false);
+    }
+  };
+
+  const handleRemoveAvatar = async () => {
+    if (!profile.photoURL || uploadingAvatar) return;
+    const previousUrl = profile.photoURL;
+    setUploadingAvatar(true);
+    try {
+      await updateUserProfileFields(profile.uid, { photoURL: '' });
+      if (auth.currentUser) {
+        await updateProfile(auth.currentUser, { photoURL: '' }).catch(() => {});
+      }
+      void deleteAvatarMediaIfOwned(previousUrl, profile.uid);
+      notify('Profile photo removed', 'success');
+    } catch {
+      notify('Could not remove profile photo.', 'error');
+    } finally {
       setUploadingAvatar(false);
     }
   };
@@ -161,7 +220,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onSubViewChange, upd
     }
   };
 
-  const blockedIds = settings?.blockedUserIds || [];
   const activeThemeName =
     VIBE_THEMES.find((t) => t.id === (settings?.activeThemeId || 'default'))?.name || 'Default';
   const activeFontLabel =
@@ -192,7 +250,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onSubViewChange, upd
           <span>Profile & Account</span>
         </div>
 
-        <div className="flex items-center gap-4">
+        <div className="flex flex-wrap items-center gap-4">
           <div className="relative">
             <Avatar src={profile.photoURL} name={profile.displayName} size="xl" />
             <label
@@ -205,21 +263,55 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onSubViewChange, upd
                 type="file"
                 accept="image/*"
                 className="hidden"
-                onChange={handleAvatarChange}
+                onChange={handleAvatarSelected}
                 disabled={uploadingAvatar}
               />
             </label>
           </div>
-          <div className="min-w-0">
-            <p className="text-base font-bold truncate">{profile.displayName}</p>
-            <p className="text-xs text-[var(--vibe-text-muted)]">@{profile.username}</p>
-            {settings?.email && (
-              <p className="text-xs text-[var(--vibe-text-muted)] mt-0.5 truncate">
-                {settings.email}
-              </p>
-            )}
+          <div className="min-w-0 flex-1 space-y-1.5">
+            <div>
+              <p className="text-base font-bold truncate">{profile.displayName}</p>
+              <p className="text-xs text-[var(--vibe-text-muted)]">@{profile.username}</p>
+              {settings?.email && (
+                <p className="text-xs text-[var(--vibe-text-muted)] mt-0.5 truncate">
+                  {settings.email}
+                </p>
+              )}
+            </div>
+            <div className="flex flex-wrap items-center gap-2 pt-0.5">
+              <label className="inline-flex items-center gap-1.5 h-8 px-3 rounded-xl border border-[var(--vibe-border)] bg-[var(--vibe-app-bg)] hover:bg-[var(--vibe-surface-elevated)] text-xs font-semibold transition cursor-pointer">
+                <Camera className="w-3.5 h-3.5" />
+                <span>{profile.photoURL ? 'Change photo' : 'Upload photo'}</span>
+                <input
+                  type="file"
+                  accept="image/*"
+                  className="hidden"
+                  onChange={handleAvatarSelected}
+                  disabled={uploadingAvatar}
+                />
+              </label>
+              {profile.photoURL && (
+                <button
+                  type="button"
+                  onClick={() => void handleRemoveAvatar()}
+                  disabled={uploadingAvatar}
+                  className="inline-flex items-center gap-1.5 h-8 px-3 rounded-xl border border-rose-500/25 bg-rose-500/10 text-rose-600 dark:text-rose-400 hover:bg-rose-500/18 text-xs font-semibold transition cursor-pointer disabled:opacity-50"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Remove photo</span>
+                </button>
+              )}
+            </div>
           </div>
         </div>
+
+        {cropFile && (
+          <AvatarCropModal
+            file={cropFile}
+            onCancel={() => setCropFile(null)}
+            onConfirm={handleConfirmCroppedAvatar}
+          />
+        )}
 
         <form onSubmit={handleSaveProfile} className="space-y-3">
           <div className="grid sm:grid-cols-2 gap-3">
@@ -585,17 +677,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onSubViewChange, upd
                   key={bUid}
                   className="flex items-center justify-between p-3 rounded-2xl bg-[var(--vibe-app-bg)]"
                 >
-                  <span className="text-xs font-semibold">
-                    {p ? `${p.displayName} (@${p.username})` : bUid}
-                  </span>
+                  <div className="min-w-0">
+                    <p className="text-xs font-semibold truncate">
+                      {p ? `${p.displayName} (@${p.username})` : `User (${bUid.slice(0, 8)}…)`}
+                    </p>
+                  </div>
                   <button
-                    onClick={async () => {
-                      await updatePrivateSettings(profile.uid, {
-                        blockedUserIds: arrayRemove(bUid) as unknown as string[],
-                      });
-                      notify('User unblocked');
-                    }}
-                    className="text-xs font-semibold hover:underline cursor-pointer"
+                    onClick={() => setConfirmUnblockUid(bUid)}
+                    className="text-xs font-semibold hover:underline cursor-pointer shrink-0 ml-3"
                     style={{ color: 'var(--vibe-accent)' }}
                   >
                     Unblock
@@ -606,6 +695,55 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onSubViewChange, upd
           </div>
         )}
       </section>
+
+      {confirmUnblockUid && (
+        <div
+          onClick={() => !unblockingUid && setConfirmUnblockUid(null)}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 backdrop-blur-xs p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-sm rounded-3xl bg-[var(--vibe-surface)] border border-[var(--vibe-border)] p-5 shadow-2xl space-y-3"
+          >
+            <h4 className="text-base font-bold font-display">Unblock User?</h4>
+            <p className="text-xs text-[var(--vibe-text-muted)] leading-relaxed">
+              {profilesCache[confirmUnblockUid]
+                ? `Allow ${profilesCache[confirmUnblockUid].displayName} (@${profilesCache[confirmUnblockUid].username}) to send you messages, calls, and friend requests again?`
+                : 'Allow this user to send you messages, calls, and friend requests again?'}
+            </p>
+            <div className="flex items-center justify-end gap-2 pt-2">
+              <button
+                type="button"
+                disabled={unblockingUid}
+                onClick={() => setConfirmUnblockUid(null)}
+                className="h-10 px-4 rounded-xl border border-[var(--vibe-border)] text-xs font-semibold hover:bg-[var(--vibe-surface-elevated)] cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={unblockingUid}
+                onClick={async () => {
+                  setUnblockingUid(true);
+                  try {
+                    await unblockUser(profile.uid, confirmUnblockUid);
+                    notify('User unblocked', 'success');
+                    setConfirmUnblockUid(null);
+                  } catch {
+                    notify('Could not unblock user.', 'error');
+                  } finally {
+                    setUnblockingUid(false);
+                  }
+                }}
+                className="h-10 px-4 rounded-xl text-xs font-semibold cursor-pointer disabled:opacity-60"
+                style={{ backgroundColor: 'var(--vibe-accent)', color: 'var(--vibe-accent-text)' }}
+              >
+                {unblockingUid ? 'Unblocking...' : 'Confirm Unblock'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Application Updates */}
       {updater && <ApplicationUpdatesSection updater={updater} />}

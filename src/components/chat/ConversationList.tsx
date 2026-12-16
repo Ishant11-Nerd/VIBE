@@ -14,7 +14,7 @@ import {
 } from 'lucide-react';
 import { useVibe } from '../../context/VibeContext';
 import { formatConversationTime, isUserActuallyOnline } from '../../lib/dateUtils';
-import { deleteConversationForUser, updateMemberPreferences } from '../../lib/vibeService';
+import { deleteConversationForUser, getConversationLoveNickname, parseDirectPeerUidFromConvId, updateMemberPreferences } from '../../lib/vibeService';
 import { Conversation, DailyStatus } from '../../types/vibe';
 import { Avatar } from '../common/Avatar';
 import { VibeMark } from '../common/VibeLogo';
@@ -42,9 +42,11 @@ export const ConversationList: React.FC<ConversationListProps> = ({
   const {
     profile,
     settings,
+    blockedIds,
     conversations,
     memberStates,
     profilesCache,
+    missingProfileUids,
     presenceNow,
     statuses,
     seenStatusIds,
@@ -57,7 +59,6 @@ export const ConversationList: React.FC<ConversationListProps> = ({
   const [filter, setFilter] = useState<FilterMode>('all');
   const [actionConv, setActionConv] = useState<Conversation | null>(null);
 
-  const blockedIds = settings?.blockedUserIds || [];
   const homeEffectsEnabled = settings?.homeEffectsEnabled !== false;
   const decorMeta = THEME_DECOR_META[activeThemeId] || THEME_DECOR_META.default;
   const hour = new Date().getHours();
@@ -83,15 +84,26 @@ export const ConversationList: React.FC<ConversationListProps> = ({
         otherUid: null,
       };
     }
-    const otherUid = conv.memberIds.find((m) => m !== profile?.uid) || '';
-    const other = profilesCache[otherUid];
-    const nickname = conv.loveMode?.enabled ? conv.loveMode.partnerNickname : '';
+    const otherUid =
+      conv.memberIds.find((m) => m !== profile?.uid) ||
+      parseDirectPeerUidFromConvId(conv.id, profile?.uid) ||
+      '';
+    const other = otherUid ? profilesCache[otherUid] : undefined;
+    const isMissingProfile = Boolean(otherUid && missingProfileUids[otherUid] && !other);
+    const isBlocked = Boolean(otherUid && blockedIds.includes(otherUid));
+    const nickname = getConversationLoveNickname(conv, otherUid);
     return {
-      title: nickname || other?.displayName || conv.name || 'VIBE Friend',
+      title:
+        nickname ||
+        other?.displayName?.trim() ||
+        (other?.username ? `@${other.username}` : '') ||
+        conv.name?.trim() ||
+        (isMissingProfile ? 'Account unavailable' : 'Loading contact...'),
       avatar: other?.photoURL || '',
-      isOnline: isUserActuallyOnline(other, presenceNow),
+      isOnline: isBlocked ? false : isUserActuallyOnline(other, presenceNow),
       kind: 'user' as const,
       otherUid,
+      isBlocked,
     };
   };
 
@@ -114,7 +126,6 @@ export const ConversationList: React.FC<ConversationListProps> = ({
         const archived = !!meta?.archived;
         const pinned = !!meta?.pinned;
         const disp = getConversationDisplay(conv);
-        if (disp.otherUid && blockedIds.includes(disp.otherUid)) return false;
 
         if (filter === 'archived') {
           if (!archived) return false;
@@ -140,7 +151,7 @@ export const ConversationList: React.FC<ConversationListProps> = ({
         const bTime = b.lastMessageAt?.toMillis?.() || 0;
         return bTime - aTime;
       });
-  }, [conversations, memberStates, profilesCache, search, filter, blockedIds]);
+  }, [conversations, memberStates, profilesCache, missingProfileUids, profile?.uid, search, filter, blockedIds]);
 
   const actionMeta = actionConv ? memberStates[actionConv.id] : undefined;
 
@@ -244,7 +255,15 @@ export const ConversationList: React.FC<ConversationListProps> = ({
                       className="p-[2px] rounded-full"
                       style={{ backgroundColor: 'var(--vibe-header-bg)' }}
                     >
-                      <Avatar src={st.authorPhotoURL} name={st.authorName} size="md" />
+                      <Avatar
+                        src={
+                          profilesCache[st.authorId] !== undefined
+                            ? profilesCache[st.authorId].photoURL
+                            : st.authorPhotoURL
+                        }
+                        name={profilesCache[st.authorId]?.displayName || st.authorName}
+                        size="md"
+                      />
                     </div>
                   </div>
                   <span className="w-full text-[11px] font-medium leading-[1.2] text-center line-clamp-2 break-words">
@@ -313,7 +332,8 @@ export const ConversationList: React.FC<ConversationListProps> = ({
             const disp = getConversationDisplay(conv);
             const meta = memberStates[conv.id];
             const isSelected = selectedId === conv.id;
-            const unread = meta?.unreadCount || 0;
+            const isBlocked = Boolean((disp as { isBlocked?: boolean }).isBlocked);
+            const unread = isBlocked ? 0 : meta?.unreadCount || 0;
             const isLove = conv.loveMode?.enabled || conv.themeId === 'love';
 
             return (
@@ -335,7 +355,7 @@ export const ConversationList: React.FC<ConversationListProps> = ({
                     name={disp.title}
                     size="md"
                     isOnline={disp.isOnline}
-                    showOnlineDot={disp.kind === 'user'}
+                    showOnlineDot={disp.kind === 'user' && !isBlocked}
                     kind={disp.kind}
                   />
 
@@ -343,7 +363,12 @@ export const ConversationList: React.FC<ConversationListProps> = ({
                     <div className="flex items-center justify-between gap-2">
                       <div className="flex items-center gap-1.5 min-w-0">
                         <span className="text-sm font-semibold truncate">{disp.title}</span>
-                        {isLove && (
+                        {isBlocked && (
+                          <span className="px-1.5 py-0.5 rounded-md bg-rose-500/15 text-rose-500 text-[10px] font-bold shrink-0">
+                            Blocked
+                          </span>
+                        )}
+                        {isLove && !isBlocked && (
                           <Heart className="w-3.5 h-3.5 text-rose-500 fill-rose-500 shrink-0" />
                         )}
                         {conv.type === 'self' && (
@@ -357,8 +382,14 @@ export const ConversationList: React.FC<ConversationListProps> = ({
 
                     <div className="flex items-center justify-between gap-2 mt-0.5">
                       <p className="text-xs text-[var(--vibe-text-muted)] truncate">
-                        {conv.lastMessageSenderId === profile?.uid ? 'You: ' : ''}
-                        {conv.lastMessageText || 'Say hello'}
+                        {isBlocked
+                          ? 'Blocked · Chat history preserved'
+                          : `${
+                              conv.lastMessageSenderId === profile?.uid &&
+                              conv.lastMessageType !== 'system'
+                                ? 'You: '
+                                : ''
+                            }${conv.lastMessageText || 'Say hello'}`}
                       </p>
                       <div className="flex items-center gap-1.5 shrink-0">
                         {meta?.muted && <BellOff className="w-3 h-3 text-[var(--vibe-text-muted)]" />}

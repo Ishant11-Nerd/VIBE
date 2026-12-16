@@ -448,6 +448,99 @@
   }
 
   /* --------------------------------------------------------------------------
+     Invite Link Landing & App Deep-Link Fallback (?invite=username)
+     -------------------------------------------------------------------------- */
+  function parseInviteHandleFromLocation() {
+    try {
+      const searchParams = new URLSearchParams(window.location.search);
+      let raw = searchParams.get('invite') || searchParams.get('u') || '';
+
+      if (!raw && window.location.hash) {
+        const hashParams = new URLSearchParams(window.location.hash.replace(/^#/, ''));
+        raw = hashParams.get('invite') || hashParams.get('u') || '';
+      }
+
+      if (!raw) {
+        const match = window.location.pathname.match(/\/invite\/([a-zA-Z0-9_@.-]+)/i);
+        if (match && match[1]) raw = match[1];
+      }
+
+      const clean = String(raw)
+        .trim()
+        .toLowerCase()
+        .replace(/^@+/, '')
+        .replace(/[^a-z0-9_]/g, '');
+      return /^[a-z0-9_]{3,24}$/.test(clean) ? clean : '';
+    } catch {
+      return '';
+    }
+  }
+
+  function initInviteLanding() {
+    const card = document.getElementById('invite-landing-card');
+    const handleDisplay = document.getElementById('invite-handle-display');
+    const inlineCode = document.getElementById('invite-code-inline');
+    const openAppBtn = document.getElementById('invite-open-app-btn');
+    const copyCodeBtn = document.getElementById('invite-copy-code-btn');
+    const dismissBtn = document.getElementById('invite-dismiss-btn');
+
+    if (!card || !handleDisplay || !openAppBtn || !copyCodeBtn) return;
+
+    const handle = parseInviteHandleFromLocation();
+    if (!handle) return;
+
+    const atHandle = '@' + handle;
+    handleDisplay.textContent = atHandle;
+    if (inlineCode) inlineCode.textContent = atHandle;
+
+    const isAndroid = /Android/i.test(navigator.userAgent || '');
+    const customSchemeUrl = 'com.vibe.messaging://invite/' + encodeURIComponent(handle);
+    const androidIntentUrl =
+      'intent://invite/' +
+      encodeURIComponent(handle) +
+      '#Intent;scheme=com.vibe.messaging;package=com.vibe.messaging;S.browser_fallback_url=' +
+      encodeURIComponent(window.location.href) +
+      ';end';
+
+    openAppBtn.setAttribute('href', isAndroid ? androidIntentUrl : customSchemeUrl);
+    card.removeAttribute('hidden');
+
+    copyCodeBtn.addEventListener('click', function () {
+      const labelSpan = copyCodeBtn.querySelector('span');
+      const doneText = 'Copied ' + atHandle;
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        navigator.clipboard
+          .writeText(atHandle)
+          .then(function () {
+            if (labelSpan) labelSpan.textContent = doneText;
+            window.setTimeout(function () {
+              if (labelSpan) labelSpan.textContent = 'Copy Invite Code';
+            }, 2200);
+          })
+          .catch(function () {
+            if (labelSpan) labelSpan.textContent = 'Code: ' + atHandle;
+          });
+      } else if (labelSpan) {
+        labelSpan.textContent = 'Code: ' + atHandle;
+      }
+    });
+
+    if (dismissBtn) {
+      dismissBtn.addEventListener('click', function () {
+        card.setAttribute('hidden', '');
+        try {
+          const url = new URL(window.location.href);
+          url.searchParams.delete('invite');
+          url.searchParams.delete('u');
+          window.history.replaceState({}, '', url.toString());
+        } catch {
+          // ignore
+        }
+      });
+    }
+  }
+
+  /* --------------------------------------------------------------------------
      Boot
      -------------------------------------------------------------------------- */
   function boot() {
@@ -456,6 +549,7 @@
     initShowcase();
     initLightbox();
     initFaq();
+    initInviteLanding();
     syncLatestRelease();
   }
 

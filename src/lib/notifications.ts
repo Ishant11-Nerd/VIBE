@@ -4,6 +4,14 @@ interface NativeNotificationBridge {
   getNotificationPermissionStatus?: () => string;
   requestNotificationPermission?: () => void;
   showLocalNotification?: (title: string, body: string, channelType: string) => void;
+  showConversationNotification?: (
+    title: string,
+    body: string,
+    channelType: string,
+    conversationId: string,
+    tag: string
+  ) => void;
+  consumePendingConversationId?: () => string;
   showIncomingCallNotification?: (
     callId: string,
     callerName: string,
@@ -79,22 +87,44 @@ export async function requestAppNotificationPermission(): Promise<AppNotificatio
   }
 }
 
+export function consumePendingNotificationConversationId(): string {
+  const androidBridge = getAndroidBridge();
+  if (androidBridge && typeof androidBridge.consumePendingConversationId === 'function') {
+    try {
+      const id = androidBridge.consumePendingConversationId();
+      if (id && id.trim()) return id.trim();
+    } catch {
+      // Ignore bridge error
+    }
+  }
+  return '';
+}
+
 export function sendAppNotification(params: {
   title: string;
   body: string;
   kind?: 'message' | 'update' | 'friend';
   tag?: string;
+  conversationId?: string;
 }): boolean {
   const title = params.title.trim() || 'VIBE';
   const body = params.body.trim() || 'New activity on VIBE';
   const kind = params.kind || 'message';
+  const conversationId = (params.conversationId || '').trim();
+  const tag = (params.tag || (conversationId ? `msg_${conversationId}` : '')).trim();
 
   const androidBridge = getAndroidBridge();
-  if (androidBridge && typeof androidBridge.showLocalNotification === 'function') {
+  if (androidBridge) {
     if (getNotificationStatus() !== 'granted') return false;
     try {
-      androidBridge.showLocalNotification(title, body, kind);
-      return true;
+      if (typeof androidBridge.showConversationNotification === 'function') {
+        androidBridge.showConversationNotification(title, body, kind, conversationId, tag);
+        return true;
+      }
+      if (typeof androidBridge.showLocalNotification === 'function') {
+        androidBridge.showLocalNotification(title, body, kind);
+        return true;
+      }
     } catch {
       return false;
     }
@@ -106,12 +136,25 @@ export function sendAppNotification(params: {
     Notification.permission === 'granted'
   ) {
     try {
-      new Notification(title, {
+      const notif = new Notification(title, {
         body,
         icon: '/pwa-192x192.png',
         badge: '/pwa-192x192.png',
-        tag: params.tag,
+        tag: tag || undefined,
       });
+      notif.onclick = () => {
+        try {
+          window.focus();
+        } catch {
+          // ignore
+        }
+        if (conversationId) {
+          window.dispatchEvent(
+            new CustomEvent<string>('vibe-open-conversation', { detail: conversationId })
+          );
+        }
+        notif.close();
+      };
       return true;
     } catch {
       return false;

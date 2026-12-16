@@ -19,15 +19,24 @@ import {
   resolveTypography,
   ThemePalette,
 } from '../lib/themes';
+import { getServerNowMs, resetServerClockOffset, setServerClockOffsetMs } from '../lib/dateUtils';
+import { syncWebPushToken } from '../lib/fcm';
 import { playNotificationChime, triggerHaptic } from '../lib/media';
+import { shouldTriggerConversationAlert } from '../lib/messagingUtils';
 import {
   dismissIncomingCallAlert,
+  getNotificationStatus,
   sendAppNotification,
   showIncomingCallAlert,
 } from '../lib/notifications';
 import {
-  fetchUserProfilesBatch,
+  acknowledgeConversationDelivery,
+  fetchUserProfilesWithStatus,
+  getConversationLoveNickname,
+  healOwnAccountConsistency,
+  parseDirectPeerUidFromConvId,
   sendPresenceKeepalive,
+  syncLegacyBlockedDocs,
   updatePresence,
   updatePrivateSettings,
 } from '../lib/vibeService';
@@ -44,6 +53,7 @@ import {
   Friendship,
   MemoryItem,
   MemorySpace,
+  ReferralRecord,
   ResolvedColorMode,
   StarredMessage,
   ThemeId,
@@ -67,12 +77,16 @@ interface VibeContextValue {
   conversations: Conversation[];
   memberStates: Record<string, ConversationMember>;
   profilesCache: Record<string, UserProfile>;
+  missingProfileUids: Record<string, boolean>;
   presenceNow: number;
+  isNetworkOnline: boolean;
+  blockedIds: string[];
   activeConversationId: string | null;
   setActiveConversationId: (id: string | null) => void;
   friends: Friendship[];
   incomingRequests: FriendRequest[];
   outgoingRequests: FriendRequest[];
+  referrals: ReferralRecord[];
   starredMessages: StarredMessage[];
   memories: MemoryItem[];
   memorySpaces: MemorySpace[];
@@ -89,12 +103,13 @@ interface VibeContextValue {
   toggleColorMode: () => Promise<void>;
   activeThemeOverride: ThemeId | null;
   setActiveThemeOverride: (id: ThemeId | null) => void;
-  ensureProfilesLoaded: (uids: string[]) => Promise<void>;
+  ensureProfilesLoaded: (uids: string[], forceRefresh?: boolean) => Promise<void>;
   notify: (message: string, tone?: ToastItem['tone']) => void;
   toasts: ToastItem[];
   dismissToast: (id: string) => void;
   logout: () => Promise<void>;
   inviteUsername: string | null;
+  setInviteUsername: (username: string | null) => void;
   clearInviteUsername: () => void;
 }
 
@@ -106,14 +121,20 @@ export const VibeProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [profileLoaded, setProfileLoaded] = useState(false);
   const [settings, setSettings] = useState<UserPrivateSettings | null>(null);
+  const [blockedDocIds, setBlockedDocIds] = useState<string[]>([]);
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [memberStates, setMemberStates] = useState<Record<string, ConversationMember>>({});
   const [profilesCache, setProfilesCache] = useState<Record<string, UserProfile>>({});
-  const [presenceNow, setPresenceNow] = useState<number>(() => Date.now());
+  const [missingProfileUids, setMissingProfileUids] = useState<Record<string, boolean>>({});
+  const [presenceNow, setPresenceNow] = useState<number>(() => getServerNowMs());
+  const [isNetworkOnline, setIsNetworkOnline] = useState<boolean>(() =>
+    typeof navigator === 'undefined' ? true : navigator.onLine !== false
+  );
   const [activeConversationId, setActiveConversationId] = useState<string | null>(null);
   const [friends, setFriends] = useState<Friendship[]>([]);
   const [incomingRequests, setIncomingRequests] = useState<FriendRequest[]>([]);
   const [outgoingRequests, setOutgoingRequests] = useState<FriendRequest[]>([]);
+  const [referrals, setReferrals] = useState<ReferralRecord[]>([]);
   const [starredMessages, setStarredMessages] = useState<StarredMessage[]>([]);
   const [memories, setMemories] = useState<MemoryItem[]>([]);
   const [memorySpaces, setMemorySpaces] = useState<MemorySpace[]>([]);
@@ -207,21 +228,36 @@ export const VibeProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return DEFAULT_CUSTOM_THEME;
   });
   const [toasts, setToasts] = useState<ToastItem[]>([]);
-  const [inviteUsername, setInviteUsername] = useState<string | null>(() => {
+  const [inviteUsername, setInviteUsernameState] = useState<string | null>(() => {
     const parseInviteFromWindow = (): string | null => {
       try {
         const params = new URLSearchParams(window.location.search);
-        const fromQuery = params.get('invite')?.trim().toLowerCase().replace(/^@+/, '');
+        const fromQuery = (params.get('invite') || params.get('u'))
+          ?.trim()
+          .toLowerCase()
+          .replace(/^@+/, '')
+          .replace(/[^a-z0-9_]/g, '');
         if (fromQuery) return fromQuery;
 
         if (window.location.hash) {
           const hashParams = new URLSearchParams(window.location.hash.replace(/^#/, ''));
-          const fromHash = hashParams.get('invite')?.trim().toLowerCase().replace(/^@+/, '');
+          const fromHash = (hashParams.get('invite') || hashParams.get('u'))
+            ?.trim()
+            .toLowerCase()
+            .replace(/^@+/, '')
+            .replace(/[^a-z0-9_]/g, '');
           if (fromHash) return fromHash;
         }
 
-        const pathMatch = window.location.pathname.match(/^\/invite\/([a-zA-Z0-9_@.-]+)/i);
-        if (pathMatch?.[1]) return pathMatch[1].trim().toLowerCase().replace(/^@+/, '');
+        const pathMatch = window.location.pathname.match(/\/invite\/([a-zA-Z0-9_@.-]+)/i);
+        if (pathMatch?.[1]) {
+          const clean = pathMatch[1]
+            .trim()
+            .toLowerCase()
+            .replace(/^@+/, '')
+            .replace(/[^a-z0-9_]/g, '');
+          if (clean) return clean;
+        }
       } catch {
         // ignore URL parsing errors
       }
@@ -268,27 +304,41 @@ export const VibeProvider: React.FC<{ children: React.ReactNode }> = ({ children
       } catch {
         // ignore
       }
-      setInviteUsername(clean);
+      setInviteUsernameState(clean);
     };
     window.addEventListener('vibe-native-invite', onNativeInvite);
     return () => window.removeEventListener('vibe-native-invite', onNativeInvite);
   }, []);
 
+  const blockedIds = useMemo(
+    () => Array.from(new Set([...blockedDocIds, ...(settings?.blockedUserIds || [])])),
+    [blockedDocIds, settings?.blockedUserIds]
+  );
+
   // Stable refs prevent Firestore listener tear-down when preferences change
   const settingsRef = useRef<UserPrivateSettings | null>(null);
   settingsRef.current = settings;
+  const blockedIdsRef = useRef<string[]>([]);
+  blockedIdsRef.current = blockedIds;
   const profilesCacheRef = useRef<Record<string, UserProfile>>({});
   profilesCacheRef.current = profilesCache;
+  const missingProfileUidsRef = useRef<Record<string, boolean>>({});
+  missingProfileUidsRef.current = missingProfileUids;
   const memberStatesRef = useRef<Record<string, ConversationMember>>({});
   memberStatesRef.current = memberStates;
   const activeConversationIdRef = useRef<string | null>(null);
   activeConversationIdRef.current = activeConversationId;
   const lastConvTimestampRef = useRef<Record<string, number>>({});
+  const lastNotifiedConvKeyRef = useRef<Record<string, string>>({});
+  const lastAckedConvKeyRef = useRef<Record<string, string>>({});
   const seenStatusIdsRef = useRef<Set<string> | null>(null);
   const seenRequestIdsRef = useRef<Set<string> | null>(null);
   const presenceTokenRef = useRef<string | null>(null);
   const lastAlertedCallIdRef = useRef<string | null>(null);
   const wasOfflineRef = useRef<boolean>(false);
+  const healedUidRef = useRef<string | null>(null);
+  const syncedLegacyBlocksUidRef = useRef<string | null>(null);
+  const fcmSyncedUidRef = useRef<string | null>(null);
 
   const notify = useCallback((message: string, tone: ToastItem['tone'] = 'info') => {
     const id = `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
@@ -302,8 +352,34 @@ export const VibeProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setToasts((prev) => prev.filter((t) => t.id !== id));
   }, []);
 
+  const setInviteUsername = useCallback((username: string | null) => {
+    const clean = username
+      ? username
+          .trim()
+          .toLowerCase()
+          .replace(/^@+/, '')
+          .replace(/[^a-z0-9_]/g, '')
+          .slice(0, 24)
+      : '';
+    if (!clean) {
+      setInviteUsernameState(null);
+      try {
+        localStorage.removeItem('vibe_pending_invite');
+      } catch {
+        // ignore
+      }
+      return;
+    }
+    setInviteUsernameState(clean);
+    try {
+      localStorage.setItem('vibe_pending_invite', clean);
+    } catch {
+      // ignore
+    }
+  }, []);
+
   const clearInviteUsername = useCallback(() => {
-    setInviteUsername(null);
+    setInviteUsernameState(null);
     try {
       localStorage.removeItem('vibe_pending_invite');
     } catch {
@@ -312,8 +388,9 @@ export const VibeProvider: React.FC<{ children: React.ReactNode }> = ({ children
     try {
       const url = new URL(window.location.href);
       url.searchParams.delete('invite');
-      if (/^\/invite\//i.test(url.pathname)) {
-        url.pathname = '/';
+      url.searchParams.delete('u');
+      if (/\/invite\/[^/]+/i.test(url.pathname)) {
+        url.pathname = url.pathname.replace(/\/invite\/[^/]+\/?$/i, '/') || '/';
       }
       window.history.replaceState({}, '', url.toString());
     } catch {
@@ -321,12 +398,36 @@ export const VibeProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   }, []);
 
-  const ensureProfilesLoaded = useCallback(async (uids: string[]) => {
-    const missing = uids.filter((u) => u && !profilesCacheRef.current[u]);
+  const ensureProfilesLoaded = useCallback(async (uids: string[], forceRefresh = false) => {
+    const missing = Array.from(new Set(uids.filter(Boolean))).filter(
+      (u) =>
+        forceRefresh ||
+        (!profilesCacheRef.current[u] && !missingProfileUidsRef.current[u])
+    );
     if (missing.length === 0) return;
-    const fetched = await fetchUserProfilesBatch(missing);
+    const { profiles: fetched, missingUids } = await fetchUserProfilesWithStatus(missing);
     if (Object.keys(fetched).length > 0) {
       setProfilesCache((prev) => ({ ...prev, ...fetched }));
+      setMissingProfileUids((prev) => {
+        let changed = false;
+        const next = { ...prev };
+        for (const k of Object.keys(fetched)) {
+          if (next[k]) {
+            delete next[k];
+            changed = true;
+          }
+        }
+        return changed ? next : prev;
+      });
+    }
+    if (missingUids.length > 0) {
+      setMissingProfileUids((prev) => {
+        const next = { ...prev };
+        for (const m of missingUids) {
+          next[m] = true;
+        }
+        return next;
+      });
     }
   }, []);
 
@@ -340,12 +441,14 @@ export const VibeProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return () => mq.removeEventListener?.('change', handler);
   }, []);
 
-  // Graceful network reconnection feedback
+  // Graceful network reconnection feedback & local network presence gating
   useEffect(() => {
     const onOffline = () => {
       wasOfflineRef.current = true;
+      setIsNetworkOnline(false);
     };
     const onOnline = () => {
+      setIsNetworkOnline(true);
       if (wasOfflineRef.current) {
         wasOfflineRef.current = false;
         notify('Back online — syncing messages', 'success');
@@ -364,13 +467,16 @@ export const VibeProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const resetAccountState = useCallback(() => {
     setProfile(null);
     setSettings(null);
+    setBlockedDocIds([]);
     setConversations([]);
     setMemberStates({});
     setProfilesCache({});
+    setMissingProfileUids({});
     setActiveConversationId(null);
     setFriends([]);
     setIncomingRequests([]);
     setOutgoingRequests([]);
+    setReferrals([]);
     setStarredMessages([]);
     setMemories([]);
     setMemorySpaces([]);
@@ -379,9 +485,15 @@ export const VibeProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setIncomingCall(null);
     setActiveThemeOverride(null);
     lastConvTimestampRef.current = {};
+    lastNotifiedConvKeyRef.current = {};
+    lastAckedConvKeyRef.current = {};
     seenStatusIdsRef.current = null;
     seenRequestIdsRef.current = null;
     presenceTokenRef.current = null;
+    healedUidRef.current = null;
+    syncedLegacyBlocksUidRef.current = null;
+    fcmSyncedUidRef.current = null;
+    resetServerClockOffset();
     if (lastAlertedCallIdRef.current) {
       dismissIncomingCallAlert(lastAlertedCallIdRef.current);
       lastAlertedCallIdRef.current = null;
@@ -423,8 +535,16 @@ export const VibeProvider: React.FC<{ children: React.ReactNode }> = ({ children
       (snap) => {
         if (snap.exists()) {
           const data = snap.data() as UserProfile;
+          if (!snap.metadata.hasPendingWrites && data.lastSeen?.toMillis) {
+            setServerClockOffsetMs(data.lastSeen.toMillis(), Date.now());
+            setPresenceNow(getServerNowMs());
+          }
           setProfile(data);
           setProfilesCache((prev) => ({ ...prev, [uid]: data }));
+          if (healedUidRef.current !== uid) {
+            healedUidRef.current = uid;
+            void healOwnAccountConsistency(uid, firebaseUser?.displayName, data);
+          }
         } else {
           setProfile(null);
         }
@@ -436,12 +556,24 @@ export const VibeProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
     );
 
+    const unsubBlocked = onSnapshot(
+      collection(db, 'users', uid, 'blocked'),
+      (snap) => {
+        setBlockedDocIds(snap.docs.map((d) => d.id));
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, `users/${uid}/blocked`, false)
+    );
+
     const unsubSettings = onSnapshot(
       doc(db, 'users', uid, 'private', 'settings'),
       (snap) => {
         if (snap.exists()) {
           const s = snap.data() as UserPrivateSettings;
           setSettings(s);
+          if (s.blockedUserIds?.length && syncedLegacyBlocksUidRef.current !== uid) {
+            syncedLegacyBlocksUidRef.current = uid;
+            void syncLegacyBlockedDocs(uid, s.blockedUserIds);
+          }
           if (s.mode === 'light' || s.mode === 'dark' || s.mode === 'system') {
             setLocalColorMode(s.mode);
             try {
@@ -508,15 +640,26 @@ export const VibeProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     return () => {
       unsubProfile();
+      unsubBlocked();
       unsubSettings();
     };
   }, [authReady, uid, isVerified]);
 
-  // Tick every 5s so Online -> Last seen Xm ago updates smoothly in real time
+  // Tick every 4s using server-synced clock so Online -> Last seen updates smoothly
   useEffect(() => {
-    const timer = window.setInterval(() => setPresenceNow(Date.now()), 5_000);
+    const timer = window.setInterval(() => setPresenceNow(getServerNowMs()), 4_000);
     return () => window.clearInterval(timer);
   }, []);
+
+  // Optional Web Push FCM token registration when configured & permission granted
+  useEffect(() => {
+    if (!uid || !profile) return;
+    if (settings?.notificationsEnabled === false) return;
+    if (getNotificationStatus() !== 'granted') return;
+    if (fcmSyncedUidRef.current === uid) return;
+    fcmSyncedUidRef.current = uid;
+    void syncWebPushToken(uid);
+  }, [uid, !!profile, settings?.notificationsEnabled]);
 
   // Keep fresh Firebase ID token cached for keepalive & native Android onStop offline sync
   useEffect(() => {
@@ -579,17 +722,29 @@ export const VibeProvider: React.FC<{ children: React.ReactNode }> = ({ children
     };
   }, [firebaseUser, uid, !!profile, notify]);
 
-  // Instant presence lifecycle: 12s foreground heartbeat + immediate keepalive REST commit on background/close
+  // Instant presence lifecycle: 12s foreground heartbeat + network reconnect retry + keepalive on background/close
   useEffect(() => {
     if (!uid || !profile) return;
+    let reconnectTimer: number | null = null;
 
     const markOnline = () => {
       if (document.visibilityState === 'visible' && navigator.onLine) {
         void updatePresence(uid, true);
+        if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
+        reconnectTimer = window.setTimeout(() => {
+          reconnectTimer = null;
+          if (document.visibilityState === 'visible' && navigator.onLine) {
+            void updatePresence(uid, true);
+          }
+        }, 450);
       }
     };
 
     const markOfflineInstant = () => {
+      if (reconnectTimer !== null) {
+        window.clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
       sendPresenceKeepalive(uid, false, presenceTokenRef.current);
       void updatePresence(uid, false);
     };
@@ -608,7 +763,7 @@ export const VibeProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     const handleVisibility = () => {
       if (document.visibilityState === 'visible' && navigator.onLine) {
-        void updatePresence(uid, true);
+        markOnline();
       } else {
         markOfflineInstant();
       }
@@ -635,6 +790,7 @@ export const VibeProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     return () => {
       window.clearInterval(heartbeat);
+      if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
       document.removeEventListener('visibilitychange', handleVisibility);
       document.removeEventListener('freeze', markOfflineInstant);
       window.removeEventListener('pagehide', markOfflineInstant);
@@ -747,62 +903,96 @@ export const VibeProvider: React.FC<{ children: React.ReactNode }> = ({ children
           const conv = { id: d.id, ...(d.data() as Omit<Conversation, 'id'>) };
           list.push(conv);
           conv.memberIds.forEach((m) => allMemberUids.push(m));
+          if (conv.type === 'direct') {
+            const parsedPeer = parseDirectPeerUidFromConvId(conv.id, uid);
+            if (parsedPeer) allMemberUids.push(parsedPeer);
+          }
 
-          // Sound, haptic & native/browser notification for newly received messages
+          // Sound, haptic, delivery ack & native/browser notification for newly received messages
           const msgMs = conv.lastMessageAt?.toMillis?.() || 0;
           const prevMs = lastConvTimestampRef.current[conv.id];
-          if (prevMs !== undefined && msgMs > prevMs && conv.lastMessageSenderId !== uid) {
-            const memberState = memberStatesRef.current[conv.id];
-            if (!memberState?.muted && s?.notificationsEnabled !== false) {
-              const isLove =
-                conv.themeId === 'love' ||
-                conv.loveMode?.enabled ||
-                conv.lastMessageType === 'love';
-              if (s?.soundEnabled !== false) {
-                playNotificationChime(
-                  isLove && s?.loveSoundEnabled !== false ? 'love' : 'message'
-                );
-              }
-              if (s?.vibrationEnabled !== false) {
-                triggerHaptic(isLove ? [40, 50, 40] : 30);
-              }
-              const isViewingThisChat =
-                document.visibilityState === 'visible' &&
-                activeConversationIdRef.current === conv.id;
-              if (!isViewingThisChat) {
-                const senderProfile = profilesCacheRef.current[conv.lastMessageSenderId];
-                const title =
-                  conv.type === 'group'
-                    ? conv.name || 'Group Chat'
-                    : (conv.loveMode?.enabled && conv.loveMode.partnerNickname) ||
-                      senderProfile?.displayName ||
-                      conv.name ||
-                      'New message on VIBE';
-                const previewText =
-                  conv.lastMessageText ||
-                  (conv.lastMessageType === 'image'
-                    ? 'Sent a photo'
-                    : conv.lastMessageType === 'video'
-                      ? 'Sent a video'
-                      : conv.lastMessageType === 'voice'
-                        ? 'Sent a voice message'
-                        : 'Sent a message');
-                const body =
-                  s?.showMessagePreview !== false
-                    ? conv.type === 'group' && senderProfile?.displayName
-                      ? `${senderProfile.displayName}: ${previewText}`
-                      : previewText
-                    : 'New message on VIBE';
-                sendAppNotification({
-                  title,
-                  body,
-                  kind: 'message',
-                  tag: `msg_${conv.id}`,
-                });
-              }
+          const memberState = memberStatesRef.current[conv.id];
+          const isViewingThisChat =
+            document.visibilityState === 'visible' &&
+            activeConversationIdRef.current === conv.id;
+
+          const decision = shouldTriggerConversationAlert({
+            conv,
+            msgMs,
+            prevMs,
+            myUid: uid,
+            isMuted: Boolean(memberState?.muted),
+            notificationsEnabled: s?.notificationsEnabled !== false,
+            blockedIds: blockedIdsRef.current,
+            isViewingThisChat,
+            lastNotifiedKey: lastNotifiedConvKeyRef.current[conv.id],
+          });
+
+          if (
+            decision.shouldAckDelivery &&
+            !isViewingThisChat &&
+            !snap.metadata.hasPendingWrites &&
+            lastAckedConvKeyRef.current[conv.id] !== decision.dedupeKey
+          ) {
+            lastAckedConvKeyRef.current[conv.id] = decision.dedupeKey;
+            void acknowledgeConversationDelivery(conv.id, uid);
+          }
+
+          if (decision.shouldAlertSound) {
+            lastNotifiedConvKeyRef.current[conv.id] = decision.dedupeKey;
+            const isLove =
+              conv.themeId === 'love' ||
+              conv.loveMode?.enabled ||
+              conv.lastMessageType === 'love';
+            if (s?.soundEnabled !== false) {
+              playNotificationChime(
+                isLove && s?.loveSoundEnabled !== false ? 'love' : 'message'
+              );
+            }
+            if (s?.vibrationEnabled !== false) {
+              triggerHaptic(isLove ? [40, 50, 40] : 30);
             }
           }
-          lastConvTimestampRef.current[conv.id] = msgMs;
+
+          if (decision.shouldShowNotification) {
+            lastNotifiedConvKeyRef.current[conv.id] = decision.dedupeKey;
+            const senderProfile = profilesCacheRef.current[conv.lastMessageSenderId];
+            const title =
+              conv.type === 'group'
+                ? conv.name || 'Group Chat'
+                : getConversationLoveNickname(conv, conv.lastMessageSenderId) ||
+                  senderProfile?.displayName ||
+                  conv.name ||
+                  'New message on VIBE';
+            const previewText =
+              conv.lastMessageText ||
+              (conv.lastMessageType === 'image'
+                ? 'Sent a photo'
+                : conv.lastMessageType === 'video'
+                  ? 'Sent a video'
+                  : conv.lastMessageType === 'voice'
+                    ? 'Sent a voice message'
+                    : 'Sent a message');
+            const body =
+              s?.showMessagePreview !== false
+                ? conv.type === 'group' && senderProfile?.displayName
+                  ? `${senderProfile.displayName}: ${previewText}`
+                  : previewText
+                : 'New message on VIBE';
+            sendAppNotification({
+              title,
+              body,
+              kind: 'message',
+              tag: `msg_${conv.id}`,
+              conversationId: conv.id,
+            });
+          }
+
+          if (msgMs > 0) {
+            lastConvTimestampRef.current[conv.id] = msgMs;
+          } else if (prevMs === undefined) {
+            lastConvTimestampRef.current[conv.id] = 0;
+          }
         });
 
         setConversations(list);
@@ -830,18 +1020,24 @@ export const VibeProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (activeConversationId) {
       const activeConv = conversations.find((c) => c.id === activeConversationId);
       if (activeConv?.type === 'direct') {
-        addPeer(activeConv.memberIds.find((m) => m !== uid));
+        addPeer(
+          activeConv.memberIds.find((m) => m !== uid) ||
+            parseDirectPeerUidFromConvId(activeConv.id, uid)
+        );
       }
     }
     for (const conv of conversations) {
       if (conv.type === 'direct') {
-        addPeer(conv.memberIds.find((m) => m !== uid));
+        addPeer(
+          conv.memberIds.find((m) => m !== uid) ||
+            parseDirectPeerUidFromConvId(conv.id, uid)
+        );
       }
     }
     for (const f of friends) {
       addPeer(f.userA === uid ? f.userB : f.userA);
     }
-    return ordered.slice(0, 20).sort().join(',');
+    return ordered.slice(0, 40).sort().join(',');
   }, [uid, activeConversationId, conversations, friends]);
 
   useEffect(() => {
@@ -854,6 +1050,14 @@ export const VibeProvider: React.FC<{ children: React.ReactNode }> = ({ children
           if (snap.exists()) {
             const peerData = snap.data() as UserProfile;
             setProfilesCache((prev) => ({ ...prev, [peerUid]: peerData }));
+            setMissingProfileUids((prev) => {
+              if (!prev[peerUid]) return prev;
+              const next = { ...prev };
+              delete next[peerUid];
+              return next;
+            });
+          } else {
+            setMissingProfileUids((prev) => (prev[peerUid] ? prev : { ...prev, [peerUid]: true }));
           }
         },
         (err) => handleFirestoreError(err, OperationType.GET, `users/${peerUid}`, false)
@@ -923,7 +1127,10 @@ export const VibeProvider: React.FC<{ children: React.ReactNode }> = ({ children
       ),
       (snap) => {
         const s = settingsRef.current;
-        const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<FriendRequest, 'id'>) }));
+        const blockedSet = new Set(blockedIdsRef.current);
+        const list = snap.docs
+          .map((d) => ({ id: d.id, ...(d.data() as Omit<FriendRequest, 'id'>) }))
+          .filter((req) => !blockedSet.has(req.fromUid));
         if (seenRequestIdsRef.current === null) {
           seenRequestIdsRef.current = new Set(list.map((r) => r.id));
         } else {
@@ -1037,7 +1244,11 @@ export const VibeProvider: React.FC<{ children: React.ReactNode }> = ({ children
           for (const st of active) {
             if (!seenStatusIdsRef.current.has(st.id)) {
               seenStatusIdsRef.current.add(st.id);
-              if (st.authorId !== uid && s?.notificationsEnabled !== false) {
+              if (
+                st.authorId !== uid &&
+                !blockedIdsRef.current.includes(st.authorId) &&
+                s?.notificationsEnabled !== false
+              ) {
                 if (s?.soundEnabled !== false) playNotificationChime('message');
                 if (s?.vibrationEnabled !== false) triggerHaptic(25);
                 const updateBody =
@@ -1074,15 +1285,25 @@ export const VibeProvider: React.FC<{ children: React.ReactNode }> = ({ children
       ),
       (snap) => {
         const s = settingsRef.current;
-        if (snap.empty) {
+        const blockedSet = new Set(blockedIdsRef.current);
+        const nowMs = Date.now();
+        const allowedCalls = snap.docs
+          .map((d) => ({ id: d.id, ...(d.data() as Omit<CallSession, 'id'>) }))
+          .filter((c) => {
+            if (blockedSet.has(c.callerId)) return false;
+            const createdMs = c.createdAt?.toMillis?.() || 0;
+            // Ignore orphaned ringing sessions older than 75 seconds
+            return !createdMs || nowMs - createdMs <= 75_000;
+          });
+
+        if (allowedCalls.length === 0) {
           setIncomingCall(null);
           if (lastAlertedCallIdRef.current) {
             dismissIncomingCallAlert(lastAlertedCallIdRef.current);
             lastAlertedCallIdRef.current = null;
           }
         } else {
-          const first = snap.docs[0];
-          const call = { id: first.id, ...(first.data() as Omit<CallSession, 'id'>) };
+          const call = allowedCalls[0];
           setIncomingCall(call);
           if (call.callerId) {
             void ensureProfilesLoaded([call.callerId]);
@@ -1107,6 +1328,21 @@ export const VibeProvider: React.FC<{ children: React.ReactNode }> = ({ children
       (err) => handleFirestoreError(err, OperationType.LIST, 'calls', false)
     );
 
+    const unsubReferrals = onSnapshot(
+      query(collection(db, 'referrals'), where('referrerUid', '==', uid), limit(100)),
+      (snap) => {
+        const list = snap.docs
+          .map((d) => ({ id: d.id, ...(d.data() as Omit<ReferralRecord, 'id'>) }))
+          .sort((a, b) => (b.createdAt?.toMillis?.() || 0) - (a.createdAt?.toMillis?.() || 0));
+        setReferrals(list);
+        const invitedUids = list.map((r) => r.invitedUid).filter(Boolean);
+        if (invitedUids.length > 0) {
+          void ensureProfilesLoaded(invitedUids);
+        }
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, 'referrals', false)
+    );
+
     return () => {
       unsubFriends();
       unsubInReq();
@@ -1116,12 +1352,24 @@ export const VibeProvider: React.FC<{ children: React.ReactNode }> = ({ children
       unsubSpaces();
       unsubStatuses();
       unsubCalls();
+      unsubReferrals();
       if (lastAlertedCallIdRef.current) {
         dismissIncomingCallAlert(lastAlertedCallIdRef.current);
         lastAlertedCallIdRef.current = null;
       }
     };
   }, [authReady, uid, !!profile, ensureProfilesLoaded, notify]);
+
+  // Dismiss active incoming call banner/ring immediately if caller gets blocked
+  useEffect(() => {
+    if (incomingCall && blockedIds.includes(incomingCall.callerId)) {
+      dismissIncomingCallAlert(incomingCall.id);
+      if (lastAlertedCallIdRef.current === incomingCall.id) {
+        lastAlertedCallIdRef.current = null;
+      }
+      setIncomingCall(null);
+    }
+  }, [incomingCall, blockedIds]);
 
   const logout = useCallback(async () => {
     const bridge = (
@@ -1157,12 +1405,16 @@ export const VibeProvider: React.FC<{ children: React.ReactNode }> = ({ children
         conversations,
         memberStates,
         profilesCache,
+        missingProfileUids,
         presenceNow,
+        isNetworkOnline,
+        blockedIds,
         activeConversationId,
         setActiveConversationId,
         friends,
         incomingRequests,
         outgoingRequests,
+        referrals,
         starredMessages,
         memories,
         memorySpaces,
@@ -1185,6 +1437,7 @@ export const VibeProvider: React.FC<{ children: React.ReactNode }> = ({ children
         dismissToast,
         logout,
         inviteUsername,
+        setInviteUsername,
         clearInviteUsername,
       }}
     >

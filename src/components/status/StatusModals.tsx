@@ -319,7 +319,7 @@ export const StatusViewerModal: React.FC<{
         ...rec,
         displayName: liveProf?.displayName || rec.displayName,
         username: liveProf?.username || rec.username,
-        photoURL: liveProf?.photoURL || rec.photoURL,
+        photoURL: liveProf ? liveProf.photoURL : rec.photoURL,
       });
     }
     for (const uid of uniqueNonOwnerIds) {
@@ -371,7 +371,15 @@ export const StatusViewerModal: React.FC<{
         {/* Header */}
         <div className="relative z-10 p-4 bg-gradient-to-b from-black/70 to-transparent flex items-center justify-between gap-2 text-white">
           <div className="flex items-center gap-2.5 min-w-0 flex-1">
-            <Avatar src={liveStatus.authorPhotoURL} name={liveStatus.authorName} size="sm" />
+            <Avatar
+              src={
+                profilesCache[liveStatus.authorId] !== undefined
+                  ? profilesCache[liveStatus.authorId].photoURL
+                  : liveStatus.authorPhotoURL
+              }
+              name={profilesCache[liveStatus.authorId]?.displayName || liveStatus.authorName}
+              size="sm"
+            />
             <div className="min-w-0 flex-1">
               <p className="text-sm font-bold leading-tight break-words line-clamp-2">
                 {liveStatus.authorName}

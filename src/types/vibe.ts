@@ -199,6 +199,20 @@ export interface Friendship {
   createdAt: Timestamp | null;
 }
 
+export interface ReferralRecord {
+  id: string;
+  invitedUid: string;
+  invitedUsername: string;
+  invitedDisplayName: string;
+  invitedPhotoURL: string;
+  referrerUid: string;
+  referrerUsername: string;
+  referrerDisplayName: string;
+  source: 'invite_link' | 'manual_code';
+  status: 'completed';
+  createdAt: Timestamp | null;
+}
+
 export interface SpecialDateReminder {
   id: string;
   title: string;
@@ -207,7 +221,10 @@ export interface SpecialDateReminder {
 
 export interface LoveModeConfig {
   enabled: boolean;
-  partnerNickname: string;
+  /** Per-target-user nicknames keyed by recipient UID (changing a partner's nickname only updates nicknames[otherUid]). */
+  nicknames?: Record<string, string>;
+  /** @deprecated Legacy shared nickname field (no longer read globally so both users aren't renamed together). */
+  partnerNickname?: string;
   myNickname?: string;
   relationshipStartDate: string;
   anniversaryDate: string;
@@ -276,6 +293,8 @@ export interface Message {
   reactions: Record<string, string[]>;
   readBy: string[];
   deliveredTo: string[];
+  deliveredAt?: Record<string, Timestamp | null>;
+  readAt?: Record<string, Timestamp | null>;
   effect: MessageEffect;
   status: 'sent' | 'scheduled' | 'cancelled';
   scheduledFor?: Timestamp | null;
@@ -283,6 +302,13 @@ export interface Message {
   createdAt?: Timestamp | null;
   updatedAt?: Timestamp | null;
   _optimistic?: boolean;
+}
+
+export interface BlockedRecord {
+  id: string;
+  blockerId: string;
+  blockedId: string;
+  createdAt: Timestamp | null;
 }
 
 export interface StarredMessage {

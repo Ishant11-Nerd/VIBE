@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   collection,
+  doc,
   documentId,
   DocumentSnapshot,
   limit,
@@ -11,10 +12,8 @@ import {
 import {
   ArrowDown,
   ArrowLeft,
+  Ban,
   CalendarClock,
-  Check,
-  CheckCheck,
-  Clock,
   Copy,
   FileText,
   Film,
@@ -31,6 +30,7 @@ import {
   Search,
   Send,
   Smile,
+  Sparkles,
   Square,
   Star,
   Timer,
@@ -39,12 +39,15 @@ import {
   X,
 } from 'lucide-react';
 import { useVibe } from '../../context/VibeContext';
+import { useMobileViewport } from '../../hooks/useMobileViewport';
 import {
   daysBetween,
   daysUntilNextOccurrence,
+  formatChatDateSeparator,
   formatDuration,
   formatLastSeen,
   formatMessageTime,
+  getLocalCalendarDayKey,
   isUserActuallyOnline,
 } from '../../lib/dateUtils';
 import { db, handleFirestoreError, OperationType } from '../../lib/firebase';
@@ -58,20 +61,30 @@ import {
   uploadMediaToStorage,
   useResolvedMediaUrl,
 } from '../../lib/media';
+import {
+  extractLinksFromText,
+  openExternalLink,
+  splitTextWithLinks,
+} from '../../lib/links';
+import { getMessageDeliveryState } from '../../lib/messagingUtils';
 import { isNativeAndroidApp } from '../../lib/nativeAuth';
 import { LITTLE_LOVE_MESSAGES, resolvePalette } from '../../lib/themes';
 import {
   cancelScheduledMessage,
   dispatchScheduledMessage,
   editMessage,
+  ensureMemberStateDoc,
+  getConversationLoveNickname,
   loadOlderMessages,
   markConversationRead,
   markMessagesReadByUser,
+  parseDirectPeerUidFromConvId,
   sendMessage,
   setTypingStatus,
   softDeleteMessage,
   starMessage,
   toggleMessageReaction,
+  unblockUser,
 } from '../../lib/vibeService';
 import {
   Conversation,
@@ -82,7 +95,11 @@ import {
 } from '../../types/vibe';
 import { Avatar } from '../common/Avatar';
 import { ThemeDecorations } from '../themes/ThemeDecorations';
+import { ChatImageViewer } from './ChatImageViewer';
 import { ChatInfoDrawer } from './ChatInfoDrawer';
+import { ChatVideoPlayer } from './ChatVideoPlayer';
+import { LinkPreviewCard } from './LinkPreviewCard';
+import { MessageDeliveryTicks } from './MessageDeliveryTicks';
 import { VoiceMessagePlayer } from './VoiceMessagePlayer';
 
 interface ChatWindowProps {
@@ -94,7 +111,66 @@ interface ChatWindowProps {
 const QUICK_EMOJIS = ['❤️', '😂', '😍', '🔥', '🥹', '👍', '✨', '🎉', '🫶', '🙏', '🥰', '🌹'];
 const REACTION_BAR = ['❤️', '😂', '😮', '😢', '🔥', '👍'];
 
-const ChatMessageMedia: React.FC<{ msg: Message; isMine: boolean }> = ({ msg, isMine }) => {
+const ChatMessageImage: React.FC<{
+  src: string;
+  alt: string;
+  onOpen: () => void;
+}> = ({ src, alt, onOpen }) => {
+  const [loaded, setLoaded] = useState(false);
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    setLoaded(false);
+    setFailed(false);
+  }, [src]);
+
+  if (failed) {
+    return (
+      <div
+        onClick={(e) => {
+          e.stopPropagation();
+          onOpen();
+        }}
+        className="mb-1.5 w-48 h-32 rounded-xl flex flex-col items-center justify-center gap-1 text-center px-3 border border-white/10 bg-black/15 cursor-pointer"
+      >
+        <ImageIcon className="w-5 h-5 opacity-70" />
+        <span className="text-[11px] opacity-80">Photo unavailable · Tap to retry</span>
+      </div>
+    );
+  }
+
+  return (
+    <button
+      type="button"
+      onClick={(e) => {
+        e.stopPropagation();
+        onOpen();
+      }}
+      className="relative block mb-1.5 rounded-xl overflow-hidden p-0.5 cursor-pointer group focus:outline-none focus:ring-2 focus:ring-[var(--vibe-accent)]"
+      style={{ backgroundColor: 'var(--vibe-media-bg)' }}
+      aria-label={`View photo ${alt}`}
+    >
+      {!loaded && <div className="w-48 h-36 rounded-xl skeleton-shimmer" />}
+      <img
+        src={src}
+        alt={alt}
+        referrerPolicy="no-referrer"
+        loading="lazy"
+        onLoad={() => setLoaded(true)}
+        onError={() => setFailed(true)}
+        className={`max-h-72 rounded-xl object-contain transition-opacity ${
+          loaded ? 'opacity-100' : 'opacity-0 absolute inset-0 w-full h-full'
+        }`}
+      />
+    </button>
+  );
+};
+
+const ChatMessageMedia: React.FC<{
+  msg: Message;
+  isMine: boolean;
+  onOpenImage: (src: string, name?: string) => void;
+}> = ({ msg, isMine, onOpenImage }) => {
   const resolvedURL = useResolvedMediaUrl(msg.mediaURL);
   if (!msg.mediaURL) return null;
 
@@ -108,43 +184,17 @@ const ChatMessageMedia: React.FC<{ msg: Message; isMine: boolean }> = ({ msg, is
   }
 
   if (msg.type === 'image') {
-    const isDataUrl = resolvedURL.startsWith('data:');
     return (
-      <a
-        href={resolvedURL}
-        target={isDataUrl ? undefined : '_blank'}
-        download={isDataUrl ? msg.mediaName || 'vibe-photo.jpg' : undefined}
-        rel={isDataUrl ? undefined : 'noreferrer'}
-        onClick={(e) => e.stopPropagation()}
-        className="block mb-1.5 rounded-xl overflow-hidden p-0.5"
-        style={{ backgroundColor: 'var(--vibe-media-bg)' }}
-      >
-        <img
-          src={resolvedURL}
-          alt={msg.mediaName || 'Shared photo'}
-          referrerPolicy="no-referrer"
-          loading="lazy"
-          className="max-h-72 rounded-xl object-cover"
-        />
-      </a>
+      <ChatMessageImage
+        src={resolvedURL}
+        alt={msg.mediaName || 'Shared photo'}
+        onOpen={() => onOpenImage(resolvedURL, msg.mediaName)}
+      />
     );
   }
 
   if (msg.type === 'video') {
-    return (
-      <div
-        className="rounded-xl overflow-hidden mb-1.5 p-0.5"
-        style={{ backgroundColor: 'var(--vibe-media-bg)' }}
-      >
-        <video
-          src={resolvedURL}
-          controls
-          playsInline
-          onClick={(e) => e.stopPropagation()}
-          className="max-h-72 rounded-xl w-full"
-        />
-      </div>
-    );
+    return <ChatVideoPlayer src={resolvedURL} fileName={msg.mediaName} />;
   }
 
   if (msg.type === 'voice') {
@@ -190,8 +240,11 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
   const {
     profile,
     settings,
+    blockedIds,
     conversations,
     profilesCache,
+    missingProfileUids,
+    ensureProfilesLoaded,
     presenceNow,
     colorMode,
     setActiveThemeOverride,
@@ -222,12 +275,20 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
   const [selectedActionMsg, setSelectedActionMsg] = useState<Message | null>(null);
   const [uploadProgress, setUploadProgress] = useState<number | null>(null);
 
-  // In-chat search & info drawer
+  // In-chat search, media lightbox & info drawer
   const [showSearch, setShowSearch] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [showInfo, setShowInfo] = useState(false);
+  const [viewingImage, setViewingImage] = useState<{ src: string; name?: string } | null>(null);
   const [showScrollBottom, setShowScrollBottom] = useState(false);
   const [heartBurstVisible, setHeartBurstVisible] = useState(false);
+  const [isBlockedByOther, setIsBlockedByOther] = useState(false);
+  const [confirmUnblockOpen, setConfirmUnblockOpen] = useState(false);
+  const [unblocking, setUnblocking] = useState(false);
+  const [isPageVisible, setIsPageVisible] = useState<boolean>(() =>
+    typeof document === 'undefined' ? true : document.visibilityState === 'visible'
+  );
+  const { viewportHeight } = useMobileViewport();
 
   // Voice recording state (iOS Safari MP4/AAC + Android WebM/Opus compatible)
   const [isRecording, setIsRecording] = useState(false);
@@ -252,6 +313,10 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
   const initialScrollConvRef = useRef<string | null>(null);
   const lastTimelineTailIdRef = useRef<string | null>(null);
   const isPrependingOlderRef = useRef(false);
+  const isNearBottomRef = useRef(true);
+  const ackedDeliveredIdsRef = useRef<Set<string>>(new Set());
+  const ackedReadIdsRef = useRef<Set<string>>(new Set());
+  const clearedUnreadConvRef = useRef<string | null>(null);
 
   // Apply per-chat theme dynamically to whole UI while chat is open
   useEffect(() => {
@@ -277,20 +342,78 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
 
   const isLoveMode = Boolean(conversation.loveMode?.enabled || effectiveThemeId === 'love');
 
+  const repairedMemberConvRef = useRef<Set<string>>(new Set());
+
   const otherUid =
     conversation.type === 'direct'
-      ? conversation.memberIds.find((id) => id !== profile?.uid) || ''
+      ? conversation.memberIds.find((id) => id !== profile?.uid) ||
+        parseDirectPeerUidFromConvId(conversation.id, profile?.uid) ||
+        ''
       : '';
-  const otherProfile = otherUid ? profilesCache[otherUid] : null;
+  const otherProfile = otherUid ? profilesCache[otherUid] || null : null;
+  const isOtherProfileMissing = Boolean(otherUid && missingProfileUids[otherUid] && !otherProfile);
+  const isBlockedByMe = Boolean(otherUid && blockedIds.includes(otherUid));
+  const isChatBlocked =
+    conversation.type === 'direct' && (isBlockedByMe || isBlockedByOther);
+
+  useEffect(() => {
+    if (otherUid && !otherProfile && !missingProfileUids[otherUid]) {
+      void ensureProfilesLoaded([otherUid]);
+    }
+  }, [otherUid, otherProfile, missingProfileUids, ensureProfilesLoaded]);
+
+  useEffect(() => {
+    if (conversation.type !== 'direct' || !otherUid || !profile?.uid) {
+      setIsBlockedByOther(false);
+      return;
+    }
+    const unsub = onSnapshot(
+      doc(db, 'users', otherUid, 'blocked', profile.uid),
+      (snap) => setIsBlockedByOther(snap.exists()),
+      () => setIsBlockedByOther(false)
+    );
+    return unsub;
+  }, [conversation.type, otherUid, profile?.uid]);
+
+  // Track foreground visibility so backgrounded tabs/windows never prematurely mark messages read
+  useEffect(() => {
+    const syncVis = () => setIsPageVisible(document.visibilityState === 'visible');
+    const onNativeLife = (ev: Event) => {
+      const state = (ev as CustomEvent<string>).detail;
+      if (state === 'active') setIsPageVisible(true);
+      else if (state === 'background') setIsPageVisible(false);
+    };
+    document.addEventListener('visibilitychange', syncVis);
+    window.addEventListener('focus', syncVis);
+    window.addEventListener('vibe-app-lifecycle', onNativeLife as EventListener);
+    return () => {
+      document.removeEventListener('visibilitychange', syncVis);
+      window.removeEventListener('focus', syncVis);
+      window.removeEventListener('vibe-app-lifecycle', onNativeLife as EventListener);
+    };
+  }, []);
+
+  const fallbackPeerName = useMemo(() => {
+    if (!otherUid) return '';
+    for (const m of liveMessages) {
+      if (m.senderId === otherUid && m.senderName?.trim()) return m.senderName.trim();
+    }
+    for (const m of olderMessages) {
+      if (m.senderId === otherUid && m.senderName?.trim()) return m.senderName.trim();
+    }
+    return '';
+  }, [otherUid, liveMessages, olderMessages]);
 
   const headerTitle =
     conversation.type === 'self'
       ? conversation.name || 'Notes to Self'
       : conversation.type === 'group'
         ? conversation.name || 'Group Chat'
-        : (conversation.loveMode?.enabled && conversation.loveMode.partnerNickname) ||
-          otherProfile?.displayName ||
-          'VIBE Chat';
+        : getConversationLoveNickname(conversation, otherUid) ||
+          otherProfile?.displayName?.trim() ||
+          (otherProfile?.username ? `@${otherProfile.username}` : '') ||
+          fallbackPeerName ||
+          (isOtherProfileMissing ? 'Account unavailable' : 'Loading contact...');
 
   // Live messages listener (latest 40 messages, deterministic newest-at-bottom ordering)
   useEffect(() => {
@@ -342,7 +465,7 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
     return unsub;
   }, [conversation.id]);
 
-  // Live members listener (for typing indicators)
+  // Live members listener (for typing indicators & self-healing missing member doc)
   useEffect(() => {
     const unsub = onSnapshot(
       collection(db, 'conversations', conversation.id, 'members'),
@@ -352,26 +475,74 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
           map[d.id] = d.data() as ConversationMember;
         });
         setMembersMap(map);
+        if (profile?.uid && !map[profile.uid] && !repairedMemberConvRef.current.has(conversation.id)) {
+          repairedMemberConvRef.current.add(conversation.id);
+          void ensureMemberStateDoc(
+            conversation.id,
+            profile.uid,
+            conversation.adminIds?.includes(profile.uid) ? 'admin' : 'member'
+          );
+        }
       },
       (err) =>
         handleFirestoreError(err, OperationType.LIST, `conversations/${conversation.id}/members`, false)
     );
     return unsub;
+  }, [conversation.id, profile?.uid]);
+
+  // Reset local receipt dedupe caches when switching conversations
+  useEffect(() => {
+    ackedDeliveredIdsRef.current.clear();
+    ackedReadIdsRef.current.clear();
+    clearedUnreadConvRef.current = null;
   }, [conversation.id]);
 
-  // Mark conversation read + update delivered/read receipts
+  // Mark conversation read + update granular delivered/read receipts (visibility-aware & >40 safe)
+  const myMemberUnread = membersMap[profile?.uid || '']?.unreadCount || 0;
   useEffect(() => {
     if (!profile) return;
-    void markConversationRead(conversation.id, profile.uid);
-    if (liveMessages.length > 0) {
-      void markMessagesReadByUser(
-        conversation.id,
-        liveMessages,
-        profile.uid,
-        profile.showReadReceipts !== false
-      );
+
+    if (isPageVisible) {
+      if (clearedUnreadConvRef.current !== conversation.id || myMemberUnread > 0) {
+        clearedUnreadConvRef.current = conversation.id;
+        void markConversationRead(conversation.id, profile.uid);
+      }
+      if (liveMessages.length > 0 && !isChatBlocked) {
+        void markMessagesReadByUser(
+          conversation.id,
+          liveMessages,
+          profile.uid,
+          profile.showReadReceipts !== false,
+          {
+            markRead: true,
+            excludeDeliveredIds: ackedDeliveredIdsRef.current,
+            excludeReadIds: ackedReadIdsRef.current,
+            onAcked: (dIds, rIds) => {
+              dIds.forEach((id) => ackedDeliveredIdsRef.current.add(id));
+              rIds.forEach((id) => ackedReadIdsRef.current.add(id));
+            },
+          }
+        );
+      }
+    } else if (liveMessages.length > 0 && !isChatBlocked) {
+      // Backgrounded in memory: record delivery only, never read receipts or clearing unreadCount
+      void markMessagesReadByUser(conversation.id, liveMessages, profile.uid, false, {
+        markRead: false,
+        excludeDeliveredIds: ackedDeliveredIdsRef.current,
+        onAcked: (dIds) => {
+          dIds.forEach((id) => ackedDeliveredIdsRef.current.add(id));
+        },
+      });
     }
-  }, [conversation.id, liveMessages.length, profile?.uid, profile?.showReadReceipts]);
+  }, [
+    conversation.id,
+    liveMessages,
+    profile?.uid,
+    profile?.showReadReceipts,
+    isPageVisible,
+    myMemberUnread,
+    isChatBlocked,
+  ]);
 
   // Auto-dispatch sender's scheduled messages when due
   useEffect(() => {
@@ -447,6 +618,7 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
   const scrollToBottom = (smooth = true) => {
     const el = scrollContainerRef.current;
     if (!el) return;
+    isNearBottomRef.current = true;
     el.scrollTo({ top: el.scrollHeight, behavior: smooth ? 'smooth' : 'auto' });
   };
 
@@ -462,6 +634,7 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
     if (initialScrollConvRef.current !== conversation.id) {
       initialScrollConvRef.current = conversation.id;
       lastTimelineTailIdRef.current = latestId;
+      isNearBottomRef.current = true;
       requestAnimationFrame(() => {
         scrollToBottom(false);
         window.setTimeout(() => scrollToBottom(false), 90);
@@ -485,6 +658,17 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
       requestAnimationFrame(() => scrollToBottom(true));
     }
   }, [conversation.id, loadingInitial, timelineMessages, profile?.uid]);
+
+  // When mobile keyboard opens or closes (viewportHeight changes), keep latest messages pinned
+  // ONLY if the user was already near the bottom; never force-scroll users reading older history.
+  useLayoutEffect(() => {
+    if (loadingInitial) return;
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    if (isNearBottomRef.current) {
+      el.scrollTop = el.scrollHeight;
+    }
+  }, [viewportHeight, loadingInitial]);
 
   const handleLoadOlder = async () => {
     const cursor = oldestPageDoc || oldestLiveDoc;
@@ -523,6 +707,7 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
     const el = scrollContainerRef.current;
     if (!el) return;
     const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    isNearBottomRef.current = distanceFromBottom < 140;
     setShowScrollBottom(distanceFromBottom > 280);
     if (el.scrollTop < 72 && hasMoreOlder && !loadingOlder && !loadingInitial && !searchQuery) {
       void handleLoadOlder();
@@ -557,7 +742,11 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
   // Allow Android back button to dismiss chat-local sheets/drawers before leaving conversation
   useEffect(() => {
     const onChatBack = (e: Event) => {
-      if (showInfo) {
+      if (e.defaultPrevented) return;
+      if (viewingImage) {
+        e.preventDefault();
+        setViewingImage(null);
+      } else if (showInfo) {
         e.preventDefault();
         setShowInfo(false);
       } else if (showAttachSheet) {
@@ -580,7 +769,7 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
     };
     window.addEventListener('vibe-chat-back', onChatBack);
     return () => window.removeEventListener('vibe-chat-back', onChatBack);
-  }, [showInfo, showAttachSheet, selectedActionMsg, forwardingMsg, showEmojiPicker, showSearch]);
+  }, [viewingImage, showInfo, showAttachSheet, selectedActionMsg, forwardingMsg, showEmojiPicker, showSearch]);
 
   // Clean up any active voice recording stream/timer on unmount
   useEffect(() => {
@@ -600,7 +789,7 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
 
   const handleDraftChange = (value: string) => {
     setDraft(value);
-    if (!profile || conversation.type === 'self') return;
+    if (!profile || conversation.type === 'self' || isChatBlocked) return;
     if (!value.trim()) {
       if (typingTimeoutRef.current) window.clearTimeout(typingTimeoutRef.current);
       lastTypingEmitRef.current = 0;
@@ -654,9 +843,7 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
         return {
           uid: m.uid,
           name:
-            (conversation.type === 'direct' &&
-              conversation.loveMode?.enabled &&
-              conversation.loveMode.partnerNickname) ||
+            getConversationLoveNickname(conversation, m.uid) ||
             p?.displayName ||
             'Someone',
           photoURL: p?.photoURL || '',
@@ -667,9 +854,7 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
     profile?.uid,
     profilesCache,
     typingTick,
-    conversation.type,
-    conversation.loveMode?.enabled,
-    conversation.loveMode?.partnerNickname,
+    conversation,
   ]);
 
   const typingNames = useMemo(() => typingMembers.map((m) => m.name), [typingMembers]);
@@ -685,11 +870,15 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
     }
   }, [typingMembers.length]);
 
-  const isOtherOnline = isUserActuallyOnline(otherProfile, presenceNow);
+  const isOtherOnline = isChatBlocked ? false : isUserActuallyOnline(otherProfile, presenceNow);
 
   const handleSendText = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     if (!profile) return;
+    if (isChatBlocked) {
+      notify('Messaging is disabled in a blocked chat.', 'error');
+      return;
+    }
     const text = draft.trim();
     if (!text) return;
 
@@ -778,14 +967,22 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
       } else {
         scrollToBottom(true);
       }
-    } catch {
+    } catch (err) {
       setOptimisticMessages((prev) => prev.filter((m) => m.id !== tempId));
-      notify('Failed to send message.', 'error');
+      const msg =
+        err instanceof Error && err.message.toLowerCase().includes('permission')
+          ? 'Message blocked by privacy settings.'
+          : 'Failed to send message.';
+      notify(msg, 'error');
     }
   };
 
   const handleSendLittleLove = async () => {
     if (!profile) return;
+    if (isChatBlocked) {
+      notify('Messaging is disabled in a blocked chat.', 'error');
+      return;
+    }
     setShowAttachSheet(false);
     const randomLine =
       LITTLE_LOVE_MESSAGES[Math.floor(Math.random() * LITTLE_LOVE_MESSAGES.length)];
@@ -794,19 +991,23 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
     if (settings?.vibrationEnabled !== false) triggerHaptic([35, 45, 35]);
     setTimeout(() => setHeartBurstVisible(false), 1600);
 
-    await sendMessage({
-      conversation,
-      senderId: profile.uid,
-      senderName: profile.displayName,
-      type: 'love',
-      text: randomLine,
-      effect: 'love_burst',
-    });
-    scrollToBottom(true);
+    try {
+      await sendMessage({
+        conversation,
+        senderId: profile.uid,
+        senderName: profile.displayName,
+        type: 'love',
+        text: randomLine,
+        effect: 'love_burst',
+      });
+      scrollToBottom(true);
+    } catch {
+      notify('Could not send message.', 'error');
+    }
   };
 
   const uploadMediaFile = async (file: File, kind: 'image' | 'video' | 'file') => {
-    if (!profile) return;
+    if (!profile || isChatBlocked) return;
     if (file.size > 50 * 1024 * 1024) {
       notify('Please select a file under 50 MB.', 'error');
       return;
@@ -892,6 +1093,7 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
 
   // Cross-platform iOS Safari (audio/mp4) & Android Chrome (audio/webm) voice recording
   const startVoiceRecording = async () => {
+    if (isChatBlocked) return;
     if (typeof MediaRecorder === 'undefined') {
       notify('Voice recording is not supported in this browser.', 'error');
       return;
@@ -971,21 +1173,35 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
 
   const handleForwardTo = async (targetConv: Conversation) => {
     if (!profile || !forwardingMsg) return;
-    await sendMessage({
-      conversation: targetConv,
-      senderId: profile.uid,
-      senderName: profile.displayName,
-      type: forwardingMsg.type,
-      text: forwardingMsg.text,
-      mediaURL: forwardingMsg.mediaURL,
-      mediaName: forwardingMsg.mediaName,
-      mediaSize: forwardingMsg.mediaSize,
-      mediaMime: forwardingMsg.mediaMime,
-      mediaDuration: forwardingMsg.mediaDuration,
-      forwarded: true,
-    });
-    setForwardingMsg(null);
-    notify('Message forwarded', 'success');
+    if (targetConv.type === 'direct') {
+      const peerId =
+        targetConv.memberIds.find((id) => id !== profile.uid) ||
+        parseDirectPeerUidFromConvId(targetConv.id, profile.uid) ||
+        '';
+      if (peerId && blockedIds.includes(peerId)) {
+        notify('Cannot forward messages to a blocked contact.', 'error');
+        return;
+      }
+    }
+    try {
+      await sendMessage({
+        conversation: targetConv,
+        senderId: profile.uid,
+        senderName: profile.displayName,
+        type: forwardingMsg.type,
+        text: forwardingMsg.text,
+        mediaURL: forwardingMsg.mediaURL,
+        mediaName: forwardingMsg.mediaName,
+        mediaSize: forwardingMsg.mediaSize,
+        mediaMime: forwardingMsg.mediaMime,
+        mediaDuration: forwardingMsg.mediaDuration,
+        forwarded: true,
+      });
+      setForwardingMsg(null);
+      notify('Message forwarded', 'success');
+    } catch {
+      notify('Could not forward message.', 'error');
+    }
   };
 
   // Edge swipe right from left 28px of screen to return to Chats (iOS native gesture)
@@ -1104,19 +1320,30 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
                 size="sm"
                 kind={conversation.type === 'self' ? 'self' : conversation.type === 'group' ? 'group' : 'user'}
                 isOnline={isOtherOnline}
-                showOnlineDot={conversation.type === 'direct'}
+                showOnlineDot={conversation.type === 'direct' && !isChatBlocked}
               />
               <div className="min-w-0">
                 <div className="flex items-center gap-1.5">
                   <h2 className="vibe-chat-header-title font-bold truncate">
                     {headerTitle}
                   </h2>
-                  {isLoveMode && (
+                  {isLoveMode && !isChatBlocked && (
                     <Heart className="w-3.5 h-3.5 text-rose-500 fill-rose-500 shrink-0" />
+                  )}
+                  {isBlockedByMe && (
+                    <span className="px-1.5 py-0.5 rounded-md bg-rose-500/15 text-rose-500 text-[10px] font-bold shrink-0">
+                      Blocked
+                    </span>
                   )}
                 </div>
                 <p className="text-[11px] sm:text-xs text-[var(--vibe-text-muted)] truncate">
-                  {typingNames.length > 0 ? (
+                  {isChatBlocked ? (
+                    isBlockedByMe ? (
+                      'Blocked · History preserved'
+                    ) : (
+                      'Unavailable'
+                    )
+                  ) : typingNames.length > 0 ? (
                     <span
                       style={{ color: 'var(--vibe-typing-color)' }}
                       className="font-medium inline-flex items-center gap-1.5"
@@ -1149,8 +1376,12 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
                     'Online now'
                   ) : otherProfile?.showLastSeen && otherProfile?.lastSeen ? (
                     `Last seen ${formatLastSeen(otherProfile.lastSeen, presenceNow)}`
+                  ) : otherProfile?.username ? (
+                    `@${otherProfile.username}`
+                  ) : isOtherProfileMissing ? (
+                    'Profile unavailable · History preserved'
                   ) : (
-                    `@${otherProfile?.username || 'friend'}`
+                    'Syncing profile...'
                   )}
                 </p>
               </div>
@@ -1158,7 +1389,7 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
           </div>
 
           <div className="flex items-center gap-0.5 shrink-0">
-            {conversation.type === 'direct' && otherUid && (
+            {conversation.type === 'direct' && otherUid && otherProfile && !isChatBlocked && (
               <>
                 <button
                   onClick={() => onStartCall('voice', otherUid, headerTitle)}
@@ -1303,7 +1534,7 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
       <div
         ref={scrollContainerRef}
         onScroll={handleScroll}
-        className="relative z-10 flex-1 overflow-y-auto touch-scroll px-3 sm:px-6 py-4 space-y-2.5"
+        className="relative z-10 flex-1 min-h-0 overflow-y-auto touch-scroll px-3 sm:px-6 py-4 space-y-2.5"
       >
         {hasMoreOlder && !loadingInitial && !searchQuery && (
           <div className="text-center pb-2">
@@ -1347,21 +1578,53 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
             </p>
           </div>
         ) : (
-          timelineMessages.map((msg) => {
+          timelineMessages.map((msg, idx) => {
             const isMine = msg.senderId === profile?.uid;
+            const fallbackNow = new Date();
+            const fallbackTodayKey = getLocalCalendarDayKey(fallbackNow);
+            const currentDayKey = getLocalCalendarDayKey(msg.createdAt) || fallbackTodayKey;
+            const prevMsg = idx > 0 ? timelineMessages[idx - 1] : null;
+            const prevDayKey = prevMsg
+              ? getLocalCalendarDayKey(prevMsg.createdAt) || fallbackTodayKey
+              : '';
+            const showDateDivider = idx === 0 || currentDayKey !== prevDayKey;
+            const dateLabel = showDateDivider
+              ? formatChatDateSeparator(msg.createdAt || fallbackNow, fallbackNow)
+              : '';
+
             const reactionEntries = Object.entries(msg.reactions || {}).filter(
               ([, users]) => users.length > 0
             );
-            const otherMembersCount = Math.max(0, conversation.memberIds.length - 1);
-            const readCount = (msg.readBy || []).filter((id) => id !== msg.senderId).length;
-            const deliveredCount = (msg.deliveredTo || []).filter(
-              (id) => id !== msg.senderId
-            ).length;
 
             return (
-              <div
-                key={msg.id}
-                onTouchStart={(e) => {
+              <React.Fragment key={msg.id}>
+                {showDateDivider && dateLabel && (
+                  <div className="flex justify-center my-3 first:mt-0.5">
+                    <span className="px-3.5 py-1 rounded-full text-[11px] font-semibold tracking-wide bg-[var(--vibe-surface)]/88 text-[var(--vibe-text-muted)] border border-[var(--vibe-border)] backdrop-blur-sm shadow-2xs">
+                      {dateLabel}
+                    </span>
+                  </div>
+                )}
+                {msg.type === 'system' ? (
+                  <div className="flex justify-center my-2 px-3">
+                    <div
+                      className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-[11px] font-medium border backdrop-blur-sm shadow-2xs max-w-[90%] text-center ${
+                        isLoveMode
+                          ? 'bg-rose-50/90 dark:bg-rose-950/60 text-rose-700 dark:text-rose-200 border-rose-200/80 dark:border-rose-800/60'
+                          : 'bg-[var(--vibe-surface)]/88 text-[var(--vibe-text-muted)] border-[var(--vibe-border)]'
+                      }`}
+                    >
+                      {isLoveMode ? (
+                        <Heart className="w-3 h-3 text-rose-500 fill-rose-500 shrink-0" />
+                      ) : (
+                        <Sparkles className="w-3 h-3 shrink-0" style={{ color: 'var(--vibe-accent)' }} />
+                      )}
+                      <span className="leading-snug">{msg.text}</span>
+                    </div>
+                  </div>
+                ) : (
+                <div
+                  onTouchStart={(e) => {
                   const t = e.touches[0];
                   if (t && !msg.deleted) {
                     msgSwipeStartRef.current = { id: msg.id, x: t.clientX, y: t.clientY };
@@ -1455,17 +1718,61 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
                           msg.type === 'video' ||
                           msg.type === 'voice' ||
                           msg.type === 'file') &&
-                          msg.mediaURL && <ChatMessageMedia msg={msg} isMine={isMine} />}
+                          msg.mediaURL && (
+                            <ChatMessageMedia
+                              msg={msg}
+                              isMine={isMine}
+                              onOpenImage={(src, name) => setViewingImage({ src, name })}
+                            />
+                          )}
 
-                        {msg.text && (
-                          <p
-                            className={`whitespace-pre-wrap ${
-                              isMine ? 'vibe-msg-sent' : 'vibe-msg-recv'
-                            }`}
-                          >
-                            {msg.text}
-                          </p>
-                        )}
+                        {msg.text && (() => {
+                          const segments = splitTextWithLinks(msg.text);
+                          const previewLinks = extractLinksFromText(msg.text, 2);
+                          return (
+                            <>
+                              <p
+                                className={`whitespace-pre-wrap break-words ${
+                                  isMine ? 'vibe-msg-sent' : 'vibe-msg-recv'
+                                }`}
+                              >
+                                {segments.map((seg, sIdx) =>
+                                  seg.type === 'link' && seg.link ? (
+                                    <a
+                                      key={`${msg.id}_link_${sIdx}`}
+                                      href={seg.link.url}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      onClick={(e) => {
+                                        e.preventDefault();
+                                        e.stopPropagation();
+                                        void openExternalLink(seg.link!.url);
+                                      }}
+                                      className={`underline underline-offset-2 decoration-1 font-medium break-all transition-opacity hover:opacity-80 ${
+                                        isMine
+                                          ? 'text-white decoration-white/70'
+                                          : 'text-sky-600 dark:text-sky-300 decoration-sky-400/70'
+                                      }`}
+                                    >
+                                      {seg.value}
+                                    </a>
+                                  ) : (
+                                    <React.Fragment key={`${msg.id}_txt_${sIdx}`}>
+                                      {seg.value}
+                                    </React.Fragment>
+                                  )
+                                )}
+                              </p>
+                              {previewLinks.map((lnk) => (
+                                <LinkPreviewCard
+                                  key={`${msg.id}_pv_${lnk.url}`}
+                                  link={lnk}
+                                  isMine={isMine}
+                                />
+                              ))}
+                            </>
+                          );
+                        })()}
                       </>
                     )}
 
@@ -1478,18 +1785,10 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
                       <span className="whitespace-nowrap">{formatMessageTime(msg.createdAt)}</span>
                       {isMine && !msg.deleted && (
                         <span className="ml-0.5 inline-flex items-center">
-                          {msg._optimistic ? (
-                            <Clock className="w-3 h-3" />
-                          ) : otherMembersCount > 0 && readCount > 0 ? (
-                            <CheckCheck
-                              className="w-3.5 h-3.5"
-                              style={{ color: 'var(--vibe-read-receipt)' }}
-                            />
-                          ) : otherMembersCount > 0 && deliveredCount > 0 ? (
-                            <CheckCheck className="w-3.5 h-3.5" />
-                          ) : (
-                            <Check className="w-3.5 h-3.5" />
-                          )}
+                          <MessageDeliveryTicks
+                            state={getMessageDeliveryState(msg, conversation, profile?.uid)}
+                            message={msg}
+                          />
                         </span>
                       )}
                     </div>
@@ -1532,6 +1831,8 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
                   </div>
                 )}
               </div>
+                )}
+              </React.Fragment>
             );
           })
         )}
@@ -1603,7 +1904,37 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
         </div>
       )}
 
-      {/* Composer Area (Mobile-Optimized Thumb Zone + Safe Area) */}
+      {/* Composer Area (Blocked Banner when Blocked, or Mobile-Optimized Composer) */}
+      {isChatBlocked ? (
+        <div
+          className="relative z-10 backdrop-blur-md border-t border-[var(--vibe-border)] px-4 py-3 pb-safe shrink-0"
+          style={{ backgroundColor: 'var(--vibe-composer-bg)' }}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3 px-3.5 py-2.5 rounded-2xl bg-[var(--vibe-surface-elevated)] border border-[var(--vibe-border)]">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <Ban className="w-4 h-4 text-rose-500 shrink-0" />
+              <p className="text-xs text-[var(--vibe-text-muted)] leading-snug">
+                {isBlockedByMe
+                  ? `You blocked ${headerTitle}. New messages and calls are disabled.`
+                  : 'You cannot send messages or start calls in this conversation.'}
+              </p>
+            </div>
+            {isBlockedByMe && (
+              <button
+                type="button"
+                onClick={() => setConfirmUnblockOpen(true)}
+                className="h-9 px-3.5 rounded-xl text-xs font-semibold shrink-0 cursor-pointer"
+                style={{
+                  backgroundColor: 'var(--vibe-accent)',
+                  color: 'var(--vibe-accent-text)',
+                }}
+              >
+                Unblock
+              </button>
+            )}
+          </div>
+        </div>
+      ) : (
       <div
         className="relative z-10 backdrop-blur-md border-t border-[var(--vibe-border)] px-2.5 sm:px-4 pt-2 pb-safe shrink-0"
         style={{ backgroundColor: 'var(--vibe-composer-bg)' }}
@@ -1799,6 +2130,7 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
           </div>
         )}
       </div>
+      )}
 
       {/* Mobile & Desktop Attachment Bottom Sheet */}
       {showAttachSheet && (
@@ -2041,14 +2373,27 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
               </button>
             </div>
             <div className="max-h-72 overflow-y-auto touch-scroll space-y-1">
-              {conversations.map((c) => {
-                const otherId = c.memberIds.find((id) => id !== profile?.uid) || '';
+              {conversations
+                .filter((c) => {
+                  if (c.type !== 'direct') return true;
+                  const oid =
+                    c.memberIds.find((id) => id !== profile?.uid) ||
+                    parseDirectPeerUidFromConvId(c.id, profile?.uid) ||
+                    '';
+                  return !oid || !blockedIds.includes(oid);
+                })
+                .map((c) => {
+                const otherId =
+                  c.memberIds.find((id) => id !== profile?.uid) ||
+                  parseDirectPeerUidFromConvId(c.id, profile?.uid) ||
+                  '';
                 const label =
                   c.type === 'self'
                     ? 'Notes to Self'
                     : c.type === 'group'
                       ? c.name
-                      : profilesCache[otherId]?.displayName || 'Chat';
+                      : profilesCache[otherId]?.displayName ||
+                        (profilesCache[otherId]?.username ? `@${profilesCache[otherId].username}` : 'Direct Chat');
                 return (
                   <button
                     key={c.id}
@@ -2065,11 +2410,70 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
         </div>
       )}
 
+      {/* Unblock Confirmation Dialog */}
+      {confirmUnblockOpen && isBlockedByMe && otherUid && profile && (
+        <div
+          onClick={() => !unblocking && setConfirmUnblockOpen(false)}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 backdrop-blur-xs p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-sm rounded-3xl bg-[var(--vibe-surface)] border border-[var(--vibe-border)] p-5 shadow-2xl space-y-3"
+          >
+            <h4 className="text-base font-bold font-display">Unblock {headerTitle}?</h4>
+            <p className="text-xs text-[var(--vibe-text-muted)] leading-relaxed">
+              They will once again be able to send you messages, calls, and friend requests.
+            </p>
+            <div className="flex items-center justify-end gap-2 pt-2">
+              <button
+                type="button"
+                disabled={unblocking}
+                onClick={() => setConfirmUnblockOpen(false)}
+                className="h-10 px-4 rounded-xl border border-[var(--vibe-border)] text-xs font-semibold hover:bg-[var(--vibe-surface-elevated)] cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={unblocking}
+                onClick={async () => {
+                  setUnblocking(true);
+                  try {
+                    await unblockUser(profile.uid, otherUid);
+                    notify(`Unblocked ${headerTitle}`, 'success');
+                    setConfirmUnblockOpen(false);
+                  } catch {
+                    notify('Could not unblock contact.', 'error');
+                  } finally {
+                    setUnblocking(false);
+                  }
+                }}
+                className="h-10 px-4 rounded-xl text-xs font-semibold cursor-pointer disabled:opacity-60"
+                style={{ backgroundColor: 'var(--vibe-accent)', color: 'var(--vibe-accent-text)' }}
+              >
+                {unblocking ? 'Unblocking...' : 'Confirm Unblock'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Fullscreen Zoomable Image Viewer */}
+      {viewingImage && (
+        <ChatImageViewer
+          src={viewingImage.src}
+          fileName={viewingImage.name}
+          onClose={() => setViewingImage(null)}
+        />
+      )}
+
       {/* Slide-Over Chat Info, Group Management & Love Mode Drawer */}
       {showInfo && (
         <ChatInfoDrawer
           conversation={conversation}
           otherProfile={otherProfile}
+          otherUid={otherUid}
+          isOtherProfileMissing={isOtherProfileMissing}
           onClose={() => setShowInfo(false)}
           onDeleted={onBack}
         />

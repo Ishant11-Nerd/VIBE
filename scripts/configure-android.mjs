@@ -98,6 +98,46 @@ function patchManifest() {
     xml = xml.replace('</activity>', inviteFilter);
   }
 
+  // Register https://ishant11-nerd.github.io/VIBE App Link on MainActivity
+  if (!xml.includes('android:host="ishant11-nerd.github.io"')) {
+    const httpsInviteFilter = `            <intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" android:host="ishant11-nerd.github.io" android:pathPrefix="/VIBE" />
+            </intent-filter>
+        </activity>`;
+    xml = xml.replace('</activity>', httpsInviteFilter);
+  }
+
+  // Register Android system Share sheet (ACTION_SEND text/plain) so YouTube, Instagram & web links share into VIBE
+  if (!xml.includes('android.intent.action.SEND')) {
+    const shareFilter = `            <intent-filter android:label="Share to VIBE">
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
+        </activity>`;
+    xml = xml.replace('</activity>', shareFilter);
+  }
+
+  // Allow resolving external apps & browsers (YouTube, Instagram, https/http) on Android 11+ (API 30+)
+  if (!xml.includes('<queries>')) {
+    const queriesBlock = `    <queries>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="https" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="http" />
+        </intent>
+    </queries>
+
+    <application`;
+    xml = xml.replace('<application', queriesBlock);
+  }
+
   // Move MAIN/LAUNCHER intent-filter into 15 selectable <activity-alias> entries for live homescreen icon switching
   if (!xml.includes('LauncherChevronClassic')) {
     xml = xml.replace(
@@ -151,7 +191,9 @@ import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
+import android.content.ActivityNotFoundException;
 import android.content.ComponentName;
+import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageInfo;
@@ -162,6 +204,8 @@ import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Color;
 import android.media.AudioAttributes;
+import android.media.AudioDeviceInfo;
+import android.media.AudioManager;
 import android.media.RingtoneManager;
 import android.net.Uri;
 import android.os.Build;
@@ -176,7 +220,10 @@ import androidx.core.app.NotificationCompat;
 import androidx.core.app.NotificationManagerCompat;
 import androidx.core.content.ContextCompat;
 import androidx.core.content.FileProvider;
+import androidx.core.graphics.Insets;
+import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowCompat;
+import androidx.core.view.WindowInsetsCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
 import com.getcapacitor.BridgeActivity;
 import java.io.File;
@@ -187,7 +234,9 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
@@ -200,6 +249,7 @@ import org.json.JSONObject;
 public class MainActivity extends BridgeActivity {
     private static final int REQ_POST_NOTIFICATIONS = 9001;
     private static final int REQ_INSTALL_APK = 9002;
+    private static final int REQ_CALL_MEDIA = 9003;
     private static final int CALL_NOTIFICATION_ID = 77001;
     private static final String TRUSTED_RELEASE_PREFIX = "https://github.com/Ishant11-Nerd/VIBE/releases/download/";
     private static final String PREFS_NAME = "vibe_android_prefs";
@@ -211,6 +261,7 @@ public class MainActivity extends BridgeActivity {
     private static final String CHANNEL_CALLS = "vibe_calls";
     private static final String EXTRA_CALL_ID = "vibe_call_id";
     private static final String EXTRA_CALL_ACTION = "vibe_call_action";
+    private static final String EXTRA_CONVERSATION_ID = "vibe_conversation_id";
 
     private static final Map<String, String> LAUNCHER_ALIASES = new LinkedHashMap<>();
     static {
@@ -222,6 +273,12 @@ ${aliasMapInit}
 
     private final Object inviteLock = new Object();
     private String pendingInviteUsername = null;
+
+    private final Object convLock = new Object();
+    private String pendingConversationId = null;
+
+    private final Object sharedLock = new Object();
+    private String pendingSharedText = null;
 
     private final Object updateLock = new Object();
     private String lastUpdateEventJson = null;
@@ -248,6 +305,113 @@ ${aliasMapInit}
                 pendingInviteUsername = null;
                 return value != null ? value : "";
             }
+        }
+
+        @JavascriptInterface
+        public String consumePendingSharedText() {
+            synchronized (sharedLock) {
+                String value = pendingSharedText;
+                pendingSharedText = null;
+                return value != null ? value : "";
+            }
+        }
+
+        @JavascriptInterface
+        public boolean openExternalUrl(final String rawUrl) {
+            if (rawUrl == null || rawUrl.trim().isEmpty()) {
+                return false;
+            }
+            try {
+                Uri uri = Uri.parse(rawUrl.trim());
+                String scheme = uri.getScheme();
+                String host = uri.getHost();
+                if (scheme == null || (!"https".equalsIgnoreCase(scheme) && !"http".equalsIgnoreCase(scheme))) {
+                    return false;
+                }
+                if (host == null || host.trim().isEmpty() || uri.getUserInfo() != null) {
+                    return false;
+                }
+                Intent viewIntent = new Intent(Intent.ACTION_VIEW, uri);
+                viewIntent.addCategory(Intent.CATEGORY_BROWSABLE);
+                viewIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(viewIntent);
+                return true;
+            } catch (ActivityNotFoundException | SecurityException | IllegalArgumentException ignored) {
+                return false;
+            }
+        }
+
+        @JavascriptInterface
+        public String getCallMediaPermissionStatus(final boolean needsVideo) {
+            boolean audioGranted = ContextCompat.checkSelfPermission(
+                MainActivity.this,
+                Manifest.permission.RECORD_AUDIO
+            ) == PackageManager.PERMISSION_GRANTED;
+            boolean cameraGranted = !needsVideo || ContextCompat.checkSelfPermission(
+                MainActivity.this,
+                Manifest.permission.CAMERA
+            ) == PackageManager.PERMISSION_GRANTED;
+            return (audioGranted && cameraGranted) ? "granted" : "denied";
+        }
+
+        @JavascriptInterface
+        public void requestCallMediaPermissions(final boolean needsVideo) {
+            runOnUiThread(() -> {
+                List<String> missing = new ArrayList<>();
+                if (ContextCompat.checkSelfPermission(
+                        MainActivity.this,
+                        Manifest.permission.RECORD_AUDIO
+                    ) != PackageManager.PERMISSION_GRANTED) {
+                    missing.add(Manifest.permission.RECORD_AUDIO);
+                }
+                if (needsVideo && ContextCompat.checkSelfPermission(
+                        MainActivity.this,
+                        Manifest.permission.CAMERA
+                    ) != PackageManager.PERMISSION_GRANTED) {
+                    missing.add(Manifest.permission.CAMERA);
+                }
+                if (missing.isEmpty()) {
+                    dispatchMediaPermissionEvent("granted");
+                    return;
+                }
+                ActivityCompat.requestPermissions(
+                    MainActivity.this,
+                    missing.toArray(new String[0]),
+                    REQ_CALL_MEDIA
+                );
+            });
+        }
+
+        @JavascriptInterface
+        public void openAppSettings() {
+            runOnUiThread(() -> {
+                try {
+                    Intent settingsIntent = new Intent(
+                        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        Uri.parse("package:" + getPackageName())
+                    );
+                    settingsIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    startActivity(settingsIntent);
+                } catch (Exception ignored) {
+                    // ignore
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void setCallAudioRoute(final boolean speakerOn, final boolean inCall) {
+            runOnUiThread(() -> applyCallAudioRoute(speakerOn, inCall));
+        }
+
+        @JavascriptInterface
+        public void setCallKeepScreenOn(final boolean keepOn) {
+            runOnUiThread(() -> {
+                if (keepOn) {
+                    getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                } else {
+                    getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                }
+            });
         }
 
         @JavascriptInterface
@@ -282,7 +446,27 @@ ${aliasMapInit}
 
         @JavascriptInterface
         public void showLocalNotification(final String title, final String body, final String channelType) {
-            runOnUiThread(() -> postNativeNotification(title, body, channelType));
+            runOnUiThread(() -> postNativeNotification(title, body, channelType, "", ""));
+        }
+
+        @JavascriptInterface
+        public void showConversationNotification(
+            final String title,
+            final String body,
+            final String channelType,
+            final String conversationId,
+            final String tag
+        ) {
+            runOnUiThread(() -> postNativeNotification(title, body, channelType, conversationId, tag));
+        }
+
+        @JavascriptInterface
+        public String consumePendingConversationId() {
+            synchronized (convLock) {
+                String value = pendingConversationId;
+                pendingConversationId = null;
+                return value != null ? value : "";
+            }
         }
 
         @JavascriptInterface
@@ -968,6 +1152,8 @@ ${aliasMapInit}
         );
         msgChannel.setDescription("New chat messages and friend requests on VIBE");
         msgChannel.enableVibration(true);
+        msgChannel.setShowBadge(true);
+        msgChannel.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
         manager.createNotificationChannel(msgChannel);
 
         NotificationChannel updateChannel = new NotificationChannel(
@@ -977,6 +1163,8 @@ ${aliasMapInit}
         );
         updateChannel.setDescription("Daily updates and stories shared by friends");
         updateChannel.enableVibration(true);
+        updateChannel.setShowBadge(true);
+        updateChannel.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
         manager.createNotificationChannel(updateChannel);
 
         NotificationChannel callChannel = new NotificationChannel(
@@ -1090,7 +1278,13 @@ ${aliasMapInit}
         }
     }
 
-    private void postNativeNotification(final String title, final String body, final String channelType) {
+    private void postNativeNotification(
+        final String title,
+        final String body,
+        final String channelType,
+        final String conversationId,
+        final String tag
+    ) {
         if (!"granted".equals(resolveNotificationPermissionStatus())) {
             return;
         }
@@ -1099,30 +1293,42 @@ ${aliasMapInit}
         final String safeTitle = (title != null && !title.trim().isEmpty()) ? title.trim() : "VIBE";
         final String safeBody = (body != null && !body.trim().isEmpty()) ? body.trim() : "New activity on VIBE";
         final String channelId = "update".equals(channelType) ? CHANNEL_UPDATES : CHANNEL_MESSAGES;
+        final String safeConvId = conversationId != null ? conversationId.trim() : "";
+        final String safeTag = (tag != null && !tag.trim().isEmpty())
+            ? tag.trim()
+            : (!safeConvId.isEmpty() ? "msg_" + safeConvId : "");
 
-        Intent launchIntent = getPackageManager().getLaunchIntentForPackage(getPackageName());
-        if (launchIntent == null) {
-            launchIntent = new Intent(this, MainActivity.class);
+        Intent launchIntent = new Intent(this, MainActivity.class);
+        launchIntent.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_NEW_TASK);
+        if (!safeConvId.isEmpty()) {
+            launchIntent.putExtra(EXTRA_CONVERSATION_ID, safeConvId);
         }
-        launchIntent.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
         int pendingFlags = PendingIntent.FLAG_UPDATE_CURRENT;
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             pendingFlags |= PendingIntent.FLAG_IMMUTABLE;
         }
-        PendingIntent contentIntent = PendingIntent.getActivity(this, 0, launchIntent, pendingFlags);
+        final int requestCode = !safeTag.isEmpty() ? (safeTag.hashCode() & 0x7fffffff) : 1001;
+        PendingIntent contentIntent = PendingIntent.getActivity(this, requestCode, launchIntent, pendingFlags);
 
         NotificationCompat.Builder builder = new NotificationCompat.Builder(this, channelId)
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle(safeTitle)
             .setContentText(safeBody)
             .setStyle(new NotificationCompat.BigTextStyle().bigText(safeBody))
+            .setCategory("update".equals(channelType) ? NotificationCompat.CATEGORY_SOCIAL : NotificationCompat.CATEGORY_MESSAGE)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setDefaults(NotificationCompat.DEFAULT_ALL)
             .setAutoCancel(true)
+            .setOnlyAlertOnce(false)
             .setContentIntent(contentIntent);
 
+        final int notifId = !safeTag.isEmpty()
+            ? (20000 + (safeTag.hashCode() & 0x7ffff))
+            : notificationIdSeq.incrementAndGet();
+
         try {
-            NotificationManagerCompat.from(this).notify(notificationIdSeq.incrementAndGet(), builder.build());
+            NotificationManagerCompat.from(this).notify(notifId, builder.build());
         } catch (SecurityException ignored) {
             // Permission revoked concurrently
         }
@@ -1141,6 +1347,59 @@ ${aliasMapInit}
         });
     }
 
+    private void dispatchMediaPermissionEvent(final String status) {
+        if (getBridge() == null || getBridge().getWebView() == null) {
+            return;
+        }
+        final String safeStatus = "granted".equals(status) ? "granted" : "denied";
+        final String js = "window.dispatchEvent(new CustomEvent('vibe-media-perm', { detail: '" + safeStatus + "' }));";
+        runOnUiThread(() -> {
+            if (getBridge() != null && getBridge().getWebView() != null) {
+                getBridge().getWebView().evaluateJavascript(js, null);
+            }
+        });
+    }
+
+    private void applyCallAudioRoute(final boolean speakerOn, final boolean inCall) {
+        try {
+            AudioManager am = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+            if (am == null) {
+                return;
+            }
+            if (!inCall) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    am.clearCommunicationDevice();
+                } else {
+                    am.setSpeakerphoneOn(false);
+                }
+                am.setMode(AudioManager.MODE_NORMAL);
+                return;
+            }
+            am.setMode(AudioManager.MODE_IN_COMMUNICATION);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                int desiredType = speakerOn
+                    ? AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
+                    : AudioDeviceInfo.TYPE_BUILTIN_EARPIECE;
+                AudioDeviceInfo matched = null;
+                for (AudioDeviceInfo dev : am.getAvailableCommunicationDevices()) {
+                    if (dev.getType() == desiredType) {
+                        matched = dev;
+                        break;
+                    }
+                }
+                if (matched != null) {
+                    am.setCommunicationDevice(matched);
+                } else {
+                    am.setSpeakerphoneOn(speakerOn);
+                }
+            } else {
+                am.setSpeakerphoneOn(speakerOn);
+            }
+        } catch (Exception ignored) {
+            // Audio device routing unavailable on this emulator/device
+        }
+    }
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -1153,6 +1412,22 @@ ${aliasMapInit}
                 WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED
                     | WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
             );
+        }
+
+        // Ensure Android 15+ edge-to-edge shrinks the WebView smoothly when the keyboard opens
+        android.view.View rootContent = findViewById(android.R.id.content);
+        if (rootContent != null) {
+            ViewCompat.setOnApplyWindowInsetsListener(rootContent, (view, windowInsets) -> {
+                boolean imeVisible = windowInsets.isVisible(WindowInsetsCompat.Type.ime());
+                Insets imeInsets = windowInsets.getInsets(WindowInsetsCompat.Type.ime());
+                Insets systemBarInsets = windowInsets.getInsets(WindowInsetsCompat.Type.systemBars());
+                int bottomPadding = imeVisible ? Math.max(0, imeInsets.bottom - systemBarInsets.bottom) : 0;
+                if (view.getPaddingBottom() != bottomPadding) {
+                    view.setPadding(0, 0, 0, bottomPadding);
+                }
+                return windowInsets;
+            });
+            ViewCompat.requestApplyInsets(rootContent);
         }
 
         // Default dark launch appearance; JS syncs live theme colors immediately on boot
@@ -1170,11 +1445,14 @@ ${aliasMapInit}
 
         if (getBridge() != null && getBridge().getWebView() != null) {
             WebView webView = getBridge().getWebView();
+            webView.getSettings().setMediaPlaybackRequiresUserGesture(false);
             webView.addJavascriptInterface(new VibeAndroidBridge(), "VibeAndroidBridge");
         }
 
         captureCallIntent(getIntent());
+        captureConversationIntent(getIntent());
         captureInviteIntent(getIntent());
+        captureShareIntent(getIntent());
     }
 
     @Override
@@ -1193,6 +1471,8 @@ ${aliasMapInit}
 
     @Override
     public void onDestroy() {
+        applyCallAudioRoute(false, false);
+        getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         sendNativePresenceSync(false);
         ioExecutor.shutdownNow();
         super.onDestroy();
@@ -1204,6 +1484,15 @@ ${aliasMapInit}
         if (requestCode == REQ_POST_NOTIFICATIONS) {
             boolean granted = grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED;
             dispatchNotificationPermissionEvent(granted ? "granted" : "denied");
+        } else if (requestCode == REQ_CALL_MEDIA) {
+            boolean allGranted = grantResults.length > 0;
+            for (int res : grantResults) {
+                if (res != PackageManager.PERMISSION_GRANTED) {
+                    allGranted = false;
+                    break;
+                }
+            }
+            dispatchMediaPermissionEvent(allGranted ? "granted" : "denied");
         }
     }
 
@@ -1214,8 +1503,14 @@ ${aliasMapInit}
         if (captureCallIntent(intent)) {
             dispatchJsEvent("vibe-native-call-action");
         }
+        if (captureConversationIntent(intent)) {
+            dispatchJsEvent("vibe-open-conversation");
+        }
         if (captureInviteIntent(intent)) {
             dispatchJsEvent("vibe-native-invite");
+        }
+        if (captureShareIntent(intent)) {
+            dispatchJsEvent("vibe-shared-text");
         }
     }
 
@@ -1257,15 +1552,69 @@ ${aliasMapInit}
         if (hasPendingCallAction()) {
             dispatchJsEvent("vibe-native-call-action");
         }
+        if (hasPendingConversationId()) {
+            dispatchJsEvent("vibe-open-conversation");
+        }
         if (hasPendingInviteUsername()) {
             dispatchJsEvent("vibe-native-invite");
         }
+        if (hasPendingSharedText()) {
+            dispatchJsEvent("vibe-shared-text");
+        }
+    }
+
+    private boolean hasPendingSharedText() {
+        synchronized (sharedLock) {
+            return pendingSharedText != null && !pendingSharedText.isEmpty();
+        }
+    }
+
+    private boolean captureShareIntent(Intent intent) {
+        if (intent == null) return false;
+        String action = intent.getAction();
+        String type = intent.getType();
+        if (!Intent.ACTION_SEND.equals(action) || type == null || !type.startsWith("text/")) {
+            return false;
+        }
+        String shared = intent.getStringExtra(Intent.EXTRA_TEXT);
+        if (shared == null || shared.trim().isEmpty()) {
+            return false;
+        }
+        String normalized = shared.trim();
+        if (normalized.length() > 4000) {
+            normalized = normalized.substring(0, 4000);
+        }
+        synchronized (sharedLock) {
+            pendingSharedText = normalized;
+        }
+        intent.removeExtra(Intent.EXTRA_TEXT);
+        intent.setAction(null);
+        return true;
     }
 
     private boolean hasPendingCallAction() {
         synchronized (callActionLock) {
             return pendingCallActionJson != null && !pendingCallActionJson.isEmpty();
         }
+    }
+
+    private boolean hasPendingConversationId() {
+        synchronized (convLock) {
+            return pendingConversationId != null && !pendingConversationId.isEmpty();
+        }
+    }
+
+    private boolean captureConversationIntent(Intent intent) {
+        if (intent == null) return false;
+        String convId = intent.getStringExtra(EXTRA_CONVERSATION_ID);
+        if (convId == null || convId.trim().isEmpty()) {
+            return false;
+        }
+        synchronized (convLock) {
+            pendingConversationId = convId.trim();
+        }
+        intent.removeExtra(EXTRA_CONVERSATION_ID);
+        return true;
     }
 
     private boolean hasPendingInviteUsername() {
@@ -1283,11 +1632,30 @@ ${aliasMapInit}
             String path = data.getPath();
             if (path != null && path.length() > 1) {
                 candidate = path.substring(1).split("/")[0];
-            } else {
+            }
+            if (candidate == null || candidate.isEmpty()) {
+                candidate = data.getQueryParameter("invite");
+            }
+            if (candidate == null || candidate.isEmpty()) {
                 candidate = data.getQueryParameter("u");
             }
         } else if ("https".equals(data.getScheme())) {
             candidate = data.getQueryParameter("invite");
+            if (candidate == null || candidate.isEmpty()) {
+                candidate = data.getQueryParameter("u");
+            }
+            if (candidate == null || candidate.isEmpty()) {
+                String path = data.getPath();
+                if (path != null) {
+                    String[] parts = path.split("/");
+                    for (int i = 0; i < parts.length - 1; i++) {
+                        if ("invite".equalsIgnoreCase(parts[i]) && !parts[i + 1].isEmpty()) {
+                            candidate = parts[i + 1];
+                            break;
+                        }
+                    }
+                }
+            }
         }
         if (candidate != null) {
             String clean = candidate.trim().toLowerCase().replaceAll("[^a-z0-9_]", "");

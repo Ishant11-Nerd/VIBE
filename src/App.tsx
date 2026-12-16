@@ -19,12 +19,15 @@ import { useMobileViewport } from './hooks/useMobileViewport';
 import { AuthOnboarding } from './components/auth/AuthOnboarding';
 import { db } from './lib/firebase';
 import { useResolvedMediaUrl } from './lib/media';
+import { computeTotalUnreadCount } from './lib/messagingUtils';
 import {
   consumePendingNativeCallAction,
+  consumePendingSharedText,
   setAndroidCanGoBack,
 } from './lib/nativeAuth';
 import {
   AppNotificationStatus,
+  consumePendingNotificationConversationId,
   dismissIncomingCallAlert,
   getNotificationStatus,
   isNotificationPromptDismissed,
@@ -41,6 +44,7 @@ import {
 import { ChatWindow } from './components/chat/ChatWindow';
 import { ConversationList } from './components/chat/ConversationList';
 import { NewGroupModal } from './components/chat/NewGroupModal';
+import { ShareTargetModal } from './components/chat/ShareTargetModal';
 import { Avatar } from './components/common/Avatar';
 import { OfflineIndicator } from './components/common/PWAInstallButton';
 import { SplashScreen, VibeMark } from './components/common/VibeLogo';
@@ -77,6 +81,8 @@ export default function App() {
     profilesCache,
     incomingRequests,
     incomingCall,
+    blockedIds,
+    isNetworkOnline,
     activePalette,
     activeThemeId,
     resolvedColorMode,
@@ -112,11 +118,14 @@ export default function App() {
   const [showStatusCreator, setShowStatusCreator] = useState(false);
   const [viewingStatus, setViewingStatus] = useState<DailyStatus | null>(null);
   const [activeCall, setActiveCall] = useState<ActiveCallConfig | null>(null);
+  const [pendingSharedText, setPendingSharedText] = useState<string>(() => consumePendingSharedText());
   const [notifStatus, setNotifStatus] = useState<AppNotificationStatus>(() => getNotificationStatus());
   const [notifDismissed, setNotifDismissed] = useState<boolean>(() => isNotificationPromptDismissed());
 
   const incomingCallRef = useRef<CallSession | null>(null);
   incomingCallRef.current = incomingCall;
+  const activeCallRef = useRef<ActiveCallConfig | null>(null);
+  activeCallRef.current = activeCall;
 
   useEffect(() => {
     const timer = window.setTimeout(() => setSplashDone(true), 1050);
@@ -132,6 +141,7 @@ export default function App() {
     setShowStatusCreator(false);
     setViewingStatus(null);
     setActiveCall(null);
+    setPendingSharedText('');
   }, [firebaseUser?.uid]);
 
   // Keep VibeContext informed of which chat is actively visible so notifications trigger accurately
@@ -157,9 +167,102 @@ export default function App() {
     }
   }, [profile, inviteUsername]);
 
+  // Open specific conversation when user taps a Web, Tauri, PWA, or Android notification
+  const [pendingNotifChatId, setPendingNotifChatId] = useState<string | null>(() => {
+    try {
+      const fromUrl = new URLSearchParams(window.location.search).get('chat')?.trim();
+      if (fromUrl) return fromUrl;
+    } catch {
+      // ignore
+    }
+    return consumePendingNotificationConversationId() || null;
+  });
+
+  useEffect(() => {
+    const queueConversationOpen = (convId?: string | null) => {
+      const clean = (convId || '').trim();
+      if (clean) setPendingNotifChatId(clean);
+    };
+
+    const onOpenConvEvent = (ev: Event) => {
+      const detail = (ev as CustomEvent<string>).detail;
+      queueConversationOpen(detail || consumePendingNotificationConversationId());
+    };
+
+    const onSwMessage = (ev: MessageEvent) => {
+      const data = ev.data as { type?: string; conversationId?: string } | null;
+      if (data?.type === 'vibe-open-conversation' && data.conversationId) {
+        queueConversationOpen(data.conversationId);
+      }
+    };
+
+    const onFocusSync = () => {
+      const nativePending = consumePendingNotificationConversationId();
+      if (nativePending) queueConversationOpen(nativePending);
+    };
+
+    window.addEventListener('vibe-open-conversation', onOpenConvEvent);
+    window.addEventListener('focus', onFocusSync);
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.addEventListener('message', onSwMessage);
+    }
+    return () => {
+      window.removeEventListener('vibe-open-conversation', onOpenConvEvent);
+      window.removeEventListener('focus', onFocusSync);
+      if ('serviceWorker' in navigator) {
+        navigator.serviceWorker.removeEventListener('message', onSwMessage);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!profile || !pendingNotifChatId) return;
+    const match = conversations.find((c) => c.id === pendingNotifChatId);
+    if (match) {
+      setSelectedChatId(match.id);
+      setActiveTab('chats');
+      setPendingNotifChatId(null);
+      try {
+        const url = new URL(window.location.href);
+        if (url.searchParams.has('chat')) {
+          url.searchParams.delete('chat');
+          window.history.replaceState({}, '', url.toString());
+        }
+      } catch {
+        // ignore
+      }
+    }
+  }, [profile, pendingNotifChatId, conversations]);
+
+  // Capture shared text / external links from Android's system Share menu (ACTION_SEND)
+  useEffect(() => {
+    const syncSharedText = () => {
+      const incoming = consumePendingSharedText();
+      if (incoming.trim()) {
+        setPendingSharedText(incoming);
+      }
+    };
+    const onSharedEvent = (ev: Event) => {
+      const detail = (ev as CustomEvent<string>).detail;
+      if (typeof detail === 'string' && detail.trim()) {
+        setPendingSharedText(detail);
+      } else {
+        syncSharedText();
+      }
+    };
+    syncSharedText();
+    window.addEventListener('vibe-shared-text', onSharedEvent);
+    window.addEventListener('focus', syncSharedText);
+    return () => {
+      window.removeEventListener('vibe-shared-text', onSharedEvent);
+      window.removeEventListener('focus', syncSharedText);
+    };
+  }, []);
+
   const acceptCallSession = useCallback(
     (call: CallSession) => {
       if (!profile || !call.offer) return;
+      if (activeCallRef.current) return;
       dismissIncomingCallAlert(call.id);
       setActiveCall({
         mode: 'incoming',
@@ -336,9 +439,8 @@ export default function App() {
   };
 
   const totalUnread = useMemo(
-    () =>
-      Object.values(memberStates).reduce((acc, m) => acc + (m.archived ? 0 : m.unreadCount || 0), 0),
-    [memberStates]
+    () => computeTotalUnreadCount(conversations, memberStates, profile?.uid, blockedIds),
+    [conversations, memberStates, profile?.uid, blockedIds]
   );
 
   const selectedConversation = useMemo(
@@ -353,6 +455,14 @@ export default function App() {
 
   const handleStartCall = (kind: 'voice' | 'video', targetUid: string, targetName: string) => {
     if (!profile || !selectedConversation) return;
+    if (activeCallRef.current) {
+      notify('A call is already in progress.', 'info');
+      return;
+    }
+    if (blockedIds.includes(targetUid)) {
+      notify('Calling is disabled for blocked contacts.', 'error');
+      return;
+    }
     setActiveCall({
       mode: 'outgoing',
       callId: `call_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
@@ -472,7 +582,7 @@ export default function App() {
               src={profile.photoURL}
               name={profile.displayName}
               size="sm"
-              isOnline={profile.showOnlineStatus}
+              isOnline={profile.showOnlineStatus && isNetworkOnline}
               showOnlineDot
             />
             <div className="hidden xl:block text-left min-w-0">
@@ -778,6 +888,17 @@ export default function App() {
       )}
 
       {activeCall && <ActiveCallModal config={activeCall} onEnded={() => setActiveCall(null)} />}
+
+      {pendingSharedText && (
+        <ShareTargetModal
+          sharedText={pendingSharedText}
+          onClose={() => setPendingSharedText('')}
+          onSentToConversation={(convId) => {
+            setPendingSharedText('');
+            openChat(convId);
+          }}
+        />
+      )}
 
       {updater.modalOpen && updater.latestRelease && (
         <UpdateModal

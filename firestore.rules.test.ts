@@ -10,7 +10,7 @@ import {
   initializeTestEnvironment,
   RulesTestEnvironment,
 } from '@firebase/rules-unit-testing';
-import { doc, getDoc, getDocs, collection, setDoc, updateDoc, serverTimestamp } from 'firebase/firestore';
+import { doc, getDoc, getDocs, collection, setDoc, updateDoc, deleteDoc, serverTimestamp } from 'firebase/firestore';
 
 let testEnv: RulesTestEnvironment;
 
@@ -114,21 +114,267 @@ export async function runDirtyDozenChecks() {
     })
   );
 
-  // 12. Cross-User Call Interception -> DENIED
+  // 12. Cross-User Call Interception & Conversation Participant Validation
+  await assertSucceeds(
+    setDoc(doc(alice.firestore(), 'conversations', 'dm_alice_bob'), {
+      type: 'direct',
+      memberIds: ['alice'],
+      adminIds: ['alice'],
+      createdBy: 'alice',
+      name: '',
+      description: '',
+      avatarURL: '',
+      lastMessageText: 'Hi',
+      lastMessageSenderId: 'alice',
+      lastMessageType: 'text',
+      lastMessageAt: serverTimestamp(),
+      disappearingSeconds: 0,
+      themeId: '',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    })
+  );
+  await assertFails(
+    updateDoc(doc(mallory.firestore(), 'conversations', 'dm_alice_bob'), {
+      memberIds: ['alice', 'mallory'],
+      adminIds: ['alice', 'mallory'],
+      updatedAt: serverTimestamp(),
+    })
+  );
+  await assertSucceeds(
+    updateDoc(doc(bob.firestore(), 'conversations', 'dm_alice_bob'), {
+      memberIds: ['alice', 'bob'],
+      adminIds: ['alice', 'bob'],
+      updatedAt: serverTimestamp(),
+    })
+  );
+  await assertFails(
+    setDoc(doc(mallory.firestore(), 'calls', 'call_unauth'), {
+      conversationId: 'dm_alice_bob',
+      callerId: 'mallory',
+      callerName: 'Mallory',
+      callerPhotoURL: '',
+      calleeId: 'bob',
+      calleeName: 'Bob',
+      kind: 'voice',
+      status: 'ringing',
+      offer: { type: 'offer', sdp: 'v=0' },
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    })
+  );
   await assertSucceeds(
     setDoc(doc(alice.firestore(), 'calls', 'call_1'), {
       conversationId: 'dm_alice_bob',
       callerId: 'alice',
-      calleeId: 'bob',
       callerName: 'Alice',
       callerPhotoURL: '',
+      calleeId: 'bob',
+      calleeName: 'Bob',
       kind: 'voice',
       status: 'ringing',
+      offer: { type: 'offer', sdp: 'v=0' },
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     })
   );
   await assertFails(getDoc(doc(mallory.firestore(), 'calls', 'call_1')));
+  await assertSucceeds(
+    setDoc(doc(alice.firestore(), 'calls', 'call_1', 'candidates', 'c1'), {
+      senderId: 'alice',
+      candidate: { candidate: 'candidate:1 1 udp 2122260223 192.168.1.1 5000 typ host', sdpMid: '0', sdpMLineIndex: 0 },
+      createdAt: serverTimestamp(),
+    })
+  );
+  await assertFails(
+    setDoc(doc(mallory.firestore(), 'calls', 'call_1', 'candidates', 'c_bad'), {
+      senderId: 'mallory',
+      candidate: { candidate: 'candidate:1', sdpMid: '0', sdpMLineIndex: 0 },
+      createdAt: serverTimestamp(),
+    })
+  );
+
+  // 14. Referrals: single immutable attribution per invitedUid, no self-referral, no duplicate updates
+  await assertSucceeds(
+    setDoc(doc(bob.firestore(), 'users', 'bob'), {
+      uid: 'bob',
+      username: 'bob',
+      displayName: 'Bob',
+      photoURL: '',
+      bio: '',
+      isOnline: true,
+      lastSeen: serverTimestamp(),
+      showOnlineStatus: true,
+      showLastSeen: true,
+      showReadReceipts: true,
+      whoCanMessage: 'everyone',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    })
+  );
+  await assertFails(
+    setDoc(doc(bob.firestore(), 'referrals', 'bob'), {
+      invitedUid: 'bob',
+      invitedUsername: 'bob',
+      invitedDisplayName: 'Bob',
+      invitedPhotoURL: '',
+      referrerUid: 'bob',
+      referrerUsername: 'bob',
+      referrerDisplayName: 'Bob',
+      source: 'invite_link',
+      status: 'completed',
+      createdAt: serverTimestamp(),
+    })
+  );
+  await assertSucceeds(
+    setDoc(doc(bob.firestore(), 'referrals', 'bob'), {
+      invitedUid: 'bob',
+      invitedUsername: 'bob',
+      invitedDisplayName: 'Bob',
+      invitedPhotoURL: '',
+      referrerUid: 'alice',
+      referrerUsername: 'alice',
+      referrerDisplayName: 'Alice',
+      source: 'invite_link',
+      status: 'completed',
+      createdAt: serverTimestamp(),
+    })
+  );
+  await assertFails(
+    updateDoc(doc(bob.firestore(), 'referrals', 'bob'), {
+      referrerUid: 'mallory',
+    })
+  );
+
+  // 15. Message delivery + read receipt timestamp map updates
+  await assertSucceeds(
+    setDoc(doc(alice.firestore(), 'conversations', 'dm_alice_bob', 'messages', 'msg_1'), {
+      conversationId: 'dm_alice_bob',
+      senderId: 'alice',
+      senderName: 'Alice',
+      type: 'text',
+      text: 'Hello Bob',
+      mediaURL: '',
+      mediaName: '',
+      mediaSize: 0,
+      mediaMime: '',
+      mediaDuration: 0,
+      forwarded: false,
+      edited: false,
+      deleted: false,
+      reactions: {},
+      readBy: ['alice'],
+      deliveredTo: ['alice'],
+      effect: 'none',
+      status: 'sent',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    })
+  );
+  await assertSucceeds(
+    updateDoc(doc(bob.firestore(), 'conversations', 'dm_alice_bob', 'messages', 'msg_1'), {
+      deliveredTo: ['alice', 'bob'],
+      'deliveredAt.bob': serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    })
+  );
+  await assertSucceeds(
+    updateDoc(doc(bob.firestore(), 'conversations', 'dm_alice_bob', 'messages', 'msg_1'), {
+      readBy: ['alice', 'bob'],
+      'readAt.bob': serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    })
+  );
+
+  // 16. Blocking Enforcement: Alice blocks Bob -> Bob cannot message, call, friend-request, or tamper block doc
+  await assertSucceeds(
+    setDoc(doc(alice.firestore(), 'users', 'alice', 'blocked', 'bob'), {
+      blockerId: 'alice',
+      blockedId: 'bob',
+      createdAt: serverTimestamp(),
+    })
+  );
+  await assertFails(getDocs(collection(bob.firestore(), 'users', 'alice', 'blocked')));
+  await assertFails(deleteDoc(doc(bob.firestore(), 'users', 'alice', 'blocked', 'bob')));
+  await assertFails(
+    setDoc(doc(bob.firestore(), 'conversations', 'dm_alice_bob', 'messages', 'msg_blocked'), {
+      conversationId: 'dm_alice_bob',
+      senderId: 'bob',
+      senderName: 'Bob',
+      type: 'text',
+      text: 'Bypass attempt',
+      mediaURL: '',
+      mediaName: '',
+      mediaSize: 0,
+      mediaMime: '',
+      mediaDuration: 0,
+      forwarded: false,
+      edited: false,
+      deleted: false,
+      reactions: {},
+      readBy: ['bob'],
+      deliveredTo: ['bob'],
+      effect: 'none',
+      status: 'sent',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    })
+  );
+  await assertFails(
+    setDoc(doc(bob.firestore(), 'calls', 'call_blocked'), {
+      conversationId: 'dm_alice_bob',
+      callerId: 'bob',
+      callerName: 'Bob',
+      calleeId: 'alice',
+      calleeName: 'Alice',
+      kind: 'voice',
+      status: 'ringing',
+      offer: { type: 'offer', sdp: 'v=0' },
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    })
+  );
+  await assertFails(
+    setDoc(doc(bob.firestore(), 'friendRequests', 'bob_alice'), {
+      fromUid: 'bob',
+      toUid: 'alice',
+      fromUsername: 'bob',
+      fromDisplayName: 'Bob',
+      fromPhotoURL: '',
+      toUsername: 'alice',
+      toDisplayName: 'Alice',
+      status: 'pending',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    })
+  );
+
+  // 17. Unblocking restores Bob's ability to message Alice
+  await assertSucceeds(deleteDoc(doc(alice.firestore(), 'users', 'alice', 'blocked', 'bob')));
+  await assertSucceeds(
+    setDoc(doc(bob.firestore(), 'conversations', 'dm_alice_bob', 'messages', 'msg_after_unblock'), {
+      conversationId: 'dm_alice_bob',
+      senderId: 'bob',
+      senderName: 'Bob',
+      type: 'text',
+      text: 'Unblocked',
+      mediaURL: '',
+      mediaName: '',
+      mediaSize: 0,
+      mediaMime: '',
+      mediaDuration: 0,
+      forwarded: false,
+      edited: false,
+      deleted: false,
+      reactions: {},
+      readBy: ['bob'],
+      deliveredTo: ['bob'],
+      effect: 'none',
+      status: 'sent',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    })
+  );
 
   await testEnv.cleanup();
 }

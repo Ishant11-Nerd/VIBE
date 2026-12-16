@@ -8,30 +8,57 @@ self.addEventListener('push', (event) => {
   } catch {
     payload = { notification: { title: 'VIBE', body: event.data.text() } };
   }
-  const title = payload.notification?.title || 'VIBE';
+  const data = payload.data || {};
+  const convId = typeof data.conversationId === 'string' ? data.conversationId.trim() : '';
+  const tag = typeof data.tag === 'string' && data.tag
+    ? data.tag
+    : convId
+      ? `msg_${convId}`
+      : undefined;
+  const title = payload.notification?.title || data.title || 'VIBE';
+  const body = payload.notification?.body || data.body || 'New message on VIBE';
+  const targetUrl = data.url || (convId ? `/?chat=${encodeURIComponent(convId)}` : '/');
+
   const options = {
-    body: payload.notification?.body || 'New message on VIBE',
+    body,
     icon: '/pwa-192x192.png',
     badge: '/pwa-192x192.png',
     vibrate: [120, 60, 120],
-    data: payload.data || { url: '/' },
+    tag,
+    renotify: true,
+    data: {
+      ...data,
+      conversationId: convId,
+      url: targetUrl,
+    },
   };
   event.waitUntil(self.registration.showNotification(title, options));
 });
 
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
-  const targetUrl = (event.notification.data && event.notification.data.url) || '/';
+  const data = event.notification.data || {};
+  const convId = typeof data.conversationId === 'string' ? data.conversationId.trim() : '';
+  const targetUrl = data.url || (convId ? `/?chat=${encodeURIComponent(convId)}` : '/');
+
   event.waitUntil(
-    clients.matchAll({ type: 'window', includeUncontrolled: true }).then((windowClients) => {
+    clients.matchAll({ type: 'window', includeUncontrolled: true }).then(async (windowClients) => {
       for (const client of windowClients) {
         if ('focus' in client) {
-          return client.focus();
+          await client.focus();
+          if (convId && 'postMessage' in client) {
+            client.postMessage({
+              type: 'vibe-open-conversation',
+              conversationId: convId,
+            });
+          }
+          return client;
         }
       }
       if (clients.openWindow) {
         return clients.openWindow(targetUrl);
       }
+      return undefined;
     })
   );
 });

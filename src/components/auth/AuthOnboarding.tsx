@@ -17,6 +17,7 @@ import {
   Eye,
   EyeOff,
   Heart,
+  Link2,
   Loader2,
   Lock,
   Mail,
@@ -26,6 +27,7 @@ import {
   Sparkles,
   Sun,
   User as UserIcon,
+  X,
 } from 'lucide-react';
 import {
   evaluatePasswordRequirements,
@@ -34,13 +36,15 @@ import {
   validatePasswordForSignup,
 } from '../../lib/authHelpers';
 import { auth } from '../../lib/firebase';
-import { compressImage, uploadMediaToStorage, useResolvedMediaUrl } from '../../lib/media';
+import { uploadMediaToStorage, useResolvedMediaUrl } from '../../lib/media';
 import {
   completeUserOnboarding,
+  extractUsernameFromInput,
   isUsernameAvailable,
   sanitizeUsername,
 } from '../../lib/vibeService';
 import { useVibe } from '../../context/VibeContext';
+import { AvatarCropModal } from '../common/AvatarCropModal';
 import { VibeMark } from '../common/VibeLogo';
 import { ThemeDecorations } from '../themes/ThemeDecorations';
 
@@ -55,6 +59,9 @@ export const AuthOnboarding: React.FC = () => {
     activeThemeId,
     logout,
     notify,
+    inviteUsername,
+    setInviteUsername,
+    clearInviteUsername,
   } = useVibe();
 
   const isDark = resolvedColorMode === 'dark';
@@ -101,16 +108,27 @@ export const AuthOnboarding: React.FC = () => {
     }
   }, [firebaseUser?.uid, firebaseUser?.displayName, firebaseUser?.photoURL]);
 
-  // Profile setup state
+  // Profile setup & invite attribution state
   const [username, setUsername] = useState('');
   const [displayName, setDisplayName] = useState(firebaseUser?.displayName || '');
   const [bio, setBio] = useState('');
   const [photoURL, setPhotoURL] = useState(firebaseUser?.photoURL || '');
+  const [inviteInput, setInviteInput] = useState<string>(inviteUsername || '');
+  const [referralSource, setReferralSource] = useState<'invite_link' | 'manual_code'>(
+    inviteUsername ? 'invite_link' : 'manual_code'
+  );
   const [usernameStatus, setUsernameStatus] = useState<'idle' | 'checking' | 'available' | 'taken'>(
     'idle'
   );
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
-  const resolvedAvatarPreview = useResolvedMediaUrl(photoURL || firebaseUser?.photoURL || '');
+  const [cropFile, setCropFile] = useState<File | null>(null);
+  const resolvedAvatarPreview = useResolvedMediaUrl(photoURL);
+
+  useEffect(() => {
+    if (inviteUsername) {
+      setInviteInput((prev) => (prev ? prev : inviteUsername));
+    }
+  }, [inviteUsername]);
 
   const handleEmailAuth = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -205,18 +223,24 @@ export const AuthOnboarding: React.FC = () => {
     }
   };
 
-  const handleAvatarUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleAvatarUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file || !firebaseUser) return;
+    setCropFile(file);
+  };
+
+  const handleConfirmOnboardingAvatar = async (croppedBlob: Blob) => {
+    if (!firebaseUser) return;
     setUploadingPhoto(true);
     try {
-      const compressed = await compressImage(file, 512, 0.85);
       const url = await uploadMediaToStorage(
-        compressed,
+        croppedBlob,
         `avatars/${firebaseUser.uid}/profile_${Date.now()}.jpg`,
         'image/jpeg'
       );
       setPhotoURL(url);
+      setCropFile(null);
       notify('Profile photo uploaded', 'success');
     } catch (err) {
       setErrorMsg(
@@ -224,8 +248,8 @@ export const AuthOnboarding: React.FC = () => {
           ? err.message
           : 'Photo upload failed. You can continue and add a photo anytime in Settings.'
       );
+      throw err;
     } finally {
-      e.target.value = '';
       setUploadingPhoto(false);
     }
   };
@@ -239,6 +263,11 @@ export const AuthOnboarding: React.FC = () => {
       setErrorMsg('Choose a unique username (at least 3 letters, numbers, or underscores).');
       return;
     }
+    const resolvedInvite = extractUsernameFromInput(inviteInput);
+    const validReferrer =
+      resolvedInvite && resolvedInvite.length >= 3 && resolvedInvite !== clean
+        ? resolvedInvite
+        : null;
     setBusyAction('profile');
     try {
       await completeUserOnboarding({
@@ -249,7 +278,15 @@ export const AuthOnboarding: React.FC = () => {
         photoURL: photoURL || firebaseUser.photoURL || '',
         bio: bio.trim(),
         initialMode: colorMode,
+        invitedByUsername: validReferrer,
+        referralSource:
+          validReferrer && inviteUsername && validReferrer === inviteUsername
+            ? referralSource
+            : 'manual_code',
       });
+      if (validReferrer) {
+        clearInviteUsername();
+      }
       notify('Welcome to VIBE', 'success');
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Could not create profile.');
@@ -261,7 +298,7 @@ export const AuthOnboarding: React.FC = () => {
   // Case 1: Signed in via Email/Password, awaiting email verification
   if (firebaseUser && !firebaseUser.emailVerified) {
     return (
-      <div className="relative min-h-screen flex items-center justify-center p-6 pt-safe pb-safe bg-[var(--vibe-app-bg)] text-[var(--vibe-text)] overflow-hidden">
+      <div className="relative h-app-screen overflow-y-auto touch-scroll flex items-center justify-center p-6 pt-safe pb-safe bg-[var(--vibe-app-bg)] text-[var(--vibe-text)]">
         <ThemeDecorations themeId={activeThemeId} mode={resolvedColorMode} variant="auth" />
         <div className="relative z-10 max-w-md w-full rounded-3xl p-8 bg-[var(--vibe-surface)] border border-[var(--vibe-border)] shadow-xl">
           <div className="flex items-center justify-between gap-3 mb-6">
@@ -285,6 +322,15 @@ export const AuthOnboarding: React.FC = () => {
             <strong className="text-[var(--vibe-text)]">{firebaseUser.email}</strong>. Open the
             link in your inbox (or spam folder) to secure your account, then tap below.
           </p>
+
+          {inviteUsername && (
+            <div className="mt-4 rounded-xl px-3.5 py-2.5 text-xs bg-[var(--vibe-accent-soft)] border border-[var(--vibe-accent)]/30 flex items-center gap-2 font-medium">
+              <Link2 className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--vibe-accent)' }} />
+              <span>
+                Invite from <strong>@{inviteUsername}</strong> saved for onboarding.
+              </span>
+            </div>
+          )}
 
           {infoMsg && (
             <div className="mt-4 rounded-xl p-3 text-xs bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 flex items-start gap-2 font-medium">
@@ -377,7 +423,7 @@ export const AuthOnboarding: React.FC = () => {
   // Case 2: Authenticated & verified, needs to claim unique @username & set up profile
   if (firebaseUser && profileLoaded && !profile) {
     return (
-      <div className="relative min-h-screen flex items-center justify-center p-5 pt-safe pb-safe bg-[var(--vibe-app-bg)] text-[var(--vibe-text)] overflow-hidden">
+      <div className="relative h-app-screen overflow-y-auto touch-scroll flex items-center justify-center p-5 pt-safe pb-safe bg-[var(--vibe-app-bg)] text-[var(--vibe-text)]">
         <ThemeDecorations themeId={activeThemeId} mode={resolvedColorMode} variant="auth" />
         <div className="relative z-10 max-w-md w-full rounded-3xl p-7 sm:p-8 bg-[var(--vibe-surface)] border border-[var(--vibe-border)] shadow-xl">
           <div className="flex items-center justify-between mb-6">
@@ -440,11 +486,28 @@ export const AuthOnboarding: React.FC = () => {
                   />
                 </label>
               </div>
-              <div className="text-xs text-[var(--vibe-text-muted)]">
+              <div className="text-xs text-[var(--vibe-text-muted)] space-y-1">
                 <p className="font-semibold text-[var(--vibe-text)]">Profile photo</p>
-                <p>{uploadingPhoto ? 'Uploading...' : 'Optional — tap camera to upload'}</p>
+                <p>{uploadingPhoto ? 'Uploading...' : 'Optional — tap camera to crop & upload'}</p>
+                {photoURL && (
+                  <button
+                    type="button"
+                    onClick={() => setPhotoURL('')}
+                    className="text-rose-500 font-semibold hover:underline cursor-pointer"
+                  >
+                    Remove photo
+                  </button>
+                )}
               </div>
             </div>
+
+            {cropFile && (
+              <AvatarCropModal
+                file={cropFile}
+                onCancel={() => setCropFile(null)}
+                onConfirm={handleConfirmOnboardingAvatar}
+              />
+            )}
 
             <div>
               <label className="block text-xs font-semibold mb-1.5">Username</label>
@@ -499,6 +562,47 @@ export const AuthOnboarding: React.FC = () => {
               />
             </div>
 
+            <div>
+              <div className="flex items-center justify-between mb-1.5">
+                <label className="block text-xs font-semibold">
+                  Invite code or link <span className="text-[var(--vibe-text-muted)] font-normal">(optional)</span>
+                </label>
+                {inviteInput && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setInviteInput('');
+                      clearInviteUsername();
+                    }}
+                    className="text-[11px] font-medium text-[var(--vibe-text-muted)] hover:text-[var(--vibe-text)] cursor-pointer"
+                  >
+                    Clear
+                  </button>
+                )}
+              </div>
+              <div className="relative">
+                <Link2 className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-[var(--vibe-text-muted)]" />
+                <input
+                  type="text"
+                  value={inviteInput}
+                  onChange={(e) => {
+                    setInviteInput(e.target.value);
+                    setReferralSource('manual_code');
+                  }}
+                  onBlur={() => {
+                    const extracted = extractUsernameFromInput(inviteInput);
+                    if (extracted) {
+                      setInviteInput(extracted);
+                      setInviteUsername(extracted);
+                    }
+                  }}
+                  placeholder="@friend_username or invite link"
+                  maxLength={180}
+                  className="w-full h-11 pl-10 pr-4 rounded-xl border border-[var(--vibe-border)] bg-[var(--vibe-app-bg)] text-sm focus:outline-none focus:ring-2 focus:ring-[var(--vibe-accent)]"
+                />
+              </div>
+            </div>
+
             {errorMsg && <p className="text-xs text-rose-500 font-medium">{errorMsg}</p>}
 
             <button
@@ -527,7 +631,7 @@ export const AuthOnboarding: React.FC = () => {
 
   // Case 3: Unauthenticated Onboarding & Sign In / Sign Up screen
   return (
-    <div className="min-h-screen grid lg:grid-cols-12 bg-[var(--vibe-app-bg)] text-[var(--vibe-text)]">
+    <div className="h-app-screen overflow-y-auto touch-scroll grid lg:grid-cols-12 bg-[var(--vibe-app-bg)] text-[var(--vibe-text)]">
       {/* Left editorial showcase (desktop) */}
       <div
         className={`hidden lg:flex lg:col-span-7 relative overflow-hidden p-12 flex-col justify-between transition-colors ${
@@ -655,6 +759,41 @@ export const AuthOnboarding: React.FC = () => {
                 ? 'Enter your email address and we will send you a password reset link.'
                 : 'Sign in with your email and password to pick up right where you left off.'}
           </p>
+
+          {inviteUsername && authMode !== 'reset' && (
+            <div className="mt-4 rounded-2xl px-3.5 py-2.5 border border-[var(--vibe-accent)]/40 bg-[var(--vibe-accent-soft)] flex items-center justify-between gap-2 text-xs">
+              <div className="flex items-center gap-2 min-w-0">
+                <Link2 className="w-4 h-4 shrink-0" style={{ color: 'var(--vibe-accent)' }} />
+                <span className="truncate font-medium">
+                  Invited by <strong>@{inviteUsername}</strong>
+                </span>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                {authMode === 'signin' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAuthMode('signup');
+                      setErrorMsg(null);
+                      setInfoMsg(null);
+                    }}
+                    className="font-bold hover:underline cursor-pointer"
+                    style={{ color: 'var(--vibe-accent)' }}
+                  >
+                    Join
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={clearInviteUsername}
+                  className="w-6 h-6 rounded-lg hover:bg-black/10 dark:hover:bg-white/10 flex items-center justify-center text-[var(--vibe-text-muted)] cursor-pointer"
+                  aria-label="Dismiss invite"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+          )}
 
           {/* Mode Toggle Tabs */}
           {authMode !== 'reset' && (

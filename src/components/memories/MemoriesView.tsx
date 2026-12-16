@@ -26,7 +26,7 @@ import { useVibe } from '../../context/VibeContext';
 import { daysBetween, daysUntilNextOccurrence, formatConversationTime } from '../../lib/dateUtils';
 import { db } from '../../lib/firebase';
 import { useResolvedMediaUrl } from '../../lib/media';
-import { unstarMessage, updateMemory } from '../../lib/vibeService';
+import { getConversationLoveNickname, unstarMessage, updateMemory } from '../../lib/vibeService';
 import {
   MemoryItem,
   MemoryMediaItem,
@@ -1019,7 +1019,9 @@ export const MemoriesView: React.FC<MemoriesViewProps> = ({ onOpenChat }) => {
           {loveChats.map((lc) => {
             const otherId = lc.memberIds.find((id) => id !== profile.uid) || '';
             const label =
-              lc.loveMode?.partnerNickname || profilesCache[otherId]?.displayName || 'Love Chat';
+              getConversationLoveNickname(lc, otherId) ||
+              profilesCache[otherId]?.displayName ||
+              'Love Chat';
             const togetherDays = lc.loveMode?.relationshipStartDate
               ? daysBetween(lc.loveMode.relationshipStartDate)
               : 0;
