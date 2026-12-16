@@ -224,6 +224,7 @@ import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
 import com.getcapacitor.BridgeActivity;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStream;
@@ -237,6 +238,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -284,6 +286,7 @@ ${aliasMapInit}
     private final AtomicBoolean updateDownloadCancelled = new AtomicBoolean(false);
     private final AtomicBoolean updateDownloadRunning = new AtomicBoolean(false);
     private volatile boolean pendingInstallAfterPermission = false;
+    private final Map<String, String> pendingTextFetchResults = new ConcurrentHashMap<>();
 
     private final AtomicInteger notificationIdSeq = new AtomicInteger(1000);
     private final ExecutorService ioExecutor = Executors.newCachedThreadPool();
@@ -593,6 +596,60 @@ ${aliasMapInit}
                 return lastUpdateEventJson != null ? lastUpdateEventJson : "";
             }
         }
+
+        @JavascriptInterface
+        public void requestTrustedReleaseText(final String requestId, final String rawUrl) {
+            fetchTrustedReleaseTextAsync(requestId, rawUrl);
+        }
+
+        @JavascriptInterface
+        public String consumeTrustedReleaseText(final String requestId) {
+            if (requestId == null) return "";
+            String safeId = requestId.replaceAll("[^a-zA-Z0-9_-]", "");
+            if (safeId.isEmpty()) return "";
+            String val = pendingTextFetchResults.remove(safeId);
+            return val != null ? val : "";
+        }
+    }
+
+    private void fetchTrustedReleaseTextAsync(final String requestId, final String rawUrl) {
+        final String safeId = requestId != null ? requestId.replaceAll("[^a-zA-Z0-9_-]", "") : "";
+        if (safeId.isEmpty()) return;
+
+        final String cleanUrl = rawUrl != null ? rawUrl.trim() : "";
+        if (!cleanUrl.toLowerCase(Locale.US).startsWith(TRUSTED_RELEASE_PREFIX.toLowerCase(Locale.US))) {
+            pendingTextFetchResults.put(safeId, "");
+            dispatchJsEvent("vibe-release-text-" + safeId);
+            return;
+        }
+
+        ioExecutor.execute(() -> {
+            HttpURLConnection conn = null;
+            String result = "";
+            try {
+                conn = openTrustedDownloadConnection(cleanUrl);
+                try (InputStream is = conn.getInputStream();
+                     ByteArrayOutputStream baos = new ByteArrayOutputStream()) {
+                    byte[] buffer = new byte[4096];
+                    int total = 0;
+                    int read;
+                    while ((read = is.read(buffer)) != -1) {
+                        total += read;
+                        if (total > 65536) {
+                            throw new IllegalStateException("Checksum manifest exceeds maximum allowed size.");
+                        }
+                        baos.write(buffer, 0, read);
+                    }
+                    result = baos.toString(StandardCharsets.UTF_8.name());
+                }
+            } catch (Exception ignored) {
+                result = "";
+            } finally {
+                if (conn != null) conn.disconnect();
+                pendingTextFetchResults.put(safeId, result);
+                dispatchJsEvent("vibe-release-text-" + safeId);
+            }
+        });
     }
 
     private void emitUpdateEvent(

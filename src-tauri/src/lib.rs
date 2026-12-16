@@ -255,6 +255,63 @@ async fn download_and_install_windows_update(
 }
 
 #[tauri::command]
+async fn fetch_trusted_release_text(download_url: String) -> Result<String, String> {
+    let clean_url = download_url.trim().to_string();
+    if !clean_url
+        .to_ascii_lowercase()
+        .starts_with(&TRUSTED_RELEASE_PREFIX.to_ascii_lowercase())
+    {
+        return Err("Blocked checksum fetch from an untrusted URL.".to_string());
+    }
+
+    let parsed_initial = Url::parse(&clean_url).map_err(|_| "Malformed checksum URL.".to_string())?;
+    if !is_allowed_github_host(&parsed_initial) {
+        return Err("Blocked checksum fetch from untrusted host.".to_string());
+    }
+
+    let redirect_policy = Policy::custom(|attempt| {
+        if attempt.previous().len() >= 6 {
+            attempt.error("Too many redirects while fetching checksum.")
+        } else if !is_allowed_github_host(attempt.url()) {
+            attempt.error("Blocked redirect to untrusted checksum host.")
+        } else {
+            attempt.follow()
+        }
+    });
+
+    let client = reqwest::Client::builder()
+        .redirect(redirect_policy)
+        .user_agent("VIBE-Windows-Updater")
+        .build()
+        .map_err(|e| format!("Failed to initialize HTTP client: {}", e))?;
+
+    let response = client
+        .get(&clean_url)
+        .send()
+        .await
+        .map_err(|e| format!("Network error while fetching checksum: {}", e))?;
+
+    if !response.status().is_success() {
+        return Err(format!(
+            "Checksum server responded with HTTP {}.",
+            response.status().as_u16()
+        ));
+    }
+
+    let mut bytes_buf: Vec<u8> = Vec::new();
+    let mut stream = response.bytes_stream();
+    while let Some(chunk_res) = stream.next().await {
+        let chunk = chunk_res.map_err(|e| format!("Failed reading checksum response: {}", e))?;
+        if bytes_buf.len() + chunk.len() > 65_536 {
+            return Err("Checksum manifest exceeds maximum allowed size.".to_string());
+        }
+        bytes_buf.extend_from_slice(&chunk);
+    }
+
+    String::from_utf8(bytes_buf).map_err(|_| "Checksum file is not valid UTF-8.".to_string())
+}
+
+#[tauri::command]
 fn open_external_url(url: String) -> Result<(), String> {
     let trimmed = url.trim();
     if trimmed.is_empty() || trimmed.len() > 2048 || trimmed.chars().any(|c| c.is_control() || c.is_whitespace()) {
@@ -300,6 +357,7 @@ pub fn run() {
         .plugin(tauri_plugin_notification::init())
         .invoke_handler(tauri::generate_handler![
             download_and_install_windows_update,
+            fetch_trusted_release_text,
             open_external_url
         ])
         .setup(|app| {

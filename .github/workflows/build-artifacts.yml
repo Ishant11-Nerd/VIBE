@@ -176,6 +176,10 @@ jobs:
 
             (cd android && ./gradlew assembleRelease --no-daemon --stacktrace)
             cp "android/app/build/outputs/apk/release/app-release.apk" "artifacts/${APK_NAME}"
+            APKSIGNER_BIN="$(find "${ANDROID_HOME}/build-tools" -maxdepth 2 -name apksigner -type f | sort -V | tail -n 1)"
+            if [ -n "$APKSIGNER_BIN" ]; then
+              "$APKSIGNER_BIN" verify --print-certs "artifacts/${APK_NAME}"
+            fi
             echo "signing_mode=release-signed" >> "$GITHUB_OUTPUT"
           else
             if [ -n "$DEBUG_KEYSTORE_B64" ]; then
@@ -189,6 +193,7 @@ jobs:
 
           cd artifacts
           sha256sum "${APK_NAME}" > "${APK_NAME}.sha256"
+          sha256sum -c "${APK_NAME}.sha256"
           cat "${APK_NAME}.sha256"
 
       - name: Upload Android APK artifact
@@ -315,7 +320,7 @@ jobs:
           cat "VIBE-v${VERSION}-windows-setup.exe.sha256" >> SHA256SUMS.txt
           echo "" >> SHA256SUMS.txt
           sed -i '/^[[:space:]]*$/d' SHA256SUMS.txt
-          rm -f *.sha256
+          sha256sum -c SHA256SUMS.txt
           ls -lh
           cat SHA256SUMS.txt
 
@@ -325,7 +330,9 @@ jobs:
           name: VIBE-v${{ needs.resolve-meta.outputs.version }}-installers
           path: |
             combined-staging/VIBE-v${{ needs.resolve-meta.outputs.version }}-android.apk
+            combined-staging/VIBE-v${{ needs.resolve-meta.outputs.version }}-android.apk.sha256
             combined-staging/VIBE-v${{ needs.resolve-meta.outputs.version }}-windows-setup.exe
+            combined-staging/VIBE-v${{ needs.resolve-meta.outputs.version }}-windows-setup.exe.sha256
             combined-staging/SHA256SUMS.txt
           retention-days: 30
           if-no-files-found: error

@@ -73,6 +73,8 @@ interface VibeAndroidBridgeApi {
   cancelApkUpdateDownload?: () => void;
   installDownloadedApk?: () => void;
   consumeLastUpdateEvent?: () => string;
+  requestTrustedReleaseText?: (requestId: string, url: string) => void;
+  consumeTrustedReleaseText?: (requestId: string) => string;
 }
 
 declare global {
@@ -286,4 +288,54 @@ export function consumeNativeApkUpdateEvent(): NativeApkUpdateEvent | null {
     // ignore
   }
   return null;
+}
+
+export async function fetchNativeAndroidReleaseText(
+  url: string,
+  timeoutMs = 10_000
+): Promise<string | null> {
+  if (typeof window === 'undefined') return null;
+  const bridge = window.VibeAndroidBridge;
+  if (!bridge?.requestTrustedReleaseText || !bridge?.consumeTrustedReleaseText) {
+    return null;
+  }
+
+  const reqId = `req_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+  const eventName = `vibe-release-text-${reqId}`;
+
+  return new Promise<string | null>((resolve) => {
+    let settled = false;
+    const finish = (value: string | null) => {
+      if (settled) return;
+      settled = true;
+      window.removeEventListener(eventName, onReady);
+      window.clearTimeout(timer);
+      resolve(value);
+    };
+
+    const onReady = () => {
+      try {
+        const text = bridge.consumeTrustedReleaseText?.(reqId) ?? '';
+        finish(text ? text : null);
+      } catch {
+        finish(null);
+      }
+    };
+
+    const timer = window.setTimeout(() => {
+      try {
+        const text = bridge.consumeTrustedReleaseText?.(reqId) ?? '';
+        finish(text ? text : null);
+      } catch {
+        finish(null);
+      }
+    }, timeoutMs);
+
+    window.addEventListener(eventName, onReady);
+    try {
+      bridge.requestTrustedReleaseText?.(reqId, url);
+    } catch {
+      finish(null);
+    }
+  });
 }

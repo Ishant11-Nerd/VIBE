@@ -195,11 +195,25 @@ jobs:
           cd android
           ./gradlew assembleRelease --no-daemon --stacktrace
 
+          if [ ! -f app/build/outputs/apk/release/app-release.apk ]; then
+            echo "::error::Signed release APK was not generated at android/app/build/outputs/apk/release/app-release.apk"
+            exit 1
+          fi
+
           mkdir -p ../artifacts
           APK_NAME="VIBE-v${VERSION}-android.apk"
           cp app/build/outputs/apk/release/app-release.apk "../artifacts/${APK_NAME}"
+
+          APKSIGNER_BIN="$(find "${ANDROID_HOME}/build-tools" -maxdepth 2 -name apksigner -type f | sort -V | tail -n 1)"
+          if [ -z "$APKSIGNER_BIN" ]; then
+            echo "::error::apksigner not found under ${ANDROID_HOME}/build-tools"
+            exit 1
+          fi
+          "$APKSIGNER_BIN" verify --print-certs "../artifacts/${APK_NAME}"
+
           cd ../artifacts
           sha256sum "${APK_NAME}" > "${APK_NAME}.sha256"
+          sha256sum -c "${APK_NAME}.sha256"
           cat "${APK_NAME}.sha256"
 
       - name: Upload Android Release Artifact
@@ -327,6 +341,7 @@ jobs:
           cat "VIBE-v${VERSION}-windows-setup.exe.sha256" >> SHA256SUMS.txt
           echo "" >> SHA256SUMS.txt
           sed -i '/^[[:space:]]*$/d' SHA256SUMS.txt
+          sha256sum -c SHA256SUMS.txt
           cd ..
 
           node -e '
@@ -369,7 +384,9 @@ jobs:
 
           gh release create "$TAG" \
             "release-assets/VIBE-v${VERSION}-android.apk" \
+            "release-assets/VIBE-v${VERSION}-android.apk.sha256" \
             "release-assets/VIBE-v${VERSION}-windows-setup.exe" \
+            "release-assets/VIBE-v${VERSION}-windows-setup.exe.sha256" \
             "release-assets/SHA256SUMS.txt" \
             --title "${RELEASE_LABEL}" \
             --notes-file release-notes.md \
@@ -386,7 +403,7 @@ jobs:
             echo ""
             echo "- **Tag:** \`${TAG}\`"
             echo "- **Version:** \`${VERSION}\` (Android \`versionCode\`: \`${VERSION_CODE}\`)"
-            echo "- **Android Asset:** \`VIBE-v${VERSION}-android.apk\`"
-            echo "- **Windows Asset:** \`VIBE-v${VERSION}-windows-setup.exe\`"
+            echo "- **Android Asset:** \`VIBE-v${VERSION}-android.apk\` (+ \`.sha256\`)"
+            echo "- **Windows Asset:** \`VIBE-v${VERSION}-windows-setup.exe\` (+ \`.sha256\`)"
             echo "- **Checksums:** \`SHA256SUMS.txt\`"
           } >> "$GITHUB_STEP_SUMMARY"

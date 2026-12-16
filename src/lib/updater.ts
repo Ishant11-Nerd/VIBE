@@ -9,6 +9,7 @@ import {
 } from './appVersion';
 import {
   cancelNativeAndroidApkUpdate,
+  fetchNativeAndroidReleaseText,
   isNativeAndroidApp,
   NativeApkUpdateEvent,
   openAndroidUnknownSourcesSettings,
@@ -22,6 +23,7 @@ export interface GitHubReleaseAsset {
   size: number;
   content_type: string;
   browser_download_url: string;
+  digest?: string | null;
 }
 
 interface GitHubReleaseApiResponse {
@@ -206,11 +208,23 @@ export function shouldRunPeriodicAutoCheck(): boolean {
   return !Number.isFinite(elapsed) || elapsed >= AUTO_CHECK_INTERVAL_MS;
 }
 
+export function normalizeSha256Hex(raw?: string | null): string | null {
+  if (!raw || typeof raw !== 'string') return null;
+  const trimmed = raw.trim().toLowerCase();
+  return /^[a-f0-9]{64}$/.test(trimmed) ? trimmed : null;
+}
+
+export function parseAssetDigest(digest?: string | null): string | null {
+  if (!digest || typeof digest !== 'string') return null;
+  const match = digest.trim().match(/^sha256:([a-fA-F0-9]{64})$/i);
+  return match ? match[1].toLowerCase() : null;
+}
+
 /**
- * Parses SHA256SUMS.txt content into a map of lowercase filename -> lowercase 64-hex SHA-256 digest.
- * Supports standard GNU `sha256sum` (`<hash>  <filename>`) and BSD formats.
+ * Parses SHA256SUMS.txt or single-asset .sha256 content into a map of lowercase filename -> lowercase 64-hex SHA-256 digest.
+ * Supports standard GNU `sha256sum` (`<hash>  <filename>`), BSD `SHA256 (<filename>) = <hash>`, and single-hash `.sha256` files.
  */
-export function parseSha256Sums(content: string): Record<string, string> {
+export function parseSha256Sums(content: string, sourceAssetName?: string): Record<string, string> {
   const map: Record<string, string> = {};
   if (!content || typeof content !== 'string') return map;
 
@@ -226,10 +240,27 @@ export function parseSha256Sums(content: string): Record<string, string> {
       if (fileName) map[fileName] = hash;
       continue;
     }
-    // Single-hash file (e.g. "VIBE.apk.sha256")
+    // BSD format: "SHA256 (file.apk) = <64hex>"
+    const bsd = line.match(/^SHA256\s*\(([^)]+)\)\s*=\s*([a-fA-F0-9]{64})$/i);
+    if (bsd) {
+      const fileName = bsd[1].trim().split(/[\\/]/).pop()?.toLowerCase();
+      const hash = bsd[2].toLowerCase();
+      if (fileName) map[fileName] = hash;
+      continue;
+    }
+    // Single-hash file (e.g. "VIBE-v1.1.0-android.apk.sha256")
     const solo = line.match(/^([a-fA-F0-9]{64})$/);
     if (solo) {
-      map['*'] = solo[1].toLowerCase();
+      const hash = solo[1].toLowerCase();
+      const sourceLower = sourceAssetName?.trim().toLowerCase();
+      if (sourceLower && sourceLower.endsWith('.sha256')) {
+        const targetAssetName = sourceLower.slice(0, -'.sha256'.length);
+        if (targetAssetName) {
+          map[targetAssetName] = hash;
+          continue;
+        }
+      }
+      map['*'] = hash;
     }
   }
   return map;
@@ -355,7 +386,10 @@ export function selectAndroidAsset(
     };
   }
 
-  const sha256 = checksumMap[selected.name.toLowerCase()] || checksumMap['*'] || null;
+  const sha256 =
+    parseAssetDigest(selected.digest) ||
+    normalizeSha256Hex(checksumMap[selected.name.toLowerCase()]) ||
+    normalizeSha256Hex(checksumMap['*']);
   return {
     asset: selected,
     sha256,
@@ -394,7 +428,10 @@ export function selectWindowsAsset(
     winAssets.find((a) => a.name.toLowerCase().endsWith('.exe')) ||
     winAssets[0];
 
-  const sha256 = checksumMap[preferred.name.toLowerCase()] || checksumMap['*'] || null;
+  const sha256 =
+    parseAssetDigest(preferred.digest) ||
+    normalizeSha256Hex(checksumMap[preferred.name.toLowerCase()]) ||
+    normalizeSha256Hex(checksumMap['*']);
   return {
     asset: preferred,
     sha256,
@@ -403,56 +440,128 @@ export function selectWindowsAsset(
   };
 }
 
+async function fetchTrustedChecksumText(url: string): Promise<string | null> {
+  if (!isTrustedGitHubReleaseUrl(url)) return null;
+
+  try {
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), 6000) : null;
+    try {
+      const resp = await fetch(url, {
+        method: 'GET',
+        cache: 'no-store',
+        signal: controller?.signal,
+      });
+      if (resp.ok) {
+        return await resp.text();
+      }
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  } catch {
+    // WebView / browser CORS commonly blocks GitHub release asset redirects; fall back to native bridge below
+  }
+
+  if (isNativeAndroidApp()) {
+    const nativeText = await fetchNativeAndroidReleaseText(url);
+    if (nativeText) return nativeText;
+  }
+
+  if (isTauriDesktopApp() && typeof window !== 'undefined') {
+    try {
+      const tauriInternals = (
+        window as unknown as {
+          __TAURI_INTERNALS__?: {
+            invoke: <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
+          };
+        }
+      ).__TAURI_INTERNALS__;
+      if (tauriInternals?.invoke) {
+        const text = await tauriInternals.invoke<string>('fetch_trusted_release_text', {
+          downloadUrl: url,
+        });
+        if (typeof text === 'string' && text.trim()) {
+          return text;
+        }
+      }
+    } catch {
+      // ignore desktop bridge fallback errors
+    }
+  }
+
+  return null;
+}
+
 async function fetchReleaseChecksums(assets: GitHubReleaseAsset[]): Promise<{
   map: Record<string, string>;
   checksumAssetUrl: string | null;
 }> {
-  const sumAsset = assets.find((a) => {
-    const n = a.name.toLowerCase();
-    return (
-      (n === 'sha256sums.txt' || n.endsWith('sha256sums.txt') || n.endsWith('.sha256')) &&
-      isTrustedGitHubReleaseUrl(a.browser_download_url)
-    );
-  });
+  const sumAssets = assets
+    .filter((a) => {
+      const n = a.name.toLowerCase();
+      return (
+        (n === 'sha256sums.txt' || n.endsWith('sha256sums.txt') || n.endsWith('.sha256')) &&
+        isTrustedGitHubReleaseUrl(a.browser_download_url)
+      );
+    })
+    .sort((a, b) => {
+      const aPrimary = a.name.toLowerCase().includes('sha256sums') ? 0 : 1;
+      const bPrimary = b.name.toLowerCase().includes('sha256sums') ? 0 : 1;
+      return aPrimary - bPrimary;
+    })
+    .slice(0, 4);
 
-  if (!sumAsset) {
+  if (sumAssets.length === 0) {
     return { map: {}, checksumAssetUrl: null };
   }
 
-  try {
-    // Public GitHub release asset URLs may not expose CORS headers in browser fetch;
-    // use GitHub API asset endpoint (or direct fetch when permitted) safely.
-    const resp = await fetch(sumAsset.browser_download_url, {
-      method: 'GET',
-      cache: 'no-store',
-    });
-    if (resp.ok) {
-      const text = await resp.text();
-      return {
-        map: parseSha256Sums(text),
-        checksumAssetUrl: sumAsset.browser_download_url,
-      };
+  const combined: Record<string, string> = {};
+  const primaryUrl = sumAssets[0].browser_download_url;
+
+  for (const sumAsset of sumAssets) {
+    const text = await fetchTrustedChecksumText(sumAsset.browser_download_url);
+    if (text) {
+      Object.assign(combined, parseSha256Sums(text, sumAsset.name));
     }
-  } catch {
-    // Browser CORS may block direct browser_download_url fetch; fallback to body parsing below
   }
 
-  return { map: {}, checksumAssetUrl: sumAsset.browser_download_url };
+  return { map: combined, checksumAssetUrl: primaryUrl };
 }
 
 /**
- * Also extracts inline SHA-256 checksums embedded in GitHub Release body (for CORS-free web & Android access).
+ * Extracts inline SHA-256 checksums embedded in GitHub Release body (for CORS-free web & Android access).
+ * Supports `<hash>  <filename>` as well as `<filename>: <hash>` and Markdown table rows.
  */
 export function extractChecksumsFromReleaseBody(body: string): Record<string, string> {
   const map: Record<string, string> = {};
   if (!body) return map;
-  const regex = /([a-fA-F0-9]{64})\s+\*?([^\s`|]+?\.(?:apk|exe|msi))/gi;
-  let match: RegExpExecArray | null;
-  while ((match = regex.exec(body)) !== null) {
-    const hash = match[1].toLowerCase();
-    const file = match[2].trim().split(/[\\/]/).pop()?.toLowerCase();
-    if (file) map[file] = hash;
+
+  for (const rawLine of body.split(/\r?\n/)) {
+    const line = rawLine.replace(/`/g, '').trim();
+    if (!line) continue;
+
+    // Pattern 1: "<64hex>  *?<filename.(apk|exe|msi)>"
+    const hashFirst = line.match(/([a-fA-F0-9]{64})\s+\*?([^\s`|]+?\.(?:apk|exe|msi))\b/i);
+    if (hashFirst) {
+      const hash = normalizeSha256Hex(hashFirst[1]);
+      const file = hashFirst[2].trim().split(/[\\/]/).pop()?.toLowerCase();
+      if (hash && file) {
+        map[file] = hash;
+        continue;
+      }
+    }
+
+    // Pattern 2: "<filename.(apk|exe|msi)> [:|-|] <64hex>"
+    const fileFirst = line.match(/\b([^\s`|]+?\.(?:apk|exe|msi))[\s:|=-]+([a-fA-F0-9]{64})\b/i);
+    if (fileFirst) {
+      const file = fileFirst[1].trim().split(/[\\/]/).pop()?.toLowerCase();
+      const hash = normalizeSha256Hex(fileFirst[2]);
+      if (hash && file) {
+        map[file] = hash;
+      }
+    }
   }
+
   return map;
 }
 
@@ -639,7 +748,17 @@ export async function startPlatformUpdateDownload(
       });
       return;
     }
-    if (!sel.sha256 || !/^[a-f0-9]{64}$/i.test(sel.sha256)) {
+
+    let verifiedSha256 =
+      normalizeSha256Hex(sel.sha256) || parseAssetDigest(sel.asset.digest);
+
+    if (!verifiedSha256 && Array.isArray(release.allAssets) && release.allAssets.length > 0) {
+      const { map } = await fetchReleaseChecksums(release.allAssets);
+      verifiedSha256 =
+        normalizeSha256Hex(map[sel.asset.name.toLowerCase()]) || normalizeSha256Hex(map['*']);
+    }
+
+    if (!verifiedSha256) {
       onProgress({
         stage: 'error',
         progress: 0,
@@ -667,7 +786,7 @@ export async function startPlatformUpdateDownload(
 
     const launched = startNativeAndroidApkUpdate(
       sel.asset.browser_download_url,
-      sel.sha256,
+      verifiedSha256,
       minExpectedCode
     );
     if (!launched) {
@@ -710,7 +829,17 @@ export async function startPlatformUpdateDownload(
       });
       return;
     }
-    if (!sel.sha256 || !/^[a-f0-9]{64}$/i.test(sel.sha256)) {
+
+    let verifiedWinSha256 =
+      normalizeSha256Hex(sel.sha256) || parseAssetDigest(sel.asset.digest);
+
+    if (!verifiedWinSha256 && Array.isArray(release.allAssets) && release.allAssets.length > 0) {
+      const { map } = await fetchReleaseChecksums(release.allAssets);
+      verifiedWinSha256 =
+        normalizeSha256Hex(map[sel.asset.name.toLowerCase()]) || normalizeSha256Hex(map['*']);
+    }
+
+    if (!verifiedWinSha256) {
       onProgress({
         stage: 'error',
         progress: 0,
@@ -746,7 +875,7 @@ export async function startPlatformUpdateDownload(
 
       await tauriInternals.invoke('download_and_install_windows_update', {
         downloadUrl: sel.asset.browser_download_url,
-        expectedSha256: sel.sha256,
+        expectedSha256: verifiedWinSha256,
         fileName: sel.asset.name,
       });
 

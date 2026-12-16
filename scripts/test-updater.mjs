@@ -114,19 +114,56 @@ test('isTrustedGitHubReleaseUrl allows official VIBE repo HTTPS release links an
 const sampleApkHash = 'a'.repeat(64);
 const sampleExeHash = 'b'.repeat(64);
 
-test('parseSha256Sums parses standard sha256sum manifest lines', () => {
+test('normalizeSha256Hex and parseAssetDigest validate 64-char hex digests strictly', () => {
+  assert.equal(updater.normalizeSha256Hex(`  ${sampleApkHash.toUpperCase()}  `), sampleApkHash);
+  assert.equal(updater.normalizeSha256Hex('a'.repeat(63)), null);
+  assert.equal(updater.normalizeSha256Hex('a'.repeat(65)), null);
+  assert.equal(updater.normalizeSha256Hex('z'.repeat(64)), null);
+  assert.equal(updater.normalizeSha256Hex(''), null);
+
+  assert.equal(updater.parseAssetDigest(`sha256:${sampleApkHash.toUpperCase()}`), sampleApkHash);
+  assert.equal(updater.parseAssetDigest(`md5:${sampleApkHash}`), null);
+  assert.equal(updater.parseAssetDigest('sha256:short'), null);
+  assert.equal(updater.parseAssetDigest(null), null);
+});
+
+test('parseSha256Sums parses standard manifests and binds solo .sha256 files to their exact asset name', () => {
   const map = updater.parseSha256Sums(
-    `${sampleApkHash}  VIBE-v1.1.0-android.apk\n${sampleExeHash} *VIBE-v1.1.0-windows-setup.exe\n# comment\ninvalid line\n`,
+    `${sampleApkHash}  VIBE-v1.1.0-android.apk\n${sampleExeHash} *VIBE-v1.1.0-windows-setup.exe\nSHA256 (custom.apk) = ${'c'.repeat(64)}\n# comment\ninvalid line\n`,
   );
   assert.equal(map['vibe-v1.1.0-android.apk'], sampleApkHash);
   assert.equal(map['vibe-v1.1.0-windows-setup.exe'], sampleExeHash);
+  assert.equal(map['custom.apk'], 'c'.repeat(64));
+
+  // A solo hash inside VIBE-v1.1.0-windows-setup.exe.sha256 must bind ONLY to the .exe, never to an .apk
+  const exeSoloMap = updater.parseSha256Sums(
+    `${sampleExeHash}\n`,
+    'VIBE-v1.1.0-windows-setup.exe.sha256',
+  );
+  assert.equal(exeSoloMap['vibe-v1.1.0-windows-setup.exe'], sampleExeHash);
+  assert.equal(exeSoloMap['*'], undefined);
+  assert.equal(exeSoloMap['vibe-v1.1.0-android.apk'], undefined);
 });
 
-test('extractChecksumsFromReleaseBody extracts embedded SHA-256 checksums from release notes', () => {
-  const body = `## What's New\n- Faster sync\n\n### SHA-256 Checksums\n\`\`\`\n${sampleApkHash}  VIBE-v1.1.0-android.apk\n${sampleExeHash}  VIBE-v1.1.0-windows-setup.exe\n\`\`\`\n`;
+test('extractChecksumsFromReleaseBody extracts GNU, colon, backtick, and Markdown table checksums while rejecting malformed hashes', () => {
+  const body = [
+    "## What's New",
+    '- Faster sync',
+    '',
+    '### SHA-256 Checksums',
+    '```',
+    `${sampleApkHash}  VIBE-v1.1.0-android.apk`,
+    '```',
+    `\`VIBE-v1.1.0-windows-setup.exe\`: \`${sampleExeHash}\``,
+    `| \`custom-arm64-v8a.apk\` | \`${'d'.repeat(64)}\` |`,
+    `truncated.apk: ${'e'.repeat(63)}`,
+  ].join('\n');
+
   const map = updater.extractChecksumsFromReleaseBody(body);
   assert.equal(map['vibe-v1.1.0-android.apk'], sampleApkHash);
   assert.equal(map['vibe-v1.1.0-windows-setup.exe'], sampleExeHash);
+  assert.equal(map['custom-arm64-v8a.apk'], 'd'.repeat(64));
+  assert.equal(map['truncated.apk'], undefined);
 });
 
 // 4. Structured Changelog Parsing
@@ -178,12 +215,28 @@ const mockAssets = [
   },
 ];
 
-test('selectAndroidAsset selects universal APK and matches ABI-specific APKs when present', () => {
+test('selectAndroidAsset resolves digest, manifest map, and rejects missing/malformed checksums', () => {
   const checksums = { 'vibe-v1.1.0-android.apk': sampleApkHash };
   const universal = updater.selectAndroidAsset(mockAssets, ['arm64-v8a'], checksums, null);
   assert.equal(universal.asset?.name, 'VIBE-v1.1.0-android.apk');
   assert.equal(universal.sha256, sampleApkHash);
   assert.equal(universal.incompatibilityReason, null);
+
+  // Uses GitHub Release asset.digest when checksumMap is empty
+  const withApiDigest = [
+    {
+      ...mockAssets[0],
+      digest: `sha256:${sampleApkHash}`,
+    },
+  ];
+  const fromDigest = updater.selectAndroidAsset(withApiDigest, ['arm64-v8a'], {}, null);
+  assert.equal(fromDigest.asset?.name, 'VIBE-v1.1.0-android.apk');
+  assert.equal(fromDigest.sha256, sampleApkHash);
+
+  // Rejects malformed checksums (keeps sha256 null)
+  const malformedMap = { 'vibe-v1.1.0-android.apk': 'not-a-valid-sha256' };
+  const rejected = updater.selectAndroidAsset(mockAssets, ['arm64-v8a'], malformedMap, null);
+  assert.equal(rejected.sha256, null);
 
   const abiAssets = [
     {
