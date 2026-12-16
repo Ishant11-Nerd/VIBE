@@ -8,6 +8,7 @@ import {
   parseSemver,
   RuntimePlatform,
 } from './appVersion';
+import { openExternalLink } from './links';
 import {
   cancelNativeAndroidApkUpdate,
   fetchNativeAndroidReleaseText,
@@ -941,13 +942,7 @@ export async function startPlatformUpdateDownload(
   // 3. Web browser / PWA fallback: trigger direct download of verified asset or open release page
   const targetUrl = release.androidAsset.asset?.browser_download_url || release.htmlUrl;
   if (isTrustedGitHubReleaseUrl(targetUrl)) {
-    const link = document.createElement('a');
-    link.href = targetUrl;
-    link.rel = 'noopener noreferrer';
-    link.target = '_blank';
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
+    void openExternalLink(targetUrl);
     onProgress({
       stage: 'installer_launched',
       progress: 100,

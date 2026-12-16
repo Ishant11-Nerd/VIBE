@@ -50,6 +50,27 @@
             document.documentElement.classList.add('dark');
             document.documentElement.style.colorScheme = 'dark';
           }
+          if (window.__TAURI_INTERNALS__ || window.__TAURI__ || window.VibeAndroidBridge) {
+            if (navigator.serviceWorker && navigator.serviceWorker.getRegistrations) {
+              navigator.serviceWorker.getRegistrations().then(function (regs) {
+                for (var i = 0; i < regs.length; i++) {
+                  var scriptUrl = regs[i].active && regs[i].active.scriptURL ? regs[i].active.scriptURL : '';
+                  if (scriptUrl.indexOf('firebase-messaging-sw.js') === -1) {
+                    regs[i].unregister();
+                  }
+                }
+              }).catch(function () {});
+            }
+            if (window.caches && caches.keys) {
+              caches.keys().then(function (keys) {
+                for (var j = 0; j < keys.length; j++) {
+                  if (keys[j].indexOf('workbox-') === 0) {
+                    caches.delete(keys[j]);
+                  }
+                }
+              }).catch(function () {});
+            }
+          }
         } catch (e) {}
       })();
     </script>

@@ -260,15 +260,14 @@ export const ApplicationUpdatesSection: React.FC<ApplicationUpdatesSectionProps>
                   <ChevronDown className="w-3.5 h-3.5" />
                 )}
               </button>
-              <a
-                href={latestRelease.htmlUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="h-8 px-3 rounded-xl border border-[var(--vibe-border)] bg-[var(--vibe-surface)] hover:bg-[var(--vibe-surface-elevated)] text-[11px] font-semibold inline-flex items-center gap-1"
+              <button
+                type="button"
+                onClick={() => void openExternalLink(latestRelease.htmlUrl)}
+                className="h-8 px-3 rounded-xl border border-[var(--vibe-border)] bg-[var(--vibe-surface)] hover:bg-[var(--vibe-surface-elevated)] text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
               >
                 <span>GitHub</span>
                 <ExternalLink className="w-3 h-3" />
-              </a>
+              </button>
             </div>
           </div>
 

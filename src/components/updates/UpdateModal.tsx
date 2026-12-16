@@ -195,16 +195,15 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
                 </p>
               </div>
             </div>
-            <a
-              href={release.htmlUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="shrink-0 inline-flex items-center gap-1 font-semibold hover:underline"
+            <button
+              type="button"
+              onClick={() => void openExternalLink(release.htmlUrl)}
+              className="shrink-0 inline-flex items-center gap-1 font-semibold hover:underline cursor-pointer"
               style={{ color: 'var(--vibe-accent)' }}
             >
               <span>Release</span>
               <ExternalLink className="w-3 h-3" />
-            </a>
+            </button>
           </div>
 
           {/* Live Download & Verification Progress */}
