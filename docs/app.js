@@ -15,12 +15,12 @@
     releasePageUrl: 'https://github.com/Ishant11-Nerd/VIBE/releases/tag/v1.1.0',
     android: {
       filename: 'VIBE-v1.1.0-android.apk',
-      sizeText: '15.6 MB',
+      sizeText: '15.4 MB',
       url: 'https://github.com/Ishant11-Nerd/VIBE/releases/download/v1.1.0/VIBE-v1.1.0-android.apk',
     },
     windows: {
       filename: 'VIBE-v1.1.0-windows-setup.exe',
-      sizeText: '8.4 MB',
+      sizeText: '8.1 MB',
       url: 'https://github.com/Ishant11-Nerd/VIBE/releases/download/v1.1.0/VIBE-v1.1.0-windows-setup.exe',
     },
   };

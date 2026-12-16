@@ -722,10 +722,26 @@ export async function startPlatformUpdateDownload(
   onProgress: (ev: UpdateDownloadProgress) => void
 ): Promise<void> {
   const installed = getInstalledAppInfo();
+  let activeRelease = release;
+
+  if (isNativeAndroidApp() || isTauriDesktopApp()) {
+    try {
+      const refreshed = await checkForAppUpdates();
+      if (
+        (refreshed.status === 'update_available' || refreshed.status === 'up_to_date') &&
+        refreshed.latestRelease &&
+        isTrustedGitHubReleaseUrl(refreshed.latestRelease.htmlUrl)
+      ) {
+        activeRelease = refreshed.latestRelease;
+      }
+    } catch {
+      // Fall back cleanly to the provided release snapshot if refresh fails
+    }
+  }
 
   // 1. Native Android APK flow
   if (isNativeAndroidApp()) {
-    const sel = release.androidAsset;
+    const sel = activeRelease.androidAsset;
     if (!sel.asset) {
       onProgress({
         stage: 'error',
@@ -750,10 +766,10 @@ export async function startPlatformUpdateDownload(
     }
 
     let verifiedSha256 =
-      normalizeSha256Hex(sel.sha256) || parseAssetDigest(sel.asset.digest);
+      parseAssetDigest(sel.asset.digest) || normalizeSha256Hex(sel.sha256);
 
-    if (!verifiedSha256 && Array.isArray(release.allAssets) && release.allAssets.length > 0) {
-      const { map } = await fetchReleaseChecksums(release.allAssets);
+    if (!verifiedSha256 && Array.isArray(activeRelease.allAssets) && activeRelease.allAssets.length > 0) {
+      const { map } = await fetchReleaseChecksums(activeRelease.allAssets);
       verifiedSha256 =
         normalizeSha256Hex(map[sel.asset.name.toLowerCase()]) || normalizeSha256Hex(map['*']);
     }
@@ -779,7 +795,7 @@ export async function startPlatformUpdateDownload(
       message: 'Starting secure download from GitHub Releases...',
     });
 
-    const parsedNew = parseSemver(release.version);
+    const parsedNew = parseSemver(activeRelease.version);
     const minExpectedCode = parsedNew
       ? Math.max(installed.versionCode, parsedNew.major * 10000 + parsedNew.minor * 100 + parsedNew.patch)
       : installed.versionCode;
@@ -805,7 +821,7 @@ export async function startPlatformUpdateDownload(
 
   // 2. Native Windows Desktop (Tauri v2) flow
   if (isTauriDesktopApp()) {
-    const sel = release.windowsAsset;
+    const sel = activeRelease.windowsAsset;
     if (!sel.asset) {
       onProgress({
         stage: 'error',
@@ -831,10 +847,10 @@ export async function startPlatformUpdateDownload(
     }
 
     let verifiedWinSha256 =
-      normalizeSha256Hex(sel.sha256) || parseAssetDigest(sel.asset.digest);
+      parseAssetDigest(sel.asset.digest) || normalizeSha256Hex(sel.sha256);
 
-    if (!verifiedWinSha256 && Array.isArray(release.allAssets) && release.allAssets.length > 0) {
-      const { map } = await fetchReleaseChecksums(release.allAssets);
+    if (!verifiedWinSha256 && Array.isArray(activeRelease.allAssets) && activeRelease.allAssets.length > 0) {
+      const { map } = await fetchReleaseChecksums(activeRelease.allAssets);
       verifiedWinSha256 =
         normalizeSha256Hex(map[sel.asset.name.toLowerCase()]) || normalizeSha256Hex(map['*']);
     }

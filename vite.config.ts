@@ -17,7 +17,7 @@ export default defineConfig(() => {
           id: '/',
           name: 'VIBE',
           short_name: 'VIBE',
-          description: 'Personal real-time messaging with customizable themes, Love Mode, shared memories, and voice/video calling.',
+          description: 'Personal real-time messaging with customizable themes, Love Mode, shared memories, and WebRTC voice calling.',
           theme_color: '#2563eb',
           background_color: '#f8fafc',
           display: 'standalone',

@@ -1,6 +1,6 @@
 {
   "name": "VIBE",
-  "description": "A personal, real-time messaging application with customizable themes, Love Mode, shared memories, voice and video calls, and PWA support.",
+  "description": "A personal, real-time messaging application with customizable themes, Love Mode, shared memories, voice calls, and PWA support.",
   "requestFramePermissions": ["camera", "microphone"],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }
