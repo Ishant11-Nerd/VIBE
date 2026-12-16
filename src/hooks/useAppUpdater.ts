@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { getInstalledAppInfo, InstalledAppInfo } from '../lib/appVersion';
-import { consumeNativeApkUpdateEvent } from '../lib/nativeAuth';
+import { consumeNativeApkUpdateEvent, isNativeAndroidApp } from '../lib/nativeAuth';
 import {
   dismissAnnouncementForVersion,
   fetchActiveReleaseAnnouncement,
@@ -82,6 +82,8 @@ export function useAppUpdater(active: boolean): AppUpdaterState {
 
   const checkingRef = useRef(false);
   const initialLaunchCheckDoneRef = useRef(false);
+  const preStartEventSigRef = useRef<string | null>(null);
+  const downloadStartedAtRef = useRef<number>(0);
 
   const checkNow = useCallback(
     async (opts?: { openModalIfAvailable?: boolean; silent?: boolean }) => {
@@ -163,13 +165,52 @@ export function useAppUpdater(active: boolean): AppUpdaterState {
     return () => window.clearInterval(periodicId);
   }, [active, autoCheckEnabled, checkNow]);
 
+  const applyNativeProgressEvent = useCallback(
+    (fallbackTotalBytes: number) => {
+      const ev = consumeNativeApkUpdateEvent();
+      if (!ev) return;
+      const mapped = mapNativeEventToProgress(ev);
+      const sig = `${mapped.stage}|${mapped.progress}|${mapped.bytesDownloaded}|${mapped.totalBytes}|${mapped.message}|${mapped.errorCode || ''}`;
+      if (preStartEventSigRef.current && sig === preStartEventSigRef.current && mapped.stage !== 'downloading') {
+        return;
+      }
+      preStartEventSigRef.current = null;
+
+      setDownloadProgress((prev) => {
+        const resolvedTotal = mapped.totalBytes > 0 ? mapped.totalBytes : prev.totalBytes || fallbackTotalBytes;
+        const resolvedPct =
+          mapped.progress > 0
+            ? mapped.progress
+            : resolvedTotal > 0 && mapped.bytesDownloaded > 0
+              ? Math.min(99, Math.round((mapped.bytesDownloaded * 100) / resolvedTotal))
+              : mapped.stage === 'verifying' || mapped.stage === 'installer_launched'
+                ? 100
+                : 0;
+        if (
+          prev.stage === mapped.stage &&
+          prev.progress === resolvedPct &&
+          prev.bytesDownloaded === mapped.bytesDownloaded &&
+          prev.totalBytes === resolvedTotal &&
+          prev.message === mapped.message &&
+          prev.errorCode === mapped.errorCode
+        ) {
+          return prev;
+        }
+        return {
+          ...mapped,
+          progress: resolvedPct,
+          totalBytes: resolvedTotal,
+        };
+      });
+    },
+    []
+  );
+
   // Listen to native Android APK and Windows Tauri desktop download/verification/installer progress events
   useEffect(() => {
+    const fallbackSize = latestRelease?.androidAsset.asset?.size || 0;
     const onNativeProgress = () => {
-      const ev = consumeNativeApkUpdateEvent();
-      if (ev) {
-        setDownloadProgress(mapNativeEventToProgress(ev));
-      }
+      applyNativeProgressEvent(fallbackSize);
     };
     const onDesktopProgress = (e: Event) => {
       const detail = (e as CustomEvent<UpdateDownloadProgress>).detail;
@@ -217,7 +258,49 @@ export function useAppUpdater(active: boolean): AppUpdaterState {
         unlistenTauri();
       }
     };
-  }, []);
+  }, [applyNativeProgressEvent, latestRelease]);
+
+  // Safety-net polling + 15s stall watchdog while a native Android APK download is active
+  useEffect(() => {
+    if (
+      !isNativeAndroidApp() ||
+      (downloadProgress.stage !== 'downloading' && downloadProgress.stage !== 'verifying')
+    ) {
+      return;
+    }
+
+    const fallbackSize = latestRelease?.androidAsset.asset?.size || 0;
+    const pollTimer = window.setInterval(() => {
+      applyNativeProgressEvent(fallbackSize);
+      const startedAt = downloadStartedAtRef.current;
+      if (
+        startedAt > 0 &&
+        Date.now() - startedAt > 15_000 &&
+        downloadProgress.stage === 'downloading' &&
+        downloadProgress.bytesDownloaded === 0 &&
+        downloadProgress.message === 'Starting secure download from GitHub Releases...'
+      ) {
+        cancelActiveUpdateDownload();
+        setDownloadProgress({
+          stage: 'error',
+          progress: 0,
+          bytesDownloaded: 0,
+          totalBytes: fallbackSize,
+          message:
+            'In-app download did not respond at 0%. Tap Retry or use Download in Browser below to install this release safely.',
+          errorCode: 'download_stalled',
+        });
+      }
+    }, 250);
+
+    return () => window.clearInterval(pollTimer);
+  }, [
+    applyNativeProgressEvent,
+    downloadProgress.bytesDownloaded,
+    downloadProgress.message,
+    downloadProgress.stage,
+    latestRelease,
+  ]);
 
   const toggleAutoCheck = useCallback((enabled: boolean) => {
     setAutoUpdateCheckEnabled(enabled);
@@ -265,10 +348,23 @@ export function useAppUpdater(active: boolean): AppUpdaterState {
 
   const startDownload = useCallback(async () => {
     if (!latestRelease) return;
+    if (isNativeAndroidApp()) {
+      const prev = consumeNativeApkUpdateEvent();
+      if (prev) {
+        const mapped = mapNativeEventToProgress(prev);
+        preStartEventSigRef.current = `${mapped.stage}|${mapped.progress}|${mapped.bytesDownloaded}|${mapped.totalBytes}|${mapped.message}|${mapped.errorCode || ''}`;
+      } else {
+        preStartEventSigRef.current = null;
+      }
+      downloadStartedAtRef.current = Date.now();
+    }
     await startPlatformUpdateDownload(latestRelease, (progress) => {
       setDownloadProgress(progress);
     });
-  }, [latestRelease]);
+    if (isNativeAndroidApp()) {
+      applyNativeProgressEvent(latestRelease.androidAsset.asset?.size || 0);
+    }
+  }, [applyNativeProgressEvent, latestRelease]);
 
   const cancelDownload = useCallback(() => {
     cancelActiveUpdateDownload();

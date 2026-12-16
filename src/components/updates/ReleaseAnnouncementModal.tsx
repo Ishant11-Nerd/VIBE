@@ -18,6 +18,7 @@ import {
 import {
   formatFileSize,
   getPlatformAssetSelection,
+  isTrustedGitHubReleaseUrl,
   UpdateDownloadProgress,
   VibeReleaseInfo,
 } from '../../lib/updater';
@@ -220,11 +221,14 @@ export const ReleaseAnnouncementModal: React.FC<ReleaseAnnouncementModalProps> =
                   }}
                 />
               </div>
-              {progress.totalBytes > 0 && (
+              {(progress.totalBytes > 0 || progress.bytesDownloaded > 0 || isDownloading) && (
                 <div className="flex items-center justify-between text-[11px] text-[var(--vibe-text-muted)] tabular-nums">
                   <span>
-                    {formatFileSize(progress.bytesDownloaded)} /{' '}
-                    {formatFileSize(progress.totalBytes)}
+                    {progress.totalBytes > 0
+                      ? `${formatFileSize(progress.bytesDownloaded)} / ${formatFileSize(progress.totalBytes)}`
+                      : progress.bytesDownloaded > 0
+                        ? `${formatFileSize(progress.bytesDownloaded)} downloaded`
+                        : 'Preparing connection...'}
                   </span>
                   {isDownloading && (
                     <button
@@ -285,10 +289,40 @@ export const ReleaseAnnouncementModal: React.FC<ReleaseAnnouncementModalProps> =
           {isError && (
             <div
               role="alert"
-              className="rounded-2xl p-3.5 bg-rose-500/10 border border-rose-500/30 text-xs text-rose-600 dark:text-rose-400 flex items-start gap-2.5 leading-relaxed"
+              className="rounded-2xl p-3.5 bg-rose-500/10 border border-rose-500/30 text-xs text-rose-600 dark:text-rose-400 space-y-2.5 leading-relaxed"
             >
-              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-              <span>{progress.message || 'Could not start update. Please try again.'}</span>
+              <div className="flex items-start gap-2.5">
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>{progress.message || 'Could not start update. Please try again.'}</span>
+              </div>
+              {matchingRelease &&
+                getPlatformAssetSelection(matchingRelease, installed.platform).asset &&
+                isTrustedGitHubReleaseUrl(
+                  getPlatformAssetSelection(matchingRelease, installed.platform).asset!
+                    .browser_download_url
+                ) &&
+                ![
+                  'missing_checksum',
+                  'checksum_mismatch',
+                  'signature_mismatch',
+                  'package_mismatch',
+                  'downgrade_blocked',
+                  'untrusted_url',
+                ].includes(progress.errorCode || '') && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      openExternalLink(
+                        getPlatformAssetSelection(matchingRelease, installed.platform).asset!
+                          .browser_download_url
+                      )
+                    }
+                    className="h-8 px-3 rounded-xl border border-rose-500/30 bg-[var(--vibe-surface)] text-[var(--vibe-text)] text-[11px] font-semibold inline-flex items-center gap-1.5 hover:bg-[var(--vibe-surface-elevated)] cursor-pointer"
+                  >
+                    <ExternalLink className="w-3 h-3" />
+                    <span>Download via Browser (GitHub)</span>
+                  </button>
+                )}
             </div>
           )}
         </div>

@@ -13,7 +13,12 @@ import {
 } from 'lucide-react';
 import { AppUpdaterState } from '../../hooks/useAppUpdater';
 import { isNewerStableVersion } from '../../lib/appVersion';
-import { formatFileSize, getPlatformAssetSelection } from '../../lib/updater';
+import { openExternalLink } from '../../lib/links';
+import {
+  formatFileSize,
+  getPlatformAssetSelection,
+  isTrustedGitHubReleaseUrl,
+} from '../../lib/updater';
 
 interface ApplicationUpdatesSectionProps {
   updater: AppUpdaterState;
@@ -348,6 +353,13 @@ export const ApplicationUpdatesSection: React.FC<ApplicationUpdatesSectionProps>
                   }}
                 />
               </div>
+              {(downloadProgress.totalBytes > 0 || downloadProgress.bytesDownloaded > 0) && (
+                <p className="text-[11px] text-[var(--vibe-text-muted)] tabular-nums">
+                  {downloadProgress.totalBytes > 0
+                    ? `${formatFileSize(downloadProgress.bytesDownloaded)} / ${formatFileSize(downloadProgress.totalBytes)}`
+                    : `${formatFileSize(downloadProgress.bytesDownloaded)} downloaded`}
+                </p>
+              )}
             </div>
           )}
 
@@ -382,10 +394,31 @@ export const ApplicationUpdatesSection: React.FC<ApplicationUpdatesSectionProps>
           {downloadProgress.stage === 'error' && (
             <div
               role="alert"
-              className="p-3 rounded-xl bg-rose-500/10 text-rose-600 dark:text-rose-400 text-xs flex items-start gap-2"
+              className="p-3 rounded-xl bg-rose-500/10 text-rose-600 dark:text-rose-400 text-xs space-y-2"
             >
-              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-              <span>{downloadProgress.message}</span>
+              <div className="flex items-start gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>{downloadProgress.message}</span>
+              </div>
+              {assetSel?.asset &&
+                isTrustedGitHubReleaseUrl(assetSel.asset.browser_download_url) &&
+                ![
+                  'missing_checksum',
+                  'checksum_mismatch',
+                  'signature_mismatch',
+                  'package_mismatch',
+                  'downgrade_blocked',
+                  'untrusted_url',
+                ].includes(downloadProgress.errorCode || '') && (
+                  <button
+                    type="button"
+                    onClick={() => openExternalLink(assetSel.asset!.browser_download_url)}
+                    className="h-8 px-3 rounded-xl border border-rose-500/30 bg-[var(--vibe-surface)] text-[var(--vibe-text)] text-[11px] font-semibold inline-flex items-center gap-1.5 hover:bg-[var(--vibe-surface-elevated)] cursor-pointer"
+                  >
+                    <ExternalLink className="w-3 h-3" />
+                    <span>Download via Browser (GitHub)</span>
+                  </button>
+                )}
             </div>
           )}
 

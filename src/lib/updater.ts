@@ -725,9 +725,22 @@ export async function startPlatformUpdateDownload(
   let activeRelease = release;
 
   if (isNativeAndroidApp() || isTauriDesktopApp()) {
+    const initialAsset = getPlatformAssetSelection(release, installed.platform).asset;
+    onProgress({
+      stage: 'downloading',
+      progress: 0,
+      bytesDownloaded: 0,
+      totalBytes: initialAsset?.size || 0,
+      message: 'Starting secure download from GitHub Releases...',
+    });
+
     try {
-      const refreshed = await checkForAppUpdates();
+      const refreshed = await Promise.race([
+        checkForAppUpdates(),
+        new Promise<null>((resolve) => setTimeout(() => resolve(null), 4500)),
+      ]);
       if (
+        refreshed &&
         (refreshed.status === 'update_available' || refreshed.status === 'up_to_date') &&
         refreshed.latestRelease &&
         isTrustedGitHubReleaseUrl(refreshed.latestRelease.htmlUrl)

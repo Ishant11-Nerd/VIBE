@@ -208,6 +208,7 @@ import android.media.RingtoneManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.PowerManager;
 import android.provider.Settings;
 import android.view.WindowManager;
 import android.webkit.JavascriptInterface;
@@ -285,6 +286,8 @@ ${aliasMapInit}
     private File verifiedUpdateApkFile = null;
     private final AtomicBoolean updateDownloadCancelled = new AtomicBoolean(false);
     private final AtomicBoolean updateDownloadRunning = new AtomicBoolean(false);
+    private volatile HttpURLConnection activeUpdateConnection = null;
+    private volatile Thread activeUpdateThread = null;
     private volatile boolean pendingInstallAfterPermission = false;
     private final Map<String, String> pendingTextFetchResults = new ConcurrentHashMap<>();
 
@@ -583,6 +586,21 @@ ${aliasMapInit}
         @JavascriptInterface
         public void cancelApkUpdateDownload() {
             updateDownloadCancelled.set(true);
+            final HttpURLConnection activeConn = activeUpdateConnection;
+            final Thread worker = activeUpdateThread;
+            if (worker != null) {
+                worker.interrupt();
+            }
+            if (activeConn != null) {
+                ioExecutor.execute(() -> {
+                    try {
+                        activeConn.disconnect();
+                    } catch (Exception ignored) {
+                        // ignore
+                    }
+                });
+            }
+            emitUpdateEvent("cancelled", 0, 0, 0, "Update download cancelled.", "cancelled");
         }
 
         @JavascriptInterface
@@ -767,18 +785,27 @@ ${aliasMapInit}
             || host.endsWith(".githubusercontent.com");
     }
 
-    private HttpURLConnection openTrustedDownloadConnection(final String initialUrl) throws Exception {
+    private HttpURLConnection openTrustedDownloadConnection(final String initialUrl, final boolean trackAsActiveUpdate) throws Exception {
         String current = initialUrl;
         for (int hops = 0; hops < 6; hops++) {
+            if (trackAsActiveUpdate && (updateDownloadCancelled.get() || Thread.currentThread().isInterrupted())) {
+                throw new InterruptedException("Update download cancelled.");
+            }
             URL url = new URL(current);
             if (!isAllowedDownloadHost(url)) {
                 throw new SecurityException("Blocked redirect to untrusted download host.");
             }
             HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+            if (trackAsActiveUpdate) {
+                activeUpdateConnection = conn;
+            }
             conn.setInstanceFollowRedirects(false);
+            conn.setUseCaches(false);
             conn.setConnectTimeout(15000);
             conn.setReadTimeout(30000);
             conn.setRequestProperty("User-Agent", "VIBE-Android-Updater");
+            conn.setRequestProperty("Accept", "*/*");
+            conn.setRequestProperty("Accept-Encoding", "identity");
             int status = conn.getResponseCode();
             if (status == HttpURLConnection.HTTP_MOVED_TEMP
                 || status == HttpURLConnection.HTTP_MOVED_PERM
@@ -802,6 +829,10 @@ ${aliasMapInit}
         throw new IllegalStateException("Too many redirects while downloading update.");
     }
 
+    private HttpURLConnection openTrustedDownloadConnection(final String initialUrl) throws Exception {
+        return openTrustedDownloadConnection(initialUrl, false);
+    }
+
     @SuppressWarnings("deprecation")
     private void beginNativeApkDownload(
         final String downloadUrl,
@@ -820,13 +851,31 @@ ${aliasMapInit}
             return;
         }
         if (!updateDownloadRunning.compareAndSet(false, true)) {
+            if (updateDownloadCancelled.get()) {
+                final HttpURLConnection staleConn = activeUpdateConnection;
+                if (staleConn != null) {
+                    ioExecutor.execute(() -> {
+                        try {
+                            staleConn.disconnect();
+                        } catch (Exception ignored) {
+                            // ignore
+                        }
+                    });
+                }
+                emitUpdateEvent("error", 0, 0, 0, "Previous download is still closing. Tap Download & Update again.", "download_busy");
+            } else {
+                dispatchJsEvent("vibe-apk-update-progress");
+            }
             return;
         }
 
         updateDownloadCancelled.set(false);
+        emitUpdateEvent("downloading", 0, 0, 0, "Connecting to GitHub Releases...", null);
 
         ioExecutor.execute(() -> {
             HttpURLConnection conn = null;
+            PowerManager.WakeLock wakeLock = null;
+            activeUpdateThread = Thread.currentThread();
             File updatesDir = new File(getCacheDir(), "updates");
             if (!updatesDir.exists()) {
                 updatesDir.mkdirs();
@@ -835,15 +884,35 @@ ${aliasMapInit}
             File finalFile = new File(updatesDir, "vibe-update.apk");
 
             try {
+                try {
+                    PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
+                    if (pm != null) {
+                        wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "VIBE:ApkUpdater");
+                        wakeLock.setReferenceCounted(false);
+                        wakeLock.acquire(5 * 60 * 1000L);
+                    }
+                } catch (Exception ignored) {
+                    wakeLock = null;
+                }
+
                 if (partFile.exists()) partFile.delete();
                 if (finalFile.exists()) finalFile.delete();
 
-                emitUpdateEvent("downloading", 0, 0, 0, "Connecting to GitHub Releases...", null);
-                conn = openTrustedDownloadConnection(cleanUrl);
+                conn = openTrustedDownloadConnection(cleanUrl, true);
                 long totalBytes = conn.getContentLengthLong();
                 long downloaded = 0L;
+                long lastEmittedBytes = -1L;
                 int lastPct = -1;
                 long lastEmitTime = 0L;
+
+                emitUpdateEvent(
+                    "downloading",
+                    0,
+                    0,
+                    totalBytes > 0 ? totalBytes : 0,
+                    "Connected to GitHub. Downloading update...",
+                    null
+                );
 
                 MessageDigest sha256 = MessageDigest.getInstance("SHA-256");
 
@@ -852,9 +921,9 @@ ${aliasMapInit}
                     byte[] buffer = new byte[16384];
                     int read;
                     while ((read = is.read(buffer)) != -1) {
-                        if (updateDownloadCancelled.get()) {
+                        if (updateDownloadCancelled.get() || Thread.currentThread().isInterrupted()) {
                             partFile.delete();
-                            emitUpdateEvent("cancelled", 0, downloaded, totalBytes, "Update download cancelled.", "cancelled");
+                            emitUpdateEvent("cancelled", 0, downloaded, Math.max(0L, totalBytes), "Update download cancelled.", "cancelled");
                             return;
                         }
                         fos.write(buffer, 0, read);
@@ -863,10 +932,20 @@ ${aliasMapInit}
 
                         int pct = totalBytes > 0 ? (int) Math.min(99L, (downloaded * 100L) / totalBytes) : 0;
                         long now = System.currentTimeMillis();
-                        if (pct != lastPct && (now - lastEmitTime >= 150 || pct == 99)) {
+                        boolean pctChanged = pct != lastPct && (now - lastEmitTime >= 150 || pct == 99);
+                        boolean byteHeartbeat = (now - lastEmitTime >= 350) && downloaded > lastEmittedBytes;
+                        if (pctChanged || byteHeartbeat) {
                             lastPct = pct;
+                            lastEmittedBytes = downloaded;
                             lastEmitTime = now;
-                            emitUpdateEvent("downloading", pct, downloaded, totalBytes, "Downloading update...", null);
+                            emitUpdateEvent(
+                                "downloading",
+                                pct,
+                                downloaded,
+                                totalBytes > 0 ? totalBytes : 0,
+                                "Downloading update...",
+                                null
+                            );
                         }
                     }
                     fos.flush();
@@ -949,12 +1028,25 @@ ${aliasMapInit}
             } catch (Exception e) {
                 if (partFile.exists()) partFile.delete();
                 if (finalFile.exists()) finalFile.delete();
-                String msg = e.getMessage() != null && !e.getMessage().isEmpty()
-                    ? e.getMessage()
-                    : "Download interrupted. Check your connection and try again.";
-                emitUpdateEvent("error", 0, 0, 0, msg, "download_failed");
+                if (updateDownloadCancelled.get()) {
+                    emitUpdateEvent("cancelled", 0, 0, 0, "Update download cancelled.", "cancelled");
+                } else {
+                    String msg = e.getMessage() != null && !e.getMessage().isEmpty()
+                        ? e.getMessage()
+                        : "Download interrupted. Check your connection and try again.";
+                    emitUpdateEvent("error", 0, 0, 0, msg, "download_failed");
+                }
             } finally {
                 if (conn != null) conn.disconnect();
+                activeUpdateConnection = null;
+                activeUpdateThread = null;
+                if (wakeLock != null && wakeLock.isHeld()) {
+                    try {
+                        wakeLock.release();
+                    } catch (Exception ignored) {
+                        // ignore
+                    }
+                }
                 updateDownloadRunning.set(false);
             }
         });
@@ -1014,7 +1106,7 @@ ${aliasMapInit}
     }
 
     private void dispatchJsEvent(final String eventName) {
-        if (getBridge() == null || getBridge().getWebView() == null) {
+        if (isFinishing() || isDestroyed()) {
             return;
         }
         final String safeName = eventName.replaceAll("[^a-zA-Z0-9_-]", "");
