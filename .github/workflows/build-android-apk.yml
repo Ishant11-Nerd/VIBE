@@ -1,10 +1,6 @@
 name: Build Android APK
 
 on:
-  push:
-    branches:
-      - main
-      - master
   pull_request:
     branches:
       - main
@@ -98,6 +94,12 @@ jobs:
           echo "Preview APK: ${RELEASE_LABEL}.apk (Android app name: VIBE, versionName: ${VERSION_NAME}, versionCode: ${VERSION_CODE})"
 
       - name: Build VIBE web bundle
+        env:
+          VITE_TURN_URLS: ${{ secrets.VITE_TURN_URLS || vars.VITE_TURN_URLS }}
+          VITE_TURN_USERNAME: ${{ secrets.VITE_TURN_USERNAME || vars.VITE_TURN_USERNAME }}
+          VITE_TURN_CREDENTIAL: ${{ secrets.VITE_TURN_CREDENTIAL || vars.VITE_TURN_CREDENTIAL }}
+          VITE_FIREBASE_VAPID_KEY: ${{ secrets.VITE_FIREBASE_VAPID_KEY || vars.VITE_FIREBASE_VAPID_KEY }}
+          VITE_WEB_AUTH_URL: ${{ secrets.VITE_WEB_AUTH_URL || vars.VITE_WEB_AUTH_URL }}
         run: npm run build
 
       - name: Prepare Capacitor Android project

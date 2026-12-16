@@ -10,9 +10,9 @@ Official signed Android APKs are built and published automatically alongside the
 - All official APKs are signed with your persistent release keystore stored in GitHub Actions Secrets so every future update upgrades VIBE in place without wiping user data or Firebase authentication.
 - See [`RELEASE_GUIDE.md`](./RELEASE_GUIDE.md) for keystore setup and release tagging instructions.
 
-## 2. Branch CI Preview APKs
+## 2. Branch CI & Combined Workflow Artifacts
 
-Every push to `main` / `master` or manual run of **Actions -> Build Android APK** (`.github/workflows/build-android-apk.yml`) builds a preview APK and uploads it as a workflow artifact for testing.
+Every push to `main` / `master` or manual run of **Actions -> Build VIBE Installers (Android + Windows Artifacts)** (`.github/workflows/build-artifacts.yml`) builds both `VIBE-v<version>-android.apk` and `VIBE-v<version>-windows-setup.exe` alongside `SHA256SUMS.txt` and uploads them as downloadable workflow artifacts. You can also run **Actions -> Build Android APK** (`.github/workflows/build-android-apk.yml`) manually for an Android-only preview build.
 
 ## 3. Consistent Release Signing Secrets
 

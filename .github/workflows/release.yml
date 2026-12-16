@@ -155,6 +155,12 @@ jobs:
         run: node scripts/sync-version.mjs "${{ needs.validate-release.outputs.version }}" "${{ needs.validate-release.outputs.version_code }}"
 
       - name: Build VIBE web bundle
+        env:
+          VITE_TURN_URLS: ${{ secrets.VITE_TURN_URLS || vars.VITE_TURN_URLS }}
+          VITE_TURN_USERNAME: ${{ secrets.VITE_TURN_USERNAME || vars.VITE_TURN_USERNAME }}
+          VITE_TURN_CREDENTIAL: ${{ secrets.VITE_TURN_CREDENTIAL || vars.VITE_TURN_CREDENTIAL }}
+          VITE_FIREBASE_VAPID_KEY: ${{ secrets.VITE_FIREBASE_VAPID_KEY || vars.VITE_FIREBASE_VAPID_KEY }}
+          VITE_WEB_AUTH_URL: ${{ secrets.VITE_WEB_AUTH_URL || vars.VITE_WEB_AUTH_URL }}
         run: npm run build
 
       - name: Prepare Capacitor Android project
@@ -237,12 +243,31 @@ jobs:
             npm install --legacy-peer-deps --no-audit --no-fund
           }
 
+      - name: Ensure NSIS (makensis) is installed
+        shell: pwsh
+        run: |
+          if (-not (Get-Command makensis -ErrorAction SilentlyContinue)) {
+            $nsisDefault = "C:\Program Files (x86)\NSIS"
+            if (Test-Path "$nsisDefault\makensis.exe") {
+              "$nsisDefault" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+            } else {
+              choco install nsis -y
+              "$nsisDefault" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+            }
+          }
+
       - name: Sync version across Web, Android, and Windows manifests
         shell: pwsh
         run: node scripts/sync-version.mjs "${{ needs.validate-release.outputs.version }}" "${{ needs.validate-release.outputs.version_code }}"
 
       - name: Build VIBE Windows NSIS Installer
         shell: pwsh
+        env:
+          VITE_TURN_URLS: ${{ secrets.VITE_TURN_URLS || vars.VITE_TURN_URLS }}
+          VITE_TURN_USERNAME: ${{ secrets.VITE_TURN_USERNAME || vars.VITE_TURN_USERNAME }}
+          VITE_TURN_CREDENTIAL: ${{ secrets.VITE_TURN_CREDENTIAL || vars.VITE_TURN_CREDENTIAL }}
+          VITE_FIREBASE_VAPID_KEY: ${{ secrets.VITE_FIREBASE_VAPID_KEY || vars.VITE_FIREBASE_VAPID_KEY }}
+          VITE_WEB_AUTH_URL: ${{ secrets.VITE_WEB_AUTH_URL || vars.VITE_WEB_AUTH_URL }}
         run: npx --yes @tauri-apps/cli@2 build --bundles nsis
 
       - name: Stage Windows installer and compute SHA-256

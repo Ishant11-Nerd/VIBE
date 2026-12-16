@@ -95,6 +95,12 @@ jobs:
 
       - name: Build VIBE Windows NSIS Installer (.exe)
         shell: pwsh
+        env:
+          VITE_TURN_URLS: ${{ secrets.VITE_TURN_URLS || vars.VITE_TURN_URLS }}
+          VITE_TURN_USERNAME: ${{ secrets.VITE_TURN_USERNAME || vars.VITE_TURN_USERNAME }}
+          VITE_TURN_CREDENTIAL: ${{ secrets.VITE_TURN_CREDENTIAL || vars.VITE_TURN_CREDENTIAL }}
+          VITE_FIREBASE_VAPID_KEY: ${{ secrets.VITE_FIREBASE_VAPID_KEY || vars.VITE_FIREBASE_VAPID_KEY }}
+          VITE_WEB_AUTH_URL: ${{ secrets.VITE_WEB_AUTH_URL || vars.VITE_WEB_AUTH_URL }}
         run: npx --yes @tauri-apps/cli@2 build --bundles nsis --verbose
 
       - name: Stage Windows installer and generate SHA256SUMS.txt

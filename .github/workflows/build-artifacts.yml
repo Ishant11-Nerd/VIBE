@@ -1,0 +1,353 @@
+name: Build VIBE Installers (Android + Windows Artifacts)
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Semantic version (leave blank to use version.json, e.g. 1.1.0)"
+        required: false
+        default: ""
+      release_label:
+        description: "Release label (leave blank to use version.json, e.g. VIBE 1.1)"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  resolve-meta:
+    name: Resolve Version Metadata
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      android_version_name: ${{ steps.meta.outputs.android_version_name }}
+      version_code: ${{ steps.meta.outputs.version_code }}
+      release_label: ${{ steps.meta.outputs.release_label }}
+      tag: ${{ steps.meta.outputs.tag }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Resolve version from inputs or version.json
+        id: meta
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_RELEASE_LABEL: ${{ inputs.release_label }}
+        run: |
+          node -e '
+            const fs = require("fs");
+            const cfg = JSON.parse(fs.readFileSync("version.json", "utf8"));
+            let raw = (process.env.INPUT_VERSION || "").trim() || cfg.versionName;
+            const clean = raw.replace(/^v/i, "");
+            const match = clean.match(/^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$/);
+            if (!match) {
+              console.error("Invalid semantic version:", raw);
+              process.exit(1);
+            }
+            const major = Number(match[1]);
+            const minor = Number(match[2]);
+            const patch = Number(match[3]);
+            const prerelease = match[4] || "";
+            const versionCode = Math.max(Number(cfg.versionCode || 10101), major * 10000 + minor * 100 + patch);
+            const androidVersionName = patch === 0 && !prerelease ? `${major}.${minor}` : clean;
+            const releaseLabel = (process.env.INPUT_RELEASE_LABEL || "").trim() || cfg.releaseLabel || `VIBE ${major}.${minor}`;
+            const tag = `v${clean}`;
+
+            const out = process.env.GITHUB_OUTPUT;
+            fs.appendFileSync(out, `version=${clean}\n`);
+            fs.appendFileSync(out, `android_version_name=${androidVersionName}\n`);
+            fs.appendFileSync(out, `version_code=${versionCode}\n`);
+            fs.appendFileSync(out, `release_label=${releaseLabel}\n`);
+            fs.appendFileSync(out, `tag=${tag}\n`);
+            console.log(`Resolved ${releaseLabel} (${tag}) | androidVersionName=${androidVersionName} | versionCode=${versionCode}`);
+          '
+
+  build-android:
+    name: Build Android APK Artifact
+    needs: resolve-meta
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    outputs:
+      signing_mode: ${{ steps.apk.outputs.signing_mode }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v5
+        with:
+          distribution: "temurin"
+          java-version: "21"
+
+      - name: Configure pre-installed Android SDK
+        run: |
+          SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          if [ ! -d "$SDK_DIR" ]; then
+            echo "::error::Android SDK not found at $SDK_DIR"
+            exit 1
+          fi
+          echo "ANDROID_HOME=$SDK_DIR" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_DIR" >> "$GITHUB_ENV"
+          echo "$SDK_DIR/platform-tools" >> "$GITHUB_PATH"
+          if [ -d "$SDK_DIR/cmdline-tools/latest/bin" ]; then
+            echo "$SDK_DIR/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
+            yes | "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
+          fi
+
+      - name: Cache Gradle packages
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ runner.os }}-artifacts-gradle-${{ hashFiles('package.json', 'capacitor.config.json') }}
+          restore-keys: |
+            ${{ runner.os }}-artifacts-gradle-
+
+      - name: Install dependencies
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci --legacy-peer-deps --no-audit --no-fund
+          else
+            npm install --legacy-peer-deps --no-audit --no-fund
+          fi
+
+      - name: Sync version manifests
+        run: node scripts/sync-version.mjs "${{ needs.resolve-meta.outputs.version }}" "${{ needs.resolve-meta.outputs.version_code }}"
+
+      - name: Build VIBE web bundle
+        env:
+          VITE_TURN_URLS: ${{ secrets.VITE_TURN_URLS || vars.VITE_TURN_URLS }}
+          VITE_TURN_USERNAME: ${{ secrets.VITE_TURN_USERNAME || vars.VITE_TURN_USERNAME }}
+          VITE_TURN_CREDENTIAL: ${{ secrets.VITE_TURN_CREDENTIAL || vars.VITE_TURN_CREDENTIAL }}
+          VITE_FIREBASE_VAPID_KEY: ${{ secrets.VITE_FIREBASE_VAPID_KEY || vars.VITE_FIREBASE_VAPID_KEY }}
+          VITE_WEB_AUTH_URL: ${{ secrets.VITE_WEB_AUTH_URL || vars.VITE_WEB_AUTH_URL }}
+        run: npm run build
+
+      - name: Prepare Capacitor Android project
+        env:
+          VIBE_VERSION_NAME: ${{ needs.resolve-meta.outputs.version }}
+          VIBE_ANDROID_VERSION_NAME: ${{ needs.resolve-meta.outputs.android_version_name }}
+          VIBE_VERSION_CODE: ${{ needs.resolve-meta.outputs.version_code }}
+          VIBE_RELEASE_LABEL: ${{ needs.resolve-meta.outputs.release_label }}
+          GOOGLE_SERVICES_B64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
+        run: |
+          rm -rf android
+          npx cap add android
+          npx cap sync android
+          if [ -n "$GOOGLE_SERVICES_B64" ]; then
+            echo "$GOOGLE_SERVICES_B64" | base64 --decode > android/app/google-services.json
+          fi
+          node scripts/configure-android.mjs
+          chmod +x android/gradlew
+
+      - name: Build Android APK (Signed Release if secrets exist, otherwise Debug Preview)
+        id: apk
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          VIBE_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          VIBE_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          VIBE_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          DEBUG_KEYSTORE_B64: ${{ secrets.ANDROID_DEBUG_KEYSTORE_BASE64 }}
+          VERSION: ${{ needs.resolve-meta.outputs.version }}
+        run: |
+          mkdir -p artifacts
+          APK_NAME="VIBE-v${VERSION}-android.apk"
+
+          if [ -n "$KEYSTORE_B64" ] && [ -n "$VIBE_KEYSTORE_PASSWORD" ] && [ -n "$VIBE_KEY_ALIAS" ] && [ -n "$VIBE_KEY_PASSWORD" ]; then
+            KEYSTORE_PATH="${{ runner.temp }}/vibe-release.keystore"
+            echo "$KEYSTORE_B64" | base64 --decode > "$KEYSTORE_PATH"
+            trap 'rm -f "$KEYSTORE_PATH"' EXIT
+            export VIBE_KEYSTORE_FILE="$KEYSTORE_PATH"
+
+            (cd android && ./gradlew assembleRelease --no-daemon --stacktrace)
+            cp "android/app/build/outputs/apk/release/app-release.apk" "artifacts/${APK_NAME}"
+            echo "signing_mode=release-signed" >> "$GITHUB_OUTPUT"
+          else
+            if [ -n "$DEBUG_KEYSTORE_B64" ]; then
+              mkdir -p ~/.android
+              echo "$DEBUG_KEYSTORE_B64" | base64 --decode > ~/.android/debug.keystore
+            fi
+            (cd android && ./gradlew assembleDebug --no-daemon --stacktrace)
+            cp "android/app/build/outputs/apk/debug/app-debug.apk" "artifacts/${APK_NAME}"
+            echo "signing_mode=debug-preview" >> "$GITHUB_OUTPUT"
+          fi
+
+          cd artifacts
+          sha256sum "${APK_NAME}" > "${APK_NAME}.sha256"
+          cat "${APK_NAME}.sha256"
+
+      - name: Upload Android APK artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: vibe-android-v${{ needs.resolve-meta.outputs.version }}
+          path: |
+            artifacts/VIBE-v${{ needs.resolve-meta.outputs.version }}-android.apk
+            artifacts/VIBE-v${{ needs.resolve-meta.outputs.version }}-android.apk.sha256
+          retention-days: 30
+          if-no-files-found: error
+
+  build-windows:
+    name: Build Windows Installer Artifact (.exe)
+    needs: resolve-meta
+    runs-on: windows-latest
+    timeout-minutes: 35
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+
+      - name: Set up Rust stable toolchain (MSVC)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "./src-tauri -> target"
+
+      - name: Ensure NSIS (makensis) is installed
+        shell: pwsh
+        run: |
+          if (-not (Get-Command makensis -ErrorAction SilentlyContinue)) {
+            $nsisDefault = "C:\Program Files (x86)\NSIS"
+            if (Test-Path "$nsisDefault\makensis.exe") {
+              "$nsisDefault" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+            } else {
+              choco install nsis -y
+              "$nsisDefault" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+            }
+          }
+
+      - name: Install dependencies
+        shell: pwsh
+        run: |
+          if (Test-Path package-lock.json) {
+            npm ci --legacy-peer-deps --no-audit --no-fund
+          } else {
+            npm install --legacy-peer-deps --no-audit --no-fund
+          }
+
+      - name: Sync version manifests
+        shell: pwsh
+        run: node scripts/sync-version.mjs "${{ needs.resolve-meta.outputs.version }}" "${{ needs.resolve-meta.outputs.version_code }}"
+
+      - name: Build VIBE Windows NSIS Installer (.exe)
+        shell: pwsh
+        env:
+          VITE_TURN_URLS: ${{ secrets.VITE_TURN_URLS || vars.VITE_TURN_URLS }}
+          VITE_TURN_USERNAME: ${{ secrets.VITE_TURN_USERNAME || vars.VITE_TURN_USERNAME }}
+          VITE_TURN_CREDENTIAL: ${{ secrets.VITE_TURN_CREDENTIAL || vars.VITE_TURN_CREDENTIAL }}
+          VITE_FIREBASE_VAPID_KEY: ${{ secrets.VITE_FIREBASE_VAPID_KEY || vars.VITE_FIREBASE_VAPID_KEY }}
+          VITE_WEB_AUTH_URL: ${{ secrets.VITE_WEB_AUTH_URL || vars.VITE_WEB_AUTH_URL }}
+        run: npx --yes @tauri-apps/cli@2 build --bundles nsis --verbose
+
+      - name: Stage Windows installer and compute SHA-256
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.resolve-meta.outputs.version }}
+        run: |
+          $nsisDir = "src-tauri\target\release\bundle\nsis"
+          $installer = Get-ChildItem -Path $nsisDir -Filter "*.exe" | Select-Object -First 1
+          if (-not $installer) {
+            Write-Error "No NSIS .exe installer found in $nsisDir"
+            exit 1
+          }
+          New-Item -ItemType Directory -Force -Path "artifacts" | Out-Null
+          $outName = "VIBE-v$env:VERSION-windows-setup.exe"
+          $outPath = Join-Path "artifacts" $outName
+          Copy-Item -Path $installer.FullName -Destination $outPath -Force
+
+          $hash = (Get-FileHash -Path $outPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          $utf8NoBom = New-Object System.Text.UTF8Encoding $false
+          $sumPath = Join-Path (Resolve-Path "artifacts").Path "$outName.sha256"
+          [System.IO.File]::WriteAllText($sumPath, "$hash  $outName`n", $utf8NoBom)
+          Write-Host "Built $outName (SHA-256: $hash)"
+
+      - name: Upload Windows Installer artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: vibe-windows-v${{ needs.resolve-meta.outputs.version }}
+          path: |
+            artifacts/VIBE-v${{ needs.resolve-meta.outputs.version }}-windows-setup.exe
+            artifacts/VIBE-v${{ needs.resolve-meta.outputs.version }}-windows-setup.exe.sha256
+          retention-days: 30
+          if-no-files-found: error
+
+  bundle-artifacts:
+    name: Bundle Combined Installers & Checksums
+    needs: [resolve-meta, build-android, build-windows]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download platform artifacts
+        uses: actions/download-artifact@v5
+        with:
+          path: combined-staging
+          merge-multiple: true
+
+      - name: Assemble SHA256SUMS.txt
+        env:
+          VERSION: ${{ needs.resolve-meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          cd combined-staging
+          cat "VIBE-v${VERSION}-android.apk.sha256" > SHA256SUMS.txt
+          echo "" >> SHA256SUMS.txt
+          cat "VIBE-v${VERSION}-windows-setup.exe.sha256" >> SHA256SUMS.txt
+          echo "" >> SHA256SUMS.txt
+          sed -i '/^[[:space:]]*$/d' SHA256SUMS.txt
+          rm -f *.sha256
+          ls -lh
+          cat SHA256SUMS.txt
+
+      - name: Upload combined VIBE installers artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: VIBE-v${{ needs.resolve-meta.outputs.version }}-installers
+          path: |
+            combined-staging/VIBE-v${{ needs.resolve-meta.outputs.version }}-android.apk
+            combined-staging/VIBE-v${{ needs.resolve-meta.outputs.version }}-windows-setup.exe
+            combined-staging/SHA256SUMS.txt
+          retention-days: 30
+          if-no-files-found: error
+
+      - name: Write artifact summary
+        env:
+          RELEASE_LABEL: ${{ needs.resolve-meta.outputs.release_label }}
+          VERSION: ${{ needs.resolve-meta.outputs.version }}
+          ANDROID_VERSION: ${{ needs.resolve-meta.outputs.android_version_name }}
+          VERSION_CODE: ${{ needs.resolve-meta.outputs.version_code }}
+          SIGNING_MODE: ${{ needs.build-android.outputs.signing_mode }}
+        run: |
+          {
+            echo "### ${RELEASE_LABEL} Workflow Artifacts Ready"
+            echo ""
+            echo "Download **\`VIBE-v${VERSION}-installers\`** (all files in one ZIP) or the individual platform artifacts below."
+            echo ""
+            echo "- **Android APK:** \`VIBE-v${VERSION}-android.apk\` (Android \`versionName\`: \`${ANDROID_VERSION}\`, \`versionCode\`: \`${VERSION_CODE}\`, signing: \`${SIGNING_MODE}\`)"
+            echo "- **Windows Installer:** \`VIBE-v${VERSION}-windows-setup.exe\` (version \`${VERSION}\`)"
+            echo "- **Checksums:** \`SHA256SUMS.txt\`"
+            echo ""
+            if [ "$SIGNING_MODE" != "release-signed" ]; then
+              echo "> **Note:** \`ANDROID_KEYSTORE_*\` secrets are not configured, so the APK above is **debug-signed** for testing. Before publishing an official GitHub Release for in-place updates, add the Android release signing secrets and push tag \`v${VERSION}\` to trigger **Release VIBE (Android + Windows)**."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
