@@ -70,7 +70,13 @@ fn sanitize_installer_filename(raw: &str) -> Result<String, String> {
 }
 
 #[tauri::command]
+fn get_windows_app_version(app: tauri::AppHandle) -> String {
+    app.package_info().version.to_string()
+}
+
+#[tauri::command]
 async fn download_and_install_windows_update(
+    app: tauri::AppHandle,
     window: WebviewWindow,
     download_url: String,
     expected_sha256: String,
@@ -249,6 +255,13 @@ async fn download_and_install_windows_update(
             Command::new(&final_path).spawn()
         };
         launch_result.map_err(|e| format!("Could not launch Windows installer: {}", e))?;
+
+        // Close the running VIBE.exe process shortly after spawning the setup wizard so Windows releases its file lock cleanly.
+        let app_for_exit = app.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(900));
+            app_for_exit.exit(0);
+        });
     }
 
     Ok(final_path.to_string_lossy().to_string())
@@ -356,6 +369,7 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_notification::init())
         .invoke_handler(tauri::generate_handler![
+            get_windows_app_version,
             download_and_install_windows_update,
             fetch_trusted_release_text,
             open_external_url

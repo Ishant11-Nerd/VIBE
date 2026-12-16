@@ -59,6 +59,7 @@ import {
 import { THEME_DECOR_META, ThemeDecorations } from './components/themes/ThemeDecorations';
 import { ReleaseAnnouncementModal } from './components/updates/ReleaseAnnouncementModal';
 import { UpdateModal } from './components/updates/UpdateModal';
+import { WhatsNewModal } from './components/updates/WhatsNewModal';
 import { GroupedAuthorStatuses } from './lib/statusUtils';
 import { VIBE_THEMES } from './lib/themes';
 import { endCallSession } from './lib/webrtc';
@@ -942,6 +943,15 @@ export default function App() {
           onCancelDownload={updater.cancelDownload}
           onOpenInstallPermission={updater.openAndroidInstallPermission}
           onRetryInstall={updater.retryAndroidInstall}
+        />
+      )}
+
+      {!updater.announcementOpen && !updater.modalOpen && updater.whatsNewOpen && (
+        <WhatsNewModal
+          installed={updater.installed}
+          entry={updater.whatsNewEntry}
+          previousVersion={updater.whatsNewPreviousVersion}
+          onClose={updater.dismissWhatsNew}
         />
       )}
 

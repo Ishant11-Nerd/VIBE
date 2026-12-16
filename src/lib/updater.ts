@@ -1,4 +1,5 @@
 import {
+  fetchAuthoritativeAppInfo,
   getInstalledAppInfo,
   getTrustedGitHubRepo,
   InstalledAppInfo,
@@ -16,6 +17,7 @@ import {
   startNativeAndroidApkUpdate,
   triggerNativeAndroidApkInstall,
 } from './nativeAuth';
+import { markPendingPostUpdateVersion } from './whatsNew';
 
 export interface GitHubReleaseAsset {
   id: number;
@@ -570,7 +572,7 @@ export function extractChecksumsFromReleaseBody(body: string): Record<string, st
  * Never embeds tokens, ignores draft/prerelease versions, and never flags older releases as updates.
  */
 export async function checkForAppUpdates(): Promise<UpdateCheckResult> {
-  const installed = getInstalledAppInfo();
+  const installed = await fetchAuthoritativeAppInfo();
   const checkedAt = new Date().toISOString();
 
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
@@ -813,6 +815,8 @@ export async function startPlatformUpdateDownload(
       ? Math.max(installed.versionCode, parsedNew.major * 10000 + parsedNew.minor * 100 + parsedNew.patch)
       : installed.versionCode;
 
+    markPendingPostUpdateVersion(activeRelease.version);
+
     const launched = startNativeAndroidApkUpdate(
       sel.asset.browser_download_url,
       verifiedSha256,
@@ -902,6 +906,8 @@ export async function startPlatformUpdateDownload(
         message: 'Downloading VIBE Windows installer...',
       });
 
+      markPendingPostUpdateVersion(activeRelease.version);
+
       await tauriInternals.invoke('download_and_install_windows_update', {
         downloadUrl: sel.asset.browser_download_url,
         expectedSha256: verifiedWinSha256,
@@ -913,7 +919,8 @@ export async function startPlatformUpdateDownload(
         progress: 100,
         bytesDownloaded: sel.asset.size || 0,
         totalBytes: sel.asset.size || 0,
-        message: 'Verified installer launched. Follow the Windows setup prompt to complete updating VIBE.',
+        message:
+          'Verified installer launched. VIBE will close automatically so setup can complete cleanly—follow the installer prompt, then reopen VIBE.',
       });
     } catch (err) {
       onProgress({

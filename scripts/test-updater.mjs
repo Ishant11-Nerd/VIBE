@@ -27,6 +27,7 @@ async function loadTsModule(relPath) {
 
 const appVersion = await loadTsModule('src/lib/appVersion.ts');
 const updater = await loadTsModule('src/lib/updater.ts');
+const whatsNew = await loadTsModule('src/lib/whatsNew.ts');
 
 let passed = 0;
 function test(name, fn) {
@@ -293,4 +294,91 @@ test('version.json is synchronized with package.json, tauri.conf.json, and Cargo
   assert.equal(versionJson.androidPackageId, 'com.vibe.messaging');
 });
 
+// 7. Post-Update "What's New" Detection (Android & Windows)
+function createMemoryStorage(initial = {}) {
+  const map = new Map(Object.entries(initial));
+  return {
+    get length() {
+      return map.size;
+    },
+    key(i) {
+      return Array.from(map.keys())[i] ?? null;
+    },
+    getItem(k) {
+      return map.has(k) ? map.get(k) : null;
+    },
+    setItem(k, v) {
+      map.set(k, String(v));
+    },
+    removeItem(k) {
+      map.delete(k);
+    },
+  };
+}
+
+test('detectPostUpdateWhatsNew triggers on Android and Windows upgrades including legacy v1.0.0 installs, and hides after acknowledgement', () => {
+  // Brand-new fresh install with empty storage does not falsely show post-update prompt
+  const freshStorage = createMemoryStorage();
+  const fresh = whatsNew.detectPostUpdateWhatsNew({
+    installedVersion: '1.1.0',
+    platform: 'windows',
+    storage: freshStorage,
+  });
+  assert.equal(fresh.shouldShow, false);
+  assert.equal(freshStorage.getItem(whatsNew.LAST_SEEN_APP_VERSION_KEY), '1.1.0');
+
+  // Legacy v1.0.0 Windows/Android install upgrading to v1.1.0 (has prior vibe storage keys, no LAST_SEEN key)
+  const legacyWinStorage = createMemoryStorage({
+    vibe_last_update_check: '2026-12-15T10:00:00Z',
+  });
+  const legacyUpgrade = whatsNew.detectPostUpdateWhatsNew({
+    installedVersion: '1.1.0',
+    platform: 'windows',
+    storage: legacyWinStorage,
+  });
+  assert.equal(legacyUpgrade.shouldShow, true);
+  assert.equal(legacyUpgrade.previousVersion, '1.0.0');
+  assert.equal(legacyUpgrade.entry.version, '1.1.0');
+  assert.ok(legacyUpgrade.entry.highlights.length >= 4);
+
+  // After acknowledging, re-launching does not show again
+  whatsNew.acknowledgeWhatsNew('1.1.0', legacyWinStorage);
+  const afterAck = whatsNew.detectPostUpdateWhatsNew({
+    installedVersion: '1.1.0',
+    platform: 'windows',
+    storage: legacyWinStorage,
+  });
+  assert.equal(afterAck.shouldShow, false);
+
+  // Upgrading later from 1.1.0 -> 1.2.0 triggers again on Android using dynamic changelog fallback
+  const androidStorage = createMemoryStorage({
+    [whatsNew.LAST_SEEN_APP_VERSION_KEY]: '1.1.0',
+    [whatsNew.WHATS_NEW_SHOWN_VERSION_KEY]: '1.1.0',
+  });
+  const nextUpgrade = whatsNew.detectPostUpdateWhatsNew({
+    installedVersion: '1.2.0',
+    platform: 'android',
+    fallbackChangelog: {
+      whatsNew: ['Faster message search'],
+      newFeatures: [],
+      improvements: ['Lower battery use'],
+      bugFixes: [],
+      rawNotes: '',
+    },
+    storage: androidStorage,
+  });
+  assert.equal(nextUpgrade.shouldShow, true);
+  assert.equal(nextUpgrade.previousVersion, '1.1.0');
+  assert.deepEqual(nextUpgrade.entry.highlights, ['Faster message search', 'Lower battery use']);
+
+  // Web platform does not auto-pop native post-update modal
+  const webUpgrade = whatsNew.detectPostUpdateWhatsNew({
+    installedVersion: '1.1.0',
+    platform: 'web',
+    storage: createMemoryStorage({ [whatsNew.LAST_SEEN_APP_VERSION_KEY]: '1.0.0' }),
+  });
+  assert.equal(webUpgrade.shouldShow, false);
+});
+
 console.log(`\nAll ${passed} tests passed!`);
+

@@ -1,5 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { getInstalledAppInfo, InstalledAppInfo } from '../lib/appVersion';
+import {
+  fetchAuthoritativeAppInfo,
+  getInstalledAppInfo,
+  InstalledAppInfo,
+} from '../lib/appVersion';
 import { consumeNativeApkUpdateEvent, isNativeAndroidApp } from '../lib/nativeAuth';
 import {
   dismissAnnouncementForVersion,
@@ -28,6 +32,12 @@ import {
   UpdateDownloadProgress,
   VibeReleaseInfo,
 } from '../lib/updater';
+import {
+  acknowledgeWhatsNew,
+  detectPostUpdateWhatsNew,
+  getWhatsNewForVersion,
+  ReleaseWhatsNewEntry,
+} from '../lib/whatsNew';
 
 export interface AppUpdaterState {
   installed: InstalledAppInfo;
@@ -36,6 +46,9 @@ export interface AppUpdaterState {
   remoteAnnouncement: RemoteReleaseAnnouncement | null;
   announcementOpen: boolean;
   announcementMandatory: boolean;
+  whatsNewOpen: boolean;
+  whatsNewEntry: ReleaseWhatsNewEntry;
+  whatsNewPreviousVersion: string | null;
   lastCheckedAt: string | null;
   autoCheckEnabled: boolean;
   errorMessage: string | null;
@@ -45,6 +58,8 @@ export interface AppUpdaterState {
   toggleAutoCheck: (enabled: boolean) => void;
   openUpdateModal: () => void;
   dismissModal: () => void;
+  openWhatsNew: () => void;
+  dismissWhatsNew: () => void;
   snoozeAnnouncement: () => void;
   dismissAnnouncement: () => void;
   startDownload: () => Promise<void>;
@@ -62,7 +77,7 @@ const INITIAL_PROGRESS: UpdateDownloadProgress = {
 };
 
 export function useAppUpdater(active: boolean): AppUpdaterState {
-  const [installed] = useState<InstalledAppInfo>(() => getInstalledAppInfo());
+  const [installed, setInstalled] = useState<InstalledAppInfo>(() => getInstalledAppInfo());
   const [status, setStatus] = useState<UpdateCheckStatus>('idle');
   const [latestRelease, setLatestRelease] = useState<VibeReleaseInfo | null>(() =>
     getCachedLatestRelease()
@@ -71,6 +86,11 @@ export function useAppUpdater(active: boolean): AppUpdaterState {
     useState<RemoteReleaseAnnouncement | null>(null);
   const [announcementOpen, setAnnouncementOpen] = useState(false);
   const [announcementMandatory, setAnnouncementMandatory] = useState(false);
+  const [whatsNewOpen, setWhatsNewOpen] = useState(false);
+  const [whatsNewPreviousVersion, setWhatsNewPreviousVersion] = useState<string | null>(null);
+  const [whatsNewEntry, setWhatsNewEntry] = useState<ReleaseWhatsNewEntry>(() =>
+    getWhatsNewForVersion(getInstalledAppInfo().versionName)
+  );
   const [lastCheckedAt, setLastCheckedAt] = useState<string | null>(() => getLastCheckedAt());
   const [autoCheckEnabled, setAutoCheckEnabledState] = useState<boolean>(() =>
     getAutoUpdateCheckEnabled()
@@ -82,6 +102,7 @@ export function useAppUpdater(active: boolean): AppUpdaterState {
 
   const checkingRef = useRef(false);
   const initialLaunchCheckDoneRef = useRef(false);
+  const whatsNewCheckedRef = useRef(false);
   const preStartEventSigRef = useRef<string | null>(null);
   const downloadStartedAtRef = useRef<number>(0);
 
@@ -98,6 +119,7 @@ export function useAppUpdater(active: boolean): AppUpdaterState {
           fetchActiveReleaseAnnouncement(),
         ]);
 
+        setInstalled(result.installed);
         setStatus(result.status);
         setLastCheckedAt(result.checkedAt);
         if (result.latestRelease) {
@@ -110,7 +132,7 @@ export function useAppUpdater(active: boolean): AppUpdaterState {
         const interaction = getAnnouncementInteraction();
         const annDecision = shouldShowReleaseAnnouncement({
           announcement,
-          installedVersion: installed.versionName,
+          installedVersion: result.installed.versionName,
           interaction,
         });
         setAnnouncementMandatory(annDecision.isMandatory);
@@ -141,8 +163,42 @@ export function useAppUpdater(active: boolean): AppUpdaterState {
         checkingRef.current = false;
       }
     },
-    [installed.versionName]
+    []
   );
+
+  // Sync authoritative native Windows version & show post-update What's New once after upgrading on Android or Windows
+  useEffect(() => {
+    if (!active || whatsNewCheckedRef.current) return;
+    whatsNewCheckedRef.current = true;
+    let cancelled = false;
+    let timerId: number | null = null;
+
+    void fetchAuthoritativeAppInfo().then((info) => {
+      if (cancelled) return;
+      setInstalled(info);
+      const detection = detectPostUpdateWhatsNew({
+        installedVersion: info.versionName,
+        platform: info.platform,
+        fallbackChangelog: latestRelease?.changelog,
+      });
+      setWhatsNewEntry(detection.entry);
+      if (detection.shouldShow) {
+        setWhatsNewPreviousVersion(detection.previousVersion);
+        timerId = window.setTimeout(() => {
+          if (!cancelled) {
+            setWhatsNewOpen(true);
+          }
+        }, 700);
+      }
+    });
+
+    return () => {
+      cancelled = true;
+      if (timerId !== null) {
+        window.clearTimeout(timerId);
+      }
+    };
+  }, [active, latestRelease?.changelog]);
 
   // Check on launch (after short settle delay so UI boots instantaneously) & periodically every 4 hours
   useEffect(() => {
@@ -377,6 +433,16 @@ export function useAppUpdater(active: boolean): AppUpdaterState {
     });
   }, []);
 
+  const openWhatsNew = useCallback(() => {
+    setWhatsNewEntry(getWhatsNewForVersion(installed.versionName, latestRelease?.changelog));
+    setWhatsNewOpen(true);
+  }, [installed.versionName, latestRelease?.changelog]);
+
+  const dismissWhatsNew = useCallback(() => {
+    acknowledgeWhatsNew(installed.versionName);
+    setWhatsNewOpen(false);
+  }, [installed.versionName]);
+
   return {
     installed,
     status,
@@ -384,6 +450,9 @@ export function useAppUpdater(active: boolean): AppUpdaterState {
     remoteAnnouncement,
     announcementOpen,
     announcementMandatory,
+    whatsNewOpen,
+    whatsNewEntry,
+    whatsNewPreviousVersion,
     lastCheckedAt,
     autoCheckEnabled,
     errorMessage,
@@ -393,6 +462,8 @@ export function useAppUpdater(active: boolean): AppUpdaterState {
     toggleAutoCheck,
     openUpdateModal,
     dismissModal,
+    openWhatsNew,
+    dismissWhatsNew,
     snoozeAnnouncement,
     dismissAnnouncement,
     startDownload,

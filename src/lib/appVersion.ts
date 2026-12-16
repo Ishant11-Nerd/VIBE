@@ -84,6 +84,36 @@ export function getInstalledAppInfo(): InstalledAppInfo {
   return base;
 }
 
+export async function fetchAuthoritativeAppInfo(): Promise<InstalledAppInfo> {
+  const base = getInstalledAppInfo();
+  if (base.platform !== 'windows' || typeof window === 'undefined') {
+    return base;
+  }
+  try {
+    const tauriInternals = (
+      window as unknown as {
+        __TAURI_INTERNALS__?: {
+          invoke: <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
+        };
+      }
+    ).__TAURI_INTERNALS__;
+    if (tauriInternals?.invoke) {
+      const nativeVer = await tauriInternals.invoke<string>('get_windows_app_version');
+      const parsed = parseSemver(nativeVer);
+      if (parsed) {
+        return {
+          ...base,
+          versionName: parsed.raw,
+          releaseLabel: `VIBE ${parsed.major}.${parsed.minor}`,
+        };
+      }
+    }
+  } catch {
+    // Fallback to bundled version.json value
+  }
+  return base;
+}
+
 /**
  * Parses a semantic version tag such as "v2.1.0", "1.0.0", or "v1.2.0-beta.1".
  * Returns null for invalid strings.

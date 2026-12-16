@@ -58,6 +58,7 @@ export const ApplicationUpdatesSection: React.FC<ApplicationUpdatesSectionProps>
     checkNow,
     toggleAutoCheck,
     openUpdateModal,
+    openWhatsNew,
     startDownload,
     cancelDownload,
     openAndroidInstallPermission,
@@ -137,9 +138,19 @@ export const ApplicationUpdatesSection: React.FC<ApplicationUpdatesSectionProps>
       {/* Installed Version + Update Status Grid */}
       <div className="grid sm:grid-cols-2 gap-3">
         <div className="p-3.5 rounded-2xl bg-[var(--vibe-app-bg)] border border-[var(--vibe-border)] space-y-1">
-          <p className="text-[11px] font-semibold uppercase tracking-wider text-[var(--vibe-text-muted)]">
-            Installed Version
-          </p>
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-[11px] font-semibold uppercase tracking-wider text-[var(--vibe-text-muted)]">
+              Installed Version
+            </p>
+            <button
+              type="button"
+              onClick={openWhatsNew}
+              className="text-[11px] font-semibold hover:underline cursor-pointer"
+              style={{ color: 'var(--vibe-accent)' }}
+            >
+              What&apos;s New
+            </button>
+          </div>
           <p className="text-base font-extrabold font-display">
             v{installed.versionName}
           </p>
