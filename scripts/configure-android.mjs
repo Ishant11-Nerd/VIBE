@@ -252,6 +252,7 @@ import android.os.PowerManager;
 import android.provider.Settings;
 import android.view.WindowManager;
 import android.webkit.JavascriptInterface;
+import android.webkit.PermissionRequest;
 import android.webkit.WebView;
 import androidx.activity.OnBackPressedCallback;
 import androidx.core.app.ActivityCompat;
@@ -264,7 +265,9 @@ import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
+import com.getcapacitor.Bridge;
 import com.getcapacitor.BridgeActivity;
+import com.getcapacitor.BridgeWebChromeClient;
 import com.google.firebase.messaging.FirebaseMessaging;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
@@ -276,10 +279,12 @@ import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -354,8 +359,79 @@ ${aliasMapInit}
     private volatile String presenceIdToken = null;
     private volatile AudioFocusRequest activeCallAudioFocusRequest = null;
     private final AudioManager.OnAudioFocusChangeListener callFocusChangeListener = focusChange -> {};
+    private final Set<PermissionRequest> pendingWebViewMicRequests = Collections.newSetFromMap(new ConcurrentHashMap<>());
 
     private OnBackPressedCallback vibeBackCallback;
+
+    private static boolean containsResource(final String[] resources, final String target) {
+        if (resources == null || target == null) return false;
+        for (String res : resources) {
+            if (target.equals(res)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static String describeAudioInputType(final int type) {
+        switch (type) {
+            case AudioDeviceInfo.TYPE_BUILTIN_MIC: return "builtin_mic";
+            case AudioDeviceInfo.TYPE_BLUETOOTH_SCO: return "bluetooth_sco";
+            case AudioDeviceInfo.TYPE_WIRED_HEADSET: return "wired_headset";
+            case AudioDeviceInfo.TYPE_USB_DEVICE: return "usb_device";
+            case AudioDeviceInfo.TYPE_USB_HEADSET: return "usb_headset";
+            default: return "type_" + type;
+        }
+    }
+
+    private final class VibeWebChromeClient extends BridgeWebChromeClient {
+        VibeWebChromeClient(final Bridge bridge) {
+            super(bridge);
+        }
+
+        @Override
+        public void onPermissionRequest(final PermissionRequest request) {
+            if (request == null) return;
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) {
+                    try { request.deny(); } catch (Exception ignored) {}
+                    return;
+                }
+                final String[] resources = request.getResources();
+                if (!containsResource(resources, PermissionRequest.RESOURCE_AUDIO_CAPTURE)) {
+                    try { request.deny(); } catch (Exception ignored) {}
+                    return;
+                }
+                if (ContextCompat.checkSelfPermission(
+                        MainActivity.this,
+                        Manifest.permission.RECORD_AUDIO
+                    ) == PackageManager.PERMISSION_GRANTED) {
+                    try {
+                        request.grant(new String[] { PermissionRequest.RESOURCE_AUDIO_CAPTURE });
+                    } catch (Exception ignored) {}
+                    return;
+                }
+                pendingWebViewMicRequests.add(request);
+                getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+                    .edit()
+                    .putBoolean(KEY_MIC_ASKED, true)
+                    .apply();
+                ActivityCompat.requestPermissions(
+                    MainActivity.this,
+                    new String[] { Manifest.permission.RECORD_AUDIO },
+                    REQ_CALL_MEDIA
+                );
+            });
+        }
+
+        @Override
+        public void onPermissionRequestCanceled(final PermissionRequest request) {
+            if (request != null) {
+                pendingWebViewMicRequests.remove(request);
+            }
+            super.onPermissionRequestCanceled(request);
+        }
+    }
 
     private final class VibeAndroidBridge {
         @JavascriptInterface
@@ -420,6 +496,34 @@ ${aliasMapInit}
                 }
             }
             return false;
+        }
+
+        @JavascriptInterface
+        public String getCallAudioDiagnostics() {
+            JSONObject obj = new JSONObject();
+            try {
+                obj.put("sdkInt", Build.VERSION.SDK_INT);
+                obj.put("micPermissionStatus", resolveCallMediaPermissionStatus());
+                obj.put("hasMicrophoneHardware", hasMicrophoneHardware());
+                AudioManager am = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+                obj.put("audioMode", am != null ? am.getMode() : -1);
+                JSONArray inputTypes = new JSONArray();
+                int inputCount = 0;
+                if (am != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    AudioDeviceInfo[] inputs = am.getDevices(AudioManager.GET_DEVICES_INPUTS);
+                    if (inputs != null) {
+                        inputCount = inputs.length;
+                        for (AudioDeviceInfo dev : inputs) {
+                            inputTypes.put(describeAudioInputType(dev.getType()));
+                        }
+                    }
+                }
+                obj.put("inputDeviceCount", inputCount);
+                obj.put("inputDeviceTypes", inputTypes);
+            } catch (Exception ignored) {
+                // ignore serialization error
+            }
+            return obj.toString();
         }
 
         @JavascriptInterface
@@ -1897,6 +2001,7 @@ ${aliasMapInit}
 
         if (getBridge() != null && getBridge().getWebView() != null) {
             WebView webView = getBridge().getWebView();
+            webView.setWebChromeClient(new VibeWebChromeClient(getBridge()));
             webView.getSettings().setMediaPlaybackRequiresUserGesture(false);
             webView.addJavascriptInterface(new VibeAndroidBridge(), "VibeAndroidBridge");
         }
@@ -1932,6 +2037,10 @@ ${aliasMapInit}
         if (activeInstance == this) {
             activeInstance = null;
         }
+        for (PermissionRequest req : pendingWebViewMicRequests) {
+            try { req.deny(); } catch (Exception ignored) {}
+        }
+        pendingWebViewMicRequests.clear();
         applyCallAudioRoute(false, false);
         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         sendNativePresenceSync(false);
@@ -1946,6 +2055,23 @@ ${aliasMapInit}
             boolean granted = grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED;
             dispatchNotificationPermissionEvent(granted ? "granted" : "denied");
         } else if (requestCode == REQ_CALL_MEDIA) {
+            final boolean audioGranted = ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.RECORD_AUDIO
+            ) == PackageManager.PERMISSION_GRANTED;
+            final List<PermissionRequest> pending = new ArrayList<>(pendingWebViewMicRequests);
+            pendingWebViewMicRequests.clear();
+            for (PermissionRequest req : pending) {
+                try {
+                    if (audioGranted) {
+                        req.grant(new String[] { PermissionRequest.RESOURCE_AUDIO_CAPTURE });
+                    } else {
+                        req.deny();
+                    }
+                } catch (Exception ignored) {
+                    // Request already canceled or WebView destroyed
+                }
+            }
             dispatchMediaPermissionEvent(resolveCallMediaPermissionStatus());
         }
     }

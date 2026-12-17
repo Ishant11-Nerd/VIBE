@@ -114,10 +114,64 @@ export function formatCallDuration(totalSeconds: number): string {
   return `${String(mins).padStart(2, '0')}:${String(rem).padStart(2, '0')}`;
 }
 
+export type CallRuntimePlatform = 'android' | 'windows' | 'web';
+
+export type CallMediaErrorCategory =
+  | 'NotAllowedError'
+  | 'NotFoundError'
+  | 'NotReadableError'
+  | 'OverconstrainedError'
+  | 'SecurityError'
+  | 'InvalidStateError'
+  | 'CallStateError'
+  | 'UnknownError';
+
+export interface MicrophoneDiagnostics {
+  platform: CallRuntimePlatform;
+  isSecureContext: boolean;
+  origin: string;
+  userAgent: string;
+  hasMediaDevices: boolean;
+  hasGetUserMedia: boolean;
+  permissionsApiState: 'granted' | 'denied' | 'prompt' | 'unsupported' | 'error';
+  audioInputCount: number | null;
+  requestedConstraints: string;
+  errorName?: string;
+  errorMessage?: string;
+  androidPermissionStatus?: string;
+  androidHasMicHardware?: boolean;
+  androidSdkInt?: number;
+  androidAudioMode?: number;
+  windowsOsMicAllowed?: boolean;
+  windowsOsPrivacyStatus?: string;
+  windowsOsDenySource?: string | null;
+  windowsWebviewSetting?: string;
+  windowsWebviewBlocked?: boolean;
+  trackCount?: number;
+  liveTrackCount?: number;
+  trackLabels?: string[];
+  streamStoppedCleanly?: boolean;
+}
+
+export interface CallErrorMappingContext {
+  windowsWebviewBlocked?: boolean;
+  windowsOsMicAllowed?: boolean;
+  isSecureContext?: boolean;
+}
+
+export interface CallErrorMappingResult {
+  message: string;
+  isPermissionError: boolean;
+  isPermanentlyDenied?: boolean;
+  canResetWebViewMic?: boolean;
+  errorCategory: CallMediaErrorCategory;
+}
+
 export function mapCallMediaError(
   err: unknown,
-  platform: 'android' | 'windows' | 'web' = 'web'
-): { message: string; isPermissionError: boolean; isPermanentlyDenied?: boolean } {
+  platform: CallRuntimePlatform = 'web',
+  nativeContext?: CallErrorMappingContext
+): CallErrorMappingResult {
   const name =
     err && typeof err === 'object' && 'name' in err ? String((err as { name?: string }).name) : '';
   const code =
@@ -133,15 +187,48 @@ export function mapCallMediaError(
           : 'Microphone access is blocked. Enable microphone access in system settings and retry.',
       isPermissionError: true,
       isPermanentlyDenied: true,
+      errorCategory: 'NotAllowedError',
+    };
+  }
+
+  if (name === 'SecurityError' || code === 'INSECURE_CONTEXT' || nativeContext?.isSecureContext === false) {
+    return {
+      message:
+        'Microphone access requires a secure context (HTTPS or localhost). Reopen VIBE cleanly and try again.',
+      isPermissionError: false,
+      isPermanentlyDenied: false,
+      errorCategory: 'SecurityError',
     };
   }
 
   if (
     name === 'NotAllowedError' ||
     name === 'PermissionDeniedError' ||
+    code === 'WINDOWS_OS_DENIED' ||
     lower.includes('permission') ||
     lower.includes('not allowed')
   ) {
+    if (platform === 'windows' && nativeContext?.windowsWebviewBlocked) {
+      return {
+        message:
+          'Microphone access is blocked in the desktop WebView. Tap "Reset WebView Mic" to clear the cached block, check Windows Privacy Settings, and retry.',
+        isPermissionError: true,
+        isPermanentlyDenied: true,
+        canResetWebViewMic: true,
+        errorCategory: 'NotAllowedError',
+      };
+    }
+
+    if (platform === 'windows' && (nativeContext?.windowsOsMicAllowed === false || code === 'WINDOWS_OS_DENIED')) {
+      return {
+        message:
+          'Microphone access is disabled in Windows Privacy Settings. Enable "Let desktop apps access your microphone", then tap Retry.',
+        isPermissionError: true,
+        isPermanentlyDenied: true,
+        errorCategory: 'NotAllowedError',
+      };
+    }
+
     return {
       message:
         platform === 'windows'
@@ -149,20 +236,45 @@ export function mapCallMediaError(
           : 'Microphone access was denied. Allow microphone permission and tap Retry.',
       isPermissionError: true,
       isPermanentlyDenied: false,
+      canResetWebViewMic: platform === 'windows',
+      errorCategory: 'NotAllowedError',
     };
   }
 
-  if (name === 'NotFoundError' || name === 'DevicesNotFoundError' || lower.includes('not found') || lower.includes('no microphone')) {
+  if (
+    name === 'NotFoundError' ||
+    name === 'DevicesNotFoundError' ||
+    lower.includes('not found') ||
+    lower.includes('no microphone')
+  ) {
     return {
       message: 'No microphone was detected on this device. Connect a microphone and try again.',
       isPermissionError: false,
+      errorCategory: 'NotFoundError',
     };
   }
 
   if (name === 'NotReadableError' || name === 'TrackStartError' || lower.includes('in use')) {
     return {
-      message: 'Your microphone is currently busy in another app. Close it and retry.',
+      message: 'Your microphone is currently busy in another app or hardware audio session. Close it and retry.',
       isPermissionError: false,
+      errorCategory: 'NotReadableError',
+    };
+  }
+
+  if (name === 'OverconstrainedError' || name === 'ConstraintNotSatisfiedError') {
+    return {
+      message: 'Your microphone does not support the requested audio configuration. Tap Retry to use default audio settings.',
+      isPermissionError: false,
+      errorCategory: 'OverconstrainedError',
+    };
+  }
+
+  if (name === 'InvalidStateError') {
+    return {
+      message: 'Microphone initialization occurred while the audio session or page was in an invalid state. Tap Retry.',
+      isPermissionError: false,
+      errorCategory: 'InvalidStateError',
     };
   }
 
@@ -170,6 +282,7 @@ export function mapCallMediaError(
     return {
       message: 'This call has already ended or was cancelled.',
       isPermissionError: false,
+      errorCategory: 'CallStateError',
     };
   }
 
@@ -177,12 +290,14 @@ export function mapCallMediaError(
     return {
       message: 'Call could not start because messaging/calling is restricted for this contact.',
       isPermissionError: false,
+      errorCategory: 'CallStateError',
     };
   }
 
   return {
     message: rawMsg || 'Could not establish call connection. Check your network and try again.',
     isPermissionError: false,
+    errorCategory: 'UnknownError',
   };
 }
 

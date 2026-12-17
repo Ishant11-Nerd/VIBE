@@ -25,10 +25,12 @@ import {
 import {
   dismissIncomingCallAlert,
   openWindowsMicPrivacySettings,
+  resetWindowsWebviewMicPermission,
 } from '../../lib/notifications';
 import { getUserProfile } from '../../lib/vibeService';
 import {
   answerIncomingCall,
+  collectMicrophoneDiagnostics,
   endCallKeepalive,
   endCallSession,
   getCurrentIdToken,
@@ -189,9 +191,12 @@ export const ActiveCallModal: React.FC<{
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [isPermissionError, setIsPermissionError] = useState(false);
+  const [canResetWebViewMic, setCanResetWebViewMic] = useState(false);
+  const [resettingWebViewMic, setResettingWebViewMic] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const [sessionCallId, setSessionCallId] = useState(config.callId);
   const [micPermissionReady, setMicPermissionReady] = useState(() => !isNativeAndroidApp());
+  const [callAudioActive, setCallAudioActive] = useState(false);
 
   const { photoURL: resolvedPeerPhoto, loading: peerPhotoLoading } = useLivePeerPhoto(
     config.targetUid,
@@ -308,17 +313,27 @@ export const ActiveCallModal: React.FC<{
     return () => window.clearInterval(timer);
   }, [stage]);
 
-  // Sync Android AudioManager route + KeepScreenOn while call modal is open
+  // Keep Android screen awake while call modal is open
   useEffect(() => {
     setAndroidCallKeepScreenOn(true);
+    return () => {
+      setAndroidCallKeepScreenOn(false);
+    };
+  }, []);
+
+  // Configure Android AudioManager communication mode ONLY after getUserMedia() opens the mic
+  useEffect(() => {
+    if (!callAudioActive) {
+      setAndroidCallAudioRoute(false, false);
+      return;
+    }
     setAndroidCallAudioRoute(speakerOn, true);
     return () => {
       setAndroidCallAudioRoute(false, false);
-      setAndroidCallKeepScreenOn(false);
     };
-  }, [speakerOn]);
+  }, [callAudioActive, speakerOn]);
 
-  // Manage Android microphone ForegroundService only after permission is granted and while call is live
+  // Manage Android microphone ForegroundService only after permission + active mic stream are ready
   useEffect(() => {
     if (!isNativeAndroidApp()) return;
     const activeStage =
@@ -326,7 +341,7 @@ export const ActiveCallModal: React.FC<{
       stage === 'connecting' ||
       stage === 'connected' ||
       stage === 'reconnecting';
-    if (micPermissionReady && activeStage) {
+    if (micPermissionReady && callAudioActive && activeStage) {
       setAndroidCallForegroundService(true, config.peerName);
     } else {
       setAndroidCallForegroundService(false, '');
@@ -334,7 +349,7 @@ export const ActiveCallModal: React.FC<{
     return () => {
       setAndroidCallForegroundService(false, '');
     };
-  }, [micPermissionReady, stage, config.peerName]);
+  }, [micPermissionReady, callAudioActive, stage, config.peerName]);
 
   // Ensure window/app close doesn't leave peer stuck in calling/ringing state
   useEffect(() => {
@@ -486,6 +501,7 @@ export const ActiveCallModal: React.FC<{
         return;
       }
       clearTimers();
+      setCallAudioActive(false);
       controllerRef.current?.cleanup(false);
       setStage('error');
       setErrorMsg('Your microphone disconnected. Tap Retry to reconnect audio.');
@@ -494,6 +510,8 @@ export const ActiveCallModal: React.FC<{
     const init = async () => {
       setErrorMsg(null);
       setIsPermissionError(false);
+      setCanResetWebViewMic(false);
+      setCallAudioActive(false);
       setStage(config.mode === 'outgoing' ? 'initializing' : 'connecting');
 
       try {
@@ -556,7 +574,7 @@ export const ActiveCallModal: React.FC<{
           return;
         }
         controllerRef.current = ctrl;
-        setAndroidCallAudioRoute(speakerRef.current, true);
+        setCallAudioActive(true);
 
         if (config.mode === 'outgoing') {
           setStage((prev) => (prev === 'initializing' ? 'ringing' : prev));
@@ -566,6 +584,7 @@ export const ActiveCallModal: React.FC<{
               (stageRef.current === 'ringing' || stageRef.current === 'initializing')
             ) {
               setStage('missed');
+              setCallAudioActive(false);
               ctrl.cleanup(true);
               void endCallSession(sessionCallId, 'missed', true);
               scheduleClose(1600);
@@ -582,14 +601,23 @@ export const ActiveCallModal: React.FC<{
         ) {
           return;
         }
+        setCallAudioActive(false);
         const platform = isNativeAndroidApp()
           ? 'android'
           : isTauriDesktopApp()
             ? 'windows'
             : 'web';
-        const mapped = mapCallMediaError(err, platform);
+        const diag = await collectMicrophoneDiagnostics(platform, err);
+        console.error('[VIBE Call Audio Error]', diag);
+        if (cancelled) return;
+        const mapped = mapCallMediaError(err, platform, {
+          windowsWebviewBlocked: diag.windowsWebviewBlocked,
+          windowsOsMicAllowed: diag.windowsOsMicAllowed,
+          isSecureContext: diag.isSecureContext,
+        });
         setErrorMsg(mapped.message);
         setIsPermissionError(mapped.isPermissionError);
+        setCanResetWebViewMic(Boolean(mapped.canResetWebViewMic));
         setStage('error');
       }
     };
@@ -599,6 +627,7 @@ export const ActiveCallModal: React.FC<{
       cancelled = true;
       abortController.abort();
       clearTimers();
+      setCallAudioActive(false);
       controllerRef.current?.cleanup(false);
       controllerRef.current = null;
       dismissIncomingCallAlert(sessionCallId);
@@ -622,6 +651,7 @@ export const ActiveCallModal: React.FC<{
   };
 
   const handleRetry = () => {
+    setCallAudioActive(false);
     if (config.mode === 'outgoing') {
       const oldCallId = sessionCallIdRef.current;
       controllerRef.current?.cleanup(false);
@@ -634,6 +664,7 @@ export const ActiveCallModal: React.FC<{
 
   const handleHangup = async () => {
     closedRef.current = true;
+    setCallAudioActive(false);
     const activeId = sessionCallIdRef.current;
     const finalStatus =
       config.mode === 'outgoing' && (stage === 'initializing' || stage === 'ringing')
@@ -707,7 +738,7 @@ export const ActiveCallModal: React.FC<{
         {errorMsg && (
           <div className="mt-3 max-w-md mx-auto rounded-2xl bg-rose-500/10 border border-rose-500/30 p-3 text-center space-y-2.5">
             <p className="text-xs text-rose-200 leading-relaxed">{errorMsg}</p>
-            <div className="flex items-center justify-center gap-2">
+            <div className="flex flex-wrap items-center justify-center gap-2">
               <button
                 type="button"
                 onClick={handleRetry}
@@ -734,6 +765,23 @@ export const ActiveCallModal: React.FC<{
                 >
                   <Settings className="w-3.5 h-3.5" />
                   Open Mic Settings
+                </button>
+              )}
+              {isPermissionError && isTauriDesktopApp() && canResetWebViewMic && (
+                <button
+                  type="button"
+                  disabled={resettingWebViewMic}
+                  onClick={async () => {
+                    setResettingWebViewMic(true);
+                    const ok = await resetWindowsWebviewMicPermission();
+                    if (!ok) {
+                      setResettingWebViewMic(false);
+                    }
+                  }}
+                  className="h-8 px-3 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/35 text-amber-200 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${resettingWebViewMic ? 'animate-spin' : ''}`} />
+                  {resettingWebViewMic ? 'Restarting...' : 'Reset WebView Mic'}
                 </button>
               )}
             </div>

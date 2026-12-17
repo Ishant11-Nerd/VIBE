@@ -341,12 +341,74 @@ export function dismissIncomingCallAlert(callId?: string): void {
   }
 }
 
+export interface WindowsMicPermissionDiagnostics {
+  osMicAllowed: boolean;
+  osPrivacyStatus: 'allow' | 'deny' | 'unknown';
+  osDenySource: string | null;
+  webviewSetting: 'allow' | 'deny' | 'default' | 'unknown';
+  webviewBlocked: boolean;
+  appConsented: boolean;
+}
+
 export async function openWindowsMicPrivacySettings(): Promise<boolean> {
   if (!isTauriDesktopApp()) return false;
   const tauri = getTauriInternals();
   if (!tauri) return false;
   try {
     await tauri.invoke<void>('open_windows_mic_settings');
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function confirmWindowsMicConsent(granted: boolean): Promise<boolean> {
+  if (!isTauriDesktopApp()) return false;
+  const tauri = getTauriInternals();
+  if (!tauri) return false;
+  try {
+    await tauri.invoke<void>('confirm_windows_mic_consent', { granted });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function getWindowsMicPermissionDiagnostics(): Promise<WindowsMicPermissionDiagnostics | null> {
+  if (!isTauriDesktopApp()) return null;
+  const tauri = getTauriInternals();
+  if (!tauri) return null;
+  try {
+    const res = await tauri.invoke<Partial<WindowsMicPermissionDiagnostics>>(
+      'get_windows_mic_permission_diagnostics'
+    );
+    return {
+      osMicAllowed: res.osMicAllowed !== false,
+      osPrivacyStatus:
+        res.osPrivacyStatus === 'allow' || res.osPrivacyStatus === 'deny'
+          ? res.osPrivacyStatus
+          : 'unknown',
+      osDenySource: typeof res.osDenySource === 'string' ? res.osDenySource : null,
+      webviewSetting:
+        res.webviewSetting === 'allow' ||
+        res.webviewSetting === 'deny' ||
+        res.webviewSetting === 'default'
+          ? res.webviewSetting
+          : 'unknown',
+      webviewBlocked: Boolean(res.webviewBlocked),
+      appConsented: Boolean(res.appConsented),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function resetWindowsWebviewMicPermission(): Promise<boolean> {
+  if (!isTauriDesktopApp()) return false;
+  const tauri = getTauriInternals();
+  if (!tauri) return false;
+  try {
+    await tauri.invoke<void>('reset_windows_webview_mic_permission');
     return true;
   } catch {
     return false;

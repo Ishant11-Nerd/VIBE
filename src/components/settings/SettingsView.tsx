@@ -1,17 +1,22 @@
 import React, { useEffect, useState } from 'react';
 import { updateProfile } from 'firebase/auth';
 import {
+  AlertCircle,
   Ban,
   Bell,
   Camera,
   Check,
+  CheckCircle2,
   ChevronRight,
   HardDrive,
   Info,
   LogOut,
+  Mic,
   Monitor,
   Moon,
   Palette,
+  RefreshCw,
+  Settings,
   Shield,
   Sparkles,
   Sun,
@@ -21,20 +26,25 @@ import {
 } from 'lucide-react';
 import { useVibe } from '../../context/VibeContext';
 import { AppUpdaterState } from '../../hooks/useAppUpdater';
+import { isTauriDesktopApp } from '../../lib/appVersion';
 import { auth, firebaseProjectConfig } from '../../lib/firebase';
 import {
   deleteAvatarMediaIfOwned,
   playNotificationChime,
   uploadMediaToStorage,
 } from '../../lib/media';
+import { isNativeAndroidApp, openAndroidAppSettings } from '../../lib/nativeAuth';
 import {
   AppNotificationStatus,
   getNotificationStatus,
+  openWindowsMicPrivacySettings,
   requestAppNotificationPermission,
+  resetWindowsWebviewMicPermission,
   sendAppNotification,
 } from '../../lib/notifications';
 import { FONT_OPTIONS, FONT_SIZE_OPTIONS, VIBE_THEMES } from '../../lib/themes';
 import { unblockUser, updatePrivateSettings, updateUserProfileFields } from '../../lib/vibeService';
+import { MicrophoneDiagnosticResult, runMicrophoneDiagnosticTest } from '../../lib/webrtc';
 import { ColorMode } from '../../types/vibe';
 import { Avatar } from '../common/Avatar';
 import { AvatarCropModal } from '../common/AvatarCropModal';
@@ -71,6 +81,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onSubViewChange, upd
   const [subView, setSubView] = useState<'root' | 'themes'>('root');
   const [confirmUnblockUid, setConfirmUnblockUid] = useState<string | null>(null);
   const [unblockingUid, setUnblockingUid] = useState(false);
+  const [micTestRunning, setMicTestRunning] = useState(false);
+  const [micTestResult, setMicTestResult] = useState<MicrophoneDiagnosticResult | null>(null);
+  const [resettingMicPerm, setResettingMicPerm] = useState(false);
 
   useEffect(() => {
     onSubViewChange?.(subView !== 'root');
@@ -217,6 +230,21 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onSubViewChange, upd
       notify('Local offline cache cleared', 'success');
     } catch {
       notify('Could not clear cache.', 'error');
+    }
+  };
+
+  const handleRunMicTest = async () => {
+    if (micTestRunning) return;
+    setMicTestRunning(true);
+    try {
+      const result = await runMicrophoneDiagnosticTest();
+      setMicTestResult(result);
+      notify(
+        result.ok ? 'Microphone verified and ready for voice calls.' : result.summary,
+        result.ok ? 'success' : 'error'
+      );
+    } finally {
+      setMicTestRunning(false);
     }
   };
 
@@ -658,6 +686,154 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onSubViewChange, upd
             Test Love Chime
           </button>
         </div>
+      </section>
+
+      {/* Voice Call Microphone Diagnostic Test */}
+      <section className="rounded-3xl p-4 sm:p-6 bg-[var(--vibe-surface)] border border-[var(--vibe-border)] space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2.5">
+          <div className="flex items-center gap-2 text-sm font-bold">
+            <Mic className="w-4 h-4 shrink-0" style={{ color: 'var(--vibe-accent)' }} />
+            <span>Voice Call Microphone Test</span>
+          </div>
+          <button
+            type="button"
+            disabled={micTestRunning}
+            onClick={() => void handleRunMicTest()}
+            className="px-3.5 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-60 shrink-0"
+            style={{
+              backgroundColor: 'var(--vibe-accent)',
+              color: 'var(--vibe-accent-text)',
+            }}
+          >
+            {micTestRunning ? (
+              <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <Mic className="w-3.5 h-3.5" />
+            )}
+            <span>{micTestRunning ? 'Testing Mic...' : 'Test Microphone'}</span>
+          </button>
+        </div>
+        <p className="text-xs text-[var(--vibe-text-muted)] leading-relaxed">
+          Verify OS and WebView microphone access before placing a call. No audio is recorded or
+          uploaded, and the test stream stops automatically right after verification.
+        </p>
+
+        {micTestResult && (
+          <div
+            className={`rounded-2xl p-3.5 border space-y-2.5 ${
+              micTestResult.ok
+                ? 'bg-emerald-500/10 border-emerald-500/30'
+                : 'bg-rose-500/10 border-rose-500/30'
+            }`}
+          >
+            <div className="flex items-start gap-2.5">
+              {micTestResult.ok ? (
+                <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0 mt-0.5" />
+              ) : (
+                <AlertCircle className="w-4 h-4 text-rose-500 shrink-0 mt-0.5" />
+              )}
+              <div className="min-w-0 flex-1 space-y-1">
+                <p className="text-xs font-semibold leading-relaxed">{micTestResult.summary}</p>
+                {micTestResult.actionHint && (
+                  <p className="text-[11px] text-[var(--vibe-text-muted)]">
+                    {micTestResult.actionHint}
+                  </p>
+                )}
+              </div>
+            </div>
+
+            <div className="grid sm:grid-cols-2 gap-1.5 pt-1 border-t border-[var(--vibe-border)]/70 text-[11px] font-mono text-[var(--vibe-text-muted)]">
+              <span>Platform: {micTestResult.diagnostics.platform}</span>
+              <span>
+                Secure Context: {micTestResult.diagnostics.isSecureContext ? 'yes' : 'no'}
+              </span>
+              <span>
+                getUserMedia: {micTestResult.diagnostics.hasGetUserMedia ? 'supported' : 'missing'}
+              </span>
+              <span>Permissions API: {micTestResult.diagnostics.permissionsApiState}</span>
+              {micTestResult.diagnostics.androidPermissionStatus && (
+                <span>Android Mic Perm: {micTestResult.diagnostics.androidPermissionStatus}</span>
+              )}
+              {typeof micTestResult.diagnostics.androidHasMicHardware === 'boolean' && (
+                <span>
+                  Android Mic Hardware:{' '}
+                  {micTestResult.diagnostics.androidHasMicHardware ? 'yes' : 'no'}
+                </span>
+              )}
+              {micTestResult.diagnostics.windowsOsPrivacyStatus && (
+                <span>
+                  Windows OS Privacy: {micTestResult.diagnostics.windowsOsPrivacyStatus}
+                  {micTestResult.diagnostics.windowsOsDenySource
+                    ? ` (${micTestResult.diagnostics.windowsOsDenySource})`
+                    : ''}
+                </span>
+              )}
+              {micTestResult.diagnostics.windowsWebviewSetting && (
+                <span>WebView2 Setting: {micTestResult.diagnostics.windowsWebviewSetting}</span>
+              )}
+              {typeof micTestResult.diagnostics.liveTrackCount === 'number' && (
+                <span>
+                  Audio Tracks: {micTestResult.diagnostics.liveTrackCount} live (stopped:{' '}
+                  {micTestResult.diagnostics.streamStoppedCleanly ? 'yes' : 'no'})
+                </span>
+              )}
+              {micTestResult.diagnostics.errorName && (
+                <span className="sm:col-span-2 text-rose-500 dark:text-rose-400 break-words">
+                  Error: {micTestResult.diagnostics.errorName}
+                  {micTestResult.diagnostics.errorMessage
+                    ? ` — ${micTestResult.diagnostics.errorMessage}`
+                    : ''}
+                </span>
+              )}
+            </div>
+
+            {!micTestResult.ok &&
+              (micTestResult.canOpenSettings || micTestResult.canResetWebViewMic) && (
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  {isNativeAndroidApp() && micTestResult.canOpenSettings && (
+                    <button
+                      type="button"
+                      onClick={() => openAndroidAppSettings()}
+                      className="h-8 px-3 rounded-xl border border-[var(--vibe-border)] bg-[var(--vibe-app-bg)] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Settings className="w-3.5 h-3.5" />
+                      Open App Settings
+                    </button>
+                  )}
+                  {isTauriDesktopApp() && micTestResult.canOpenSettings && (
+                    <button
+                      type="button"
+                      onClick={() => void openWindowsMicPrivacySettings()}
+                      className="h-8 px-3 rounded-xl border border-[var(--vibe-border)] bg-[var(--vibe-app-bg)] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Settings className="w-3.5 h-3.5" />
+                      Open Mic Settings
+                    </button>
+                  )}
+                  {isTauriDesktopApp() && micTestResult.canResetWebViewMic && (
+                    <button
+                      type="button"
+                      disabled={resettingMicPerm}
+                      onClick={async () => {
+                        setResettingMicPerm(true);
+                        const ok = await resetWindowsWebviewMicPermission();
+                        if (!ok) {
+                          setResettingMicPerm(false);
+                          notify('Could not reset WebView microphone permission.', 'error');
+                        }
+                      }}
+                      className="h-8 px-3 rounded-xl border border-amber-500/35 bg-amber-500/15 text-amber-600 dark:text-amber-300 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                    >
+                      <RefreshCw
+                        className={`w-3.5 h-3.5 ${resettingMicPerm ? 'animate-spin' : ''}`}
+                      />
+                      {resettingMicPerm ? 'Restarting...' : 'Reset WebView Mic'}
+                    </button>
+                  )}
+                </div>
+              )}
+          </div>
+        )}
       </section>
 
       {/* Blocked Users */}

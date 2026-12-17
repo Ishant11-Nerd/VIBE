@@ -15,6 +15,7 @@ import {
   normalizeSafeExternalUrl,
   splitTextWithLinks,
 } from '../src/lib/links';
+import { runWithMediaAcquisitionMutex, stopMediaStreamSafely } from '../src/lib/webrtc';
 
 const rootDir = process.cwd();
 
@@ -67,6 +68,7 @@ function testIceCandidateSerializationAndHelpers() {
   const permDenied = mapCallMediaError({ name: 'NotAllowedError', message: 'Permission denied' });
   assert.equal(permDenied.isPermissionError, true);
   assert.equal(permDenied.isPermanentlyDenied, false);
+  assert.equal(permDenied.errorCategory, 'NotAllowedError');
   assert.match(permDenied.message, /Microphone access was denied/i);
 
   const permPermanent = mapCallMediaError(
@@ -75,22 +77,69 @@ function testIceCandidateSerializationAndHelpers() {
   );
   assert.equal(permPermanent.isPermissionError, true);
   assert.equal(permPermanent.isPermanentlyDenied, true);
+  assert.equal(permPermanent.errorCategory, 'NotAllowedError');
   assert.match(permPermanent.message, /Open App Settings/i);
 
   const winDenied = mapCallMediaError({ name: 'NotAllowedError', message: 'Permission denied' }, 'windows');
   assert.equal(winDenied.isPermissionError, true);
+  assert.equal(winDenied.errorCategory, 'NotAllowedError');
   assert.match(winDenied.message, /Windows Privacy Settings/i);
+
+  const winWebViewBlocked = mapCallMediaError(
+    { name: 'NotAllowedError', message: 'Permission denied' },
+    'windows',
+    { windowsWebviewBlocked: true }
+  );
+  assert.equal(winWebViewBlocked.isPermissionError, true);
+  assert.equal(winWebViewBlocked.canResetWebViewMic, true);
+  assert.match(winWebViewBlocked.message, /Reset WebView Mic/i);
+
+  const winOsDenied = mapCallMediaError(
+    { name: 'NotAllowedError', code: 'WINDOWS_OS_DENIED', message: 'OS privacy disabled' },
+    'windows',
+    { windowsOsMicAllowed: false }
+  );
+  assert.equal(winOsDenied.isPermissionError, true);
+  assert.equal(winOsDenied.isPermanentlyDenied, true);
+  assert.match(winOsDenied.message, /Windows Privacy Settings/i);
 
   const micMissing = mapCallMediaError({ name: 'NotFoundError', message: 'Requested device not found' });
   assert.equal(micMissing.isPermissionError, false);
+  assert.equal(micMissing.errorCategory, 'NotFoundError');
   assert.match(micMissing.message, /No microphone/i);
 
   const busy = mapCallMediaError({ name: 'NotReadableError', message: 'Could not start audio source' });
   assert.equal(busy.isPermissionError, false);
+  assert.equal(busy.errorCategory, 'NotReadableError');
   assert.match(busy.message, /microphone is currently busy/i);
+
+  const overconstrained = mapCallMediaError({
+    name: 'OverconstrainedError',
+    message: 'Constraint could not be satisfied',
+  });
+  assert.equal(overconstrained.isPermissionError, false);
+  assert.equal(overconstrained.errorCategory, 'OverconstrainedError');
+  assert.match(overconstrained.message, /audio configuration/i);
+
+  const securityErr = mapCallMediaError({
+    name: 'SecurityError',
+    message: 'getUserMedia blocked on insecure origin',
+  });
+  assert.equal(securityErr.isPermissionError, false);
+  assert.equal(securityErr.errorCategory, 'SecurityError');
+  assert.match(securityErr.message, /secure context/i);
+
+  const invalidState = mapCallMediaError({
+    name: 'InvalidStateError',
+    message: 'Document is not active',
+  });
+  assert.equal(invalidState.isPermissionError, false);
+  assert.equal(invalidState.errorCategory, 'InvalidStateError');
+  assert.match(invalidState.message, /invalid state/i);
 
   const alreadyEnded = mapCallMediaError(new Error('This call has already ended.'));
   assert.equal(alreadyEnded.isPermissionError, false);
+  assert.equal(alreadyEnded.errorCategory, 'CallStateError');
   assert.match(alreadyEnded.message, /already ended/i);
 
   assert.equal(typeof detectMissingMicrophone, 'function');
@@ -99,6 +148,60 @@ function testIceCandidateSerializationAndHelpers() {
   assert.equal(isCallSessionFresh(now - 10_000, now), true);
   assert.equal(isCallSessionFresh(now - 90_000, now), false, 'Stale ringing calls > 75s must be ignored');
   assert.equal(isCallSessionFresh(undefined, now), true);
+}
+
+async function testMediaMutexAndStreamCleanup() {
+  const events: string[] = [];
+  let inFlight = 0;
+  let maxConcurrent = 0;
+
+  const p1 = runWithMediaAcquisitionMutex(async () => {
+    inFlight++;
+    maxConcurrent = Math.max(maxConcurrent, inFlight);
+    events.push('start-1');
+    await new Promise((r) => setTimeout(r, 25));
+    events.push('end-1');
+    inFlight--;
+    return 'one';
+  });
+
+  const p2 = runWithMediaAcquisitionMutex(async () => {
+    inFlight++;
+    maxConcurrent = Math.max(maxConcurrent, inFlight);
+    events.push('fail-2');
+    inFlight--;
+    throw new Error('simulated failure');
+  }).catch((e: Error) => e.message);
+
+  const p3 = runWithMediaAcquisitionMutex(async () => {
+    inFlight++;
+    maxConcurrent = Math.max(maxConcurrent, inFlight);
+    events.push('start-3');
+    inFlight--;
+    return 'three';
+  });
+
+  const [r1, r2, r3] = await Promise.all([p1, p2, p3]);
+  assert.equal(maxConcurrent, 1, 'Media acquisition mutex must never allow concurrent execution');
+  assert.deepEqual(events, ['start-1', 'end-1', 'fail-2', 'start-3']);
+  assert.equal(r1, 'one');
+  assert.equal(r2, 'simulated failure');
+  assert.equal(r3, 'three');
+
+  const fakeTrack = {
+    readyState: 'live',
+    onended: (() => {}) as (() => void) | null,
+    stop() {
+      this.readyState = 'ended';
+    },
+  };
+  const fakeStream = {
+    getTracks: () => [fakeTrack],
+  } as unknown as MediaStream;
+  const stoppedAll = stopMediaStreamSafely(fakeStream);
+  assert.equal(stoppedAll, true);
+  assert.equal(fakeTrack.readyState, 'ended');
+  assert.equal(fakeTrack.onended, null);
 }
 
 function testExternalUrlSanitization() {
@@ -117,7 +220,6 @@ function testExternalUrlSanitization() {
 }
 
 function testLinkDetectionAndClassification() {
-  // YouTube watch + youtu.be + Shorts + Live
   const ytWatch = classifyExternalLink('https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=12');
   assert.equal(ytWatch?.provider, 'youtube');
   assert.equal(ytWatch?.videoId, 'dQw4w9WgXcQ');
@@ -133,7 +235,6 @@ function testLinkDetectionAndClassification() {
   assert.equal(ytLive?.provider, 'youtube');
   assert.equal(ytLive?.videoId, 'xyz98765432');
 
-  // Instagram Reel / Post / Share / Profile
   const igReel = classifyExternalLink('https://www.instagram.com/reel/C9AbCdEfGhI/?igsh=test');
   assert.equal(igReel?.provider, 'instagram');
   assert.equal(igReel?.badge, 'Instagram Reel');
@@ -146,7 +247,6 @@ function testLinkDetectionAndClassification() {
   assert.equal(igShare?.provider, 'instagram');
   assert.equal(igShare?.badge, 'Instagram Share');
 
-  // Text splitting with trailing punctuation, balanced Wikipedia parens, and email non-match
   const segments = splitTextWithLinks(
     'Watch https://youtu.be/dQw4w9WgXcQ, read https://en.wikipedia.org/wiki/WebRTC_(protocol), or email me@instagram.com!'
   );
@@ -173,6 +273,7 @@ function testNativeBridgeWiring() {
     'getCallMediaPermissionStatus',
     'requestCallMediaPermissions',
     'hasMicrophoneHardware',
+    'getCallAudioDiagnostics',
     'setCallForegroundService',
     'VibeCallForegroundService',
     'VibeCallActionReceiver',
@@ -182,21 +283,83 @@ function testNativeBridgeWiring() {
     'openAppSettings',
     'setMediaPlaybackRequiresUserGesture(false)',
     'REQ_CALL_MEDIA',
+    'VibeWebChromeClient extends BridgeWebChromeClient',
+    'onPermissionRequest(final PermissionRequest request)',
+    'onPermissionRequestCanceled(final PermissionRequest request)',
+    'pendingWebViewMicRequests',
+    'PermissionRequest.RESOURCE_AUDIO_CAPTURE',
+    'webView.setWebChromeClient(new VibeWebChromeClient(getBridge()))',
   ]) {
     assert.ok(androidScript.includes(token), `Missing expected Android bridge wiring: ${token}`);
   }
 
+  const tauriCargo = fs.readFileSync(path.join(rootDir, 'src-tauri', 'Cargo.toml'), 'utf8');
+  assert.match(
+    tauriCargo,
+    /tauri\s*=\s*\{\s*version\s*=\s*"2\.1[2-9]/,
+    'src-tauri/Cargo.toml must require Tauri >= 2.12 for WebView permission handlers'
+  );
+
   const tauriLib = fs.readFileSync(path.join(rootDir, 'src-tauri', 'src', 'lib.rs'), 'utf8');
-  assert.ok(tauriLib.includes('fn open_external_url'), 'Missing Tauri open_external_url command');
-  assert.ok(tauriLib.includes('fn open_windows_mic_settings'), 'Missing Tauri open_windows_mic_settings command');
-  assert.ok(tauriLib.includes('UserAttentionType::Informational'), 'Missing Tauri incoming call attention');
+  for (const token of [
+    'fn open_external_url',
+    'fn open_windows_mic_settings',
+    'fn confirm_windows_mic_consent',
+    'fn get_windows_mic_permission_diagnostics',
+    'fn reset_windows_webview_mic_permission',
+    'fn check_windows_os_mic_privacy',
+    'fn apply_pending_webview_mic_reset',
+    'WINDOWS_MIC_CONSENT',
+    '.on_permission_request(',
+    'PermissionKind::Microphone',
+    'PermissionResponse::Allow',
+    'PermissionResponse::Deny',
+    'PermissionResponse::Default',
+    'UserAttentionType::Informational',
+  ]) {
+    assert.ok(tauriLib.includes(token), `Missing expected Tauri mic/calling symbol: ${token}`);
+  }
   assert.ok(
-    /invoke_handler\(tauri::generate_handler!\[[\s\S]*open_external_url[\s\S]*clear_windows_attention[\s\S]*open_windows_mic_settings[\s\S]*\]\)/.test(tauriLib),
-    'Windows call and link commands must be registered in invoke_handler'
+    /invoke_handler\(tauri::generate_handler!\[[\s\S]*open_external_url[\s\S]*clear_windows_attention[\s\S]*open_windows_mic_settings[\s\S]*confirm_windows_mic_consent[\s\S]*get_windows_mic_permission_diagnostics[\s\S]*reset_windows_webview_mic_permission[\s\S]*\]\)/.test(
+      tauriLib
+    ),
+    'All Windows call, mic permission, and link commands must be registered in invoke_handler'
   );
 
   const webrtcSrc = fs.readFileSync(path.join(rootDir, 'src', 'lib', 'webrtc.ts'), 'utf8');
   assert.ok(webrtcSrc.includes('runTransaction'), 'answerIncomingCall must validate ringing state transactionally');
+  assert.ok(
+    !webrtcSrc.includes('detectMissingMicrophone('),
+    'webrtc.ts must not block getUserMedia() with pre-call detectMissingMicrophone short-circuit'
+  );
+  assert.ok(
+    webrtcSrc.includes('runWithMediaAcquisitionMutex') && webrtcSrc.includes('runMicrophoneDiagnosticTest'),
+    'webrtc.ts must serialize mic acquisition and expose runMicrophoneDiagnosticTest'
+  );
+
+  const callOverlaySrc = fs.readFileSync(
+    path.join(rootDir, 'src', 'components', 'calls', 'CallOverlay.tsx'),
+    'utf8'
+  );
+  assert.ok(
+    callOverlaySrc.includes('callAudioActive') &&
+      callOverlaySrc.includes('if (!callAudioActive)') &&
+      callOverlaySrc.includes('micPermissionReady && callAudioActive && activeStage'),
+    'CallOverlay.tsx must defer Android AudioManager routing and FGS until after getUserMedia succeeds'
+  );
+  assert.ok(
+    callOverlaySrc.includes('resetWindowsWebviewMicPermission'),
+    'CallOverlay.tsx must expose Windows WebView mic reset recovery action'
+  );
+
+  const settingsSrc = fs.readFileSync(
+    path.join(rootDir, 'src', 'components', 'settings', 'SettingsView.tsx'),
+    'utf8'
+  );
+  assert.ok(
+    settingsSrc.includes('runMicrophoneDiagnosticTest') && settingsSrc.includes('Test Microphone'),
+    'SettingsView.tsx must expose Voice Call Microphone Test diagnostics'
+  );
 
   const appSrc = fs.readFileSync(path.join(rootDir, 'src', 'App.tsx'), 'utf8');
   assert.ok(appSrc.includes("action === 'accept' || action === 'open'"), 'App.tsx must handle open action from call notification');
@@ -231,10 +394,14 @@ function testNativeBridgeWiring() {
   );
 }
 
-testIceServerConfig();
-testIceCandidateSerializationAndHelpers();
-testExternalUrlSanitization();
-testLinkDetectionAndClassification();
-testNativeBridgeWiring();
+async function main() {
+  testIceServerConfig();
+  testIceCandidateSerializationAndHelpers();
+  await testMediaMutexAndStreamCleanup();
+  testExternalUrlSanitization();
+  testLinkDetectionAndClassification();
+  testNativeBridgeWiring();
+  console.log('✓ All calling, WebRTC mic mutex/error diagnostics, ICE/TURN, link preview, and native bridge tests passed.');
+}
 
-console.log('✓ All calling, WebRTC ICE/TURN, link preview, and native bridge tests passed.');
+void main();

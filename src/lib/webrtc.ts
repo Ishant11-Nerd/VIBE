@@ -10,7 +10,14 @@ import {
   setDoc,
   updateDoc,
 } from 'firebase/firestore';
-import { buildIceServers, detectMissingMicrophone, serializeIceCandidate } from './callUtils';
+import { detectRuntimePlatform } from './appVersion';
+import {
+  buildIceServers,
+  CallRuntimePlatform,
+  mapCallMediaError,
+  MicrophoneDiagnostics,
+  serializeIceCandidate,
+} from './callUtils';
 import {
   auth,
   db,
@@ -18,7 +25,15 @@ import {
   handleFirestoreError,
   OperationType,
 } from './firebase';
-import { hasAndroidMicrophoneHardware, isNativeAndroidApp } from './nativeAuth';
+import {
+  getAndroidCallAudioDiagnostics,
+  isNativeAndroidApp,
+  requestAndroidCallMicPermission,
+} from './nativeAuth';
+import {
+  confirmWindowsMicConsent,
+  getWindowsMicPermissionDiagnostics,
+} from './notifications';
 
 export type CallProgressStatus =
   | 'ringing'
@@ -39,70 +54,318 @@ export interface WebRTCController {
   cleanup: (deleteRemoteCandidates?: boolean) => void;
 }
 
+export interface AcquireMicOptions {
+  withConsent?: boolean;
+  signal?: AbortSignal;
+}
+
+export interface MicrophoneDiagnosticResult {
+  ok: boolean;
+  summary: string;
+  actionHint?: string;
+  isPermissionError: boolean;
+  isPermanentlyDenied?: boolean;
+  canResetWebViewMic: boolean;
+  canOpenSettings: boolean;
+  diagnostics: MicrophoneDiagnostics;
+}
+
+const DEFAULT_AUDIO_CONSTRAINTS: MediaTrackConstraints = {
+  echoCancellation: true,
+  noiseSuppression: true,
+  autoGainControl: true,
+};
+
+let mediaAcquisitionMutexTail: Promise<void> = Promise.resolve();
+
+export async function runWithMediaAcquisitionMutex<T>(task: () => Promise<T>): Promise<T> {
+  const prev = mediaAcquisitionMutexTail;
+  let release!: () => void;
+  mediaAcquisitionMutexTail = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await prev;
+  try {
+    return await task();
+  } finally {
+    release();
+  }
+}
+
+export function stopMediaStreamSafely(stream: MediaStream | null | undefined): boolean {
+  if (!stream) return true;
+  try {
+    stream.getTracks().forEach((track) => {
+      track.onended = null;
+      if (track.readyState !== 'ended') {
+        track.stop();
+      }
+    });
+    return stream.getTracks().every((track) => track.readyState === 'ended');
+  } catch {
+    return false;
+  }
+}
+
 function createAbortError(): Error {
   return Object.assign(new Error('Call setup cancelled.'), { name: 'AbortError' });
 }
 
-async function acquireVoiceCallMedia(): Promise<MediaStream> {
-  if (
-    typeof navigator === 'undefined' ||
-    !navigator.mediaDevices ||
-    typeof navigator.mediaDevices.getUserMedia !== 'function'
-  ) {
-    throw new Error('Voice calling is not supported on this browser or WebView.');
+export async function collectMicrophoneDiagnostics(
+  platformOverride?: CallRuntimePlatform,
+  err?: unknown,
+  requestedConstraints = 'audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true}'
+): Promise<MicrophoneDiagnostics> {
+  const platform: CallRuntimePlatform = platformOverride || detectRuntimePlatform();
+  const win = typeof window !== 'undefined' ? window : undefined;
+  const nav = typeof navigator !== 'undefined' ? navigator : undefined;
+  const hasMediaDevices = Boolean(nav && nav.mediaDevices);
+  const hasGetUserMedia = Boolean(
+    nav && nav.mediaDevices && typeof nav.mediaDevices.getUserMedia === 'function'
+  );
+  const isSecureContext = win ? Boolean(win.isSecureContext) : true;
+
+  let permissionsApiState: MicrophoneDiagnostics['permissionsApiState'] = 'unsupported';
+  try {
+    if (nav?.permissions && typeof nav.permissions.query === 'function') {
+      const status = await nav.permissions.query({ name: 'microphone' as PermissionName });
+      if (status?.state === 'granted' || status?.state === 'denied' || status?.state === 'prompt') {
+        permissionsApiState = status.state;
+      }
+    }
+  } catch {
+    permissionsApiState = 'error';
   }
 
-  if (isNativeAndroidApp() && !hasAndroidMicrophoneHardware()) {
-    throw Object.assign(new Error('No microphone was detected on this device.'), {
-      name: 'NotFoundError',
-    });
+  let audioInputCount: number | null = null;
+  try {
+    if (nav?.mediaDevices && typeof nav.mediaDevices.enumerateDevices === 'function') {
+      const devices = await nav.mediaDevices.enumerateDevices();
+      if (Array.isArray(devices)) {
+        audioInputCount = devices.filter((d) => d.kind === 'audioinput').length;
+      }
+    }
+  } catch {
+    audioInputCount = null;
   }
 
-  if (await detectMissingMicrophone()) {
-    throw Object.assign(new Error('No microphone was detected on this device.'), {
-      name: 'NotFoundError',
-    });
-  }
-
-  const audioConstraints: MediaTrackConstraints = {
-    echoCancellation: true,
-    noiseSuppression: true,
-    autoGainControl: true,
+  const diag: MicrophoneDiagnostics = {
+    platform,
+    isSecureContext,
+    origin: win?.location?.origin || 'unknown',
+    userAgent: nav?.userAgent ? nav.userAgent.slice(0, 180) : 'unknown',
+    hasMediaDevices,
+    hasGetUserMedia,
+    permissionsApiState,
+    audioInputCount,
+    requestedConstraints,
   };
 
-  let stream: MediaStream;
-  try {
-    stream = await navigator.mediaDevices.getUserMedia({
-      audio: audioConstraints,
-      video: false,
-    });
-  } catch (err) {
-    const errName =
-      err && typeof err === 'object' && 'name' in err ? String((err as { name?: string }).name) : '';
-    if (errName === 'OverconstrainedError' || errName === 'ConstraintNotSatisfiedError') {
-      stream = await navigator.mediaDevices.getUserMedia({
-        audio: true,
-        video: false,
-      });
-    } else {
-      throw err;
+  if (err !== undefined && err !== null) {
+    diag.errorName =
+      err && typeof err === 'object' && 'name' in err
+        ? String((err as { name?: string }).name)
+        : err instanceof Error
+          ? err.name
+          : 'Error';
+    diag.errorMessage = err instanceof Error ? err.message : String(err);
+  }
+
+  if (platform === 'android' || isNativeAndroidApp()) {
+    const androidDiag = getAndroidCallAudioDiagnostics();
+    if (androidDiag) {
+      diag.androidPermissionStatus = androidDiag.micPermissionStatus;
+      diag.androidHasMicHardware = androidDiag.hasMicrophoneHardware;
+      diag.androidSdkInt = androidDiag.sdkInt;
+      diag.androidAudioMode = androidDiag.audioMode;
     }
   }
 
-  const audioTracks = stream.getAudioTracks();
-  const hasLiveTrack = audioTracks.some((t) => t.readyState === 'live');
-  if (!hasLiveTrack) {
-    stream.getTracks().forEach((t) => t.stop());
-    throw Object.assign(new Error('No active microphone audio track could be initialized.'), {
-      name: 'NotFoundError',
-    });
+  if (platform === 'windows') {
+    const winDiag = await getWindowsMicPermissionDiagnostics();
+    if (winDiag) {
+      diag.windowsOsMicAllowed = winDiag.osMicAllowed;
+      diag.windowsOsPrivacyStatus = winDiag.osPrivacyStatus;
+      diag.windowsOsDenySource = winDiag.osDenySource;
+      diag.windowsWebviewSetting = winDiag.webviewSetting;
+      diag.windowsWebviewBlocked = winDiag.webviewBlocked;
+    }
   }
 
-  audioTracks.forEach((t) => {
-    t.enabled = true;
-  });
+  return diag;
+}
 
-  return stream;
+export async function acquireVoiceCallMedia(options: AcquireMicOptions = {}): Promise<MediaStream> {
+  return runWithMediaAcquisitionMutex(async () => {
+    if (options.signal?.aborted) {
+      throw createAbortError();
+    }
+
+    const platform = detectRuntimePlatform();
+    const isSecure = typeof window === 'undefined' ? true : Boolean(window.isSecureContext);
+    if (!isSecure && (typeof navigator === 'undefined' || !navigator.mediaDevices)) {
+      throw Object.assign(
+        new Error('Microphone access requires a secure HTTPS or localhost origin.'),
+        { name: 'SecurityError', code: 'INSECURE_CONTEXT' }
+      );
+    }
+
+    if (
+      typeof navigator === 'undefined' ||
+      !navigator.mediaDevices ||
+      typeof navigator.mediaDevices.getUserMedia !== 'function'
+    ) {
+      throw Object.assign(
+        new Error('Voice calling is not supported on this browser or WebView.'),
+        { name: 'NotSupportedError' }
+      );
+    }
+
+    if (platform === 'windows') {
+      const winDiag = await getWindowsMicPermissionDiagnostics();
+      if (winDiag && winDiag.osMicAllowed === false) {
+        await confirmWindowsMicConsent(false);
+        throw Object.assign(
+          new Error('Microphone access is disabled in Windows Privacy Settings.'),
+          { name: 'NotAllowedError', code: 'WINDOWS_OS_DENIED' }
+        );
+      }
+      if (options.withConsent) {
+        await confirmWindowsMicConsent(true);
+      }
+    }
+
+    if (options.signal?.aborted) {
+      throw createAbortError();
+    }
+
+    let stream: MediaStream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({
+        audio: DEFAULT_AUDIO_CONSTRAINTS,
+        video: false,
+      });
+    } catch (err) {
+      const errName =
+        err && typeof err === 'object' && 'name' in err ? String((err as { name?: string }).name) : '';
+      if (errName === 'OverconstrainedError' || errName === 'ConstraintNotSatisfiedError') {
+        stream = await navigator.mediaDevices.getUserMedia({
+          audio: true,
+          video: false,
+        });
+      } else {
+        throw err;
+      }
+    }
+
+    if (options.signal?.aborted) {
+      stopMediaStreamSafely(stream);
+      throw createAbortError();
+    }
+
+    const audioTracks = stream.getAudioTracks();
+    const hasLiveTrack = audioTracks.some((t) => t.readyState === 'live');
+    if (audioTracks.length === 0 || !hasLiveTrack) {
+      stopMediaStreamSafely(stream);
+      throw Object.assign(new Error('No active microphone audio track could be initialized.'), {
+        name: 'NotReadableError',
+      });
+    }
+
+    audioTracks.forEach((t) => {
+      t.enabled = true;
+    });
+
+    return stream;
+  });
+}
+
+export async function runMicrophoneDiagnosticTest(): Promise<MicrophoneDiagnosticResult> {
+  const platform = detectRuntimePlatform();
+  let stream: MediaStream | null = null;
+  let capturedErr: unknown = null;
+
+  try {
+    if (platform === 'android' || isNativeAndroidApp()) {
+      const perm = await requestAndroidCallMicPermission();
+      if (!perm.granted) {
+        throw Object.assign(
+          new Error(
+            perm.permanentlyDenied
+              ? 'Microphone permission permanently denied.'
+              : 'Microphone permission is required for voice calls.'
+          ),
+          {
+            name: 'NotAllowedError',
+            code: perm.permanentlyDenied ? 'PERMANENTLY_DENIED' : 'DENIED',
+          }
+        );
+      }
+    }
+
+    stream = await acquireVoiceCallMedia({ withConsent: true });
+    const tracks = stream.getAudioTracks();
+    const liveTracks = tracks.filter((t) => t.readyState === 'live');
+    if (liveTracks.length === 0) {
+      throw Object.assign(new Error('Microphone stream returned no live audio tracks.'), {
+        name: 'NotReadableError',
+      });
+    }
+
+    const trackLabels = liveTracks.map((t) => (t.label || 'Default Microphone').slice(0, 80));
+    const stopped = stopMediaStreamSafely(stream);
+    stream = null;
+
+    const diag = await collectMicrophoneDiagnostics(platform);
+    diag.trackCount = tracks.length;
+    diag.liveTrackCount = liveTracks.length;
+    diag.trackLabels = trackLabels;
+    diag.streamStoppedCleanly = stopped;
+
+    return {
+      ok: true,
+      summary: `Microphone ready (${liveTracks.length} live audio track${liveTracks.length === 1 ? '' : 's'} detected and released cleanly).`,
+      isPermissionError: false,
+      canResetWebViewMic: false,
+      canOpenSettings: false,
+      diagnostics: diag,
+    };
+  } catch (err) {
+    capturedErr = err;
+    const diag = await collectMicrophoneDiagnostics(platform, err);
+    diag.streamStoppedCleanly = stopMediaStreamSafely(stream);
+    const mapped = mapCallMediaError(err, platform, {
+      windowsWebviewBlocked: diag.windowsWebviewBlocked,
+      windowsOsMicAllowed: diag.windowsOsMicAllowed,
+      isSecureContext: diag.isSecureContext,
+    });
+
+    return {
+      ok: false,
+      summary: mapped.message,
+      actionHint: mapped.canResetWebViewMic
+        ? 'Use Reset WebView Mic or Open Windows Mic Settings, then re-test.'
+        : mapped.isPermissionError
+          ? 'Grant microphone permission in device settings, then re-test.'
+          : undefined,
+      isPermissionError: mapped.isPermissionError,
+      isPermanentlyDenied: mapped.isPermanentlyDenied,
+      canResetWebViewMic: Boolean(mapped.canResetWebViewMic),
+      canOpenSettings:
+        mapped.isPermissionError && (platform === 'android' || platform === 'windows'),
+      diagnostics: diag,
+    };
+  } finally {
+    if (stream) {
+      stopMediaStreamSafely(stream);
+    }
+    if (capturedErr) {
+      // Ensure failed diagnostic test never leaves orphaned Windows consent flags
+      if (platform === 'windows') {
+        void confirmWindowsMicConsent(false);
+      }
+    }
+  }
 }
 
 async function deleteCallCandidates(callId: string): Promise<void> {
@@ -177,10 +440,13 @@ export async function startOutgoingCall(params: {
   }
 
   const { config: iceConfig, hasTurn } = buildIceServers();
-  const localStream = await acquireVoiceCallMedia();
+  const localStream = await acquireVoiceCallMedia({
+    withConsent: true,
+    signal: params.signal,
+  });
 
   if (params.signal?.aborted) {
-    localStream.getTracks().forEach((t) => t.stop());
+    stopMediaStreamSafely(localStream);
     throw createAbortError();
   }
 
@@ -359,6 +625,14 @@ export async function startOutgoingCall(params: {
 
   const restartIce = async () => {
     if (cleanedUp || iceRestarting || pc.signalingState === 'closed') return;
+    // Verify live local audio track remains attached across renegotiation
+    const hasLiveAudioSender = pc
+      .getSenders()
+      .some((s) => s.track?.kind === 'audio' && s.track.readyState === 'live');
+    if (!hasLiveAudioSender) {
+      params.onLocalTrackEnded?.();
+      return;
+    }
     iceRestarting = true;
     if (iceRestartCooldownTimer) clearTimeout(iceRestartCooldownTimer);
     iceRestartCooldownTimer = setTimeout(() => {
@@ -434,10 +708,13 @@ export async function answerIncomingCall(params: {
   }
 
   const { config: iceConfig, hasTurn } = buildIceServers();
-  const localStream = await acquireVoiceCallMedia();
+  const localStream = await acquireVoiceCallMedia({
+    withConsent: true,
+    signal: params.signal,
+  });
 
   if (params.signal?.aborted) {
-    localStream.getTracks().forEach((t) => t.stop());
+    stopMediaStreamSafely(localStream);
     throw createAbortError();
   }
 

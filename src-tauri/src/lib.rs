@@ -7,12 +7,16 @@ use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
+use tauri::webview::{PermissionKind, PermissionResponse};
 use tauri::{Emitter, Manager, UserAttentionType, WebviewWindow};
 use tauri_plugin_notification::NotificationExt;
 
 const TRUSTED_RELEASE_PREFIX: &str = "https://github.com/Ishant11-Nerd/VIBE/releases/download/";
 const PENDING_STATE_FILENAME: &str = "pending-update-state.json";
+const RESET_MIC_FLAG_FILENAME: &str = "reset-webview-mic-perm.flag";
+static WINDOWS_MIC_CONSENT: AtomicBool = AtomicBool::new(false);
 
 #[cfg(target_os = "windows")]
 use std::os::windows::process::CommandExt;
@@ -896,6 +900,212 @@ fn clear_windows_attention(app: tauri::AppHandle) {
     }
 }
 
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct WindowsMicPermissionDiagnostics {
+    os_mic_allowed: bool,
+    os_privacy_status: String,
+    os_deny_source: Option<String>,
+    webview_setting: String,
+    webview_blocked: bool,
+    app_consented: bool,
+}
+
+fn resolve_early_local_data_dir() -> Option<PathBuf> {
+    #[cfg(target_os = "windows")]
+    {
+        return std::env::var_os("LOCALAPPDATA")
+            .map(|dir| PathBuf::from(dir).join("com.vibe.messaging"));
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        None
+    }
+}
+
+fn webview_preferences_path(local_dir: &Path) -> PathBuf {
+    local_dir
+        .join("EBWebView")
+        .join("Default")
+        .join("Preferences")
+}
+
+#[cfg(target_os = "windows")]
+fn query_windows_mic_reg_value(key: &str) -> Option<String> {
+    let output = Command::new("reg")
+        .args(["query", key, "/v", "Value"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    for line in stdout.lines() {
+        let lower = line.to_ascii_lowercase();
+        if lower.contains("value") && lower.contains("reg_sz") {
+            if let Some(val) = line.split_whitespace().last() {
+                let normalized = val.trim().to_ascii_lowercase();
+                if normalized == "allow" || normalized == "deny" {
+                    return Some(normalized);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn check_windows_os_mic_privacy() -> (bool, String, Option<String>) {
+    #[cfg(target_os = "windows")]
+    {
+        let mut saw_allow = false;
+        let candidates = [
+            (
+                r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone",
+                "hklm_microphone",
+            ),
+            (
+                r"HKCU\Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone",
+                "hkcu_microphone",
+            ),
+            (
+                r"HKCU\Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone\NonPackaged",
+                "hkcu_non_packaged",
+            ),
+        ];
+
+        for (key, source) in candidates {
+            if let Some(val) = query_windows_mic_reg_value(key) {
+                if val == "deny" {
+                    return (false, "deny".to_string(), Some(source.to_string()));
+                }
+                if val == "allow" {
+                    saw_allow = true;
+                }
+            }
+        }
+
+        if let Ok(exe_path) = std::env::current_exe() {
+            let encoded = exe_path.to_string_lossy().replace('\\', "#");
+            let per_app_key = format!(
+                r"HKCU\Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone\NonPackaged\{}",
+                encoded
+            );
+            if let Some(val) = query_windows_mic_reg_value(&per_app_key) {
+                if val == "deny" {
+                    return (
+                        false,
+                        "deny".to_string(),
+                        Some("hkcu_non_packaged_app".to_string()),
+                    );
+                }
+                if val == "allow" {
+                    saw_allow = true;
+                }
+            }
+        }
+
+        if saw_allow {
+            return (true, "allow".to_string(), None);
+        }
+        return (true, "unknown".to_string(), None);
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        (true, "unknown".to_string(), None)
+    }
+}
+
+fn inspect_webview_mic_setting(prefs_path: &Path) -> (String, bool) {
+    let raw = match fs::read_to_string(prefs_path) {
+        Ok(s) => s,
+        Err(_) => return ("unknown".to_string(), false),
+    };
+    let parsed: serde_json::Value = match serde_json::from_str(&raw) {
+        Ok(v) => v,
+        Err(_) => return ("unknown".to_string(), false),
+    };
+
+    let Some(exceptions) = parsed
+        .get("profile")
+        .and_then(|p| p.get("content_settings"))
+        .and_then(|c| c.get("exceptions"))
+        .and_then(|e| e.get("media_stream_mic"))
+        .and_then(|m| m.as_object())
+    else {
+        return ("default".to_string(), false);
+    };
+
+    let mut matched_allow = false;
+    for (origin, entry) in exceptions {
+        let lower_origin = origin.to_ascii_lowercase();
+        if lower_origin.contains("tauri.localhost") || lower_origin.contains("localhost:3000") {
+            let setting = entry.get("setting").and_then(|s| s.as_i64()).unwrap_or(0);
+            if setting == 2 {
+                return ("deny".to_string(), true);
+            }
+            if setting == 1 {
+                matched_allow = true;
+            }
+        }
+    }
+
+    if matched_allow {
+        ("allow".to_string(), false)
+    } else {
+        ("default".to_string(), false)
+    }
+}
+
+fn apply_pending_webview_mic_reset() {
+    let Some(local_dir) = resolve_early_local_data_dir() else {
+        return;
+    };
+    let flag_path = local_dir.join(RESET_MIC_FLAG_FILENAME);
+    if !flag_path.exists() {
+        return;
+    }
+    let _ = fs::remove_file(&flag_path);
+
+    let prefs_path = webview_preferences_path(&local_dir);
+    let Ok(raw) = fs::read_to_string(&prefs_path) else {
+        return;
+    };
+    let Ok(mut root) = serde_json::from_str::<serde_json::Value>(&raw) else {
+        return;
+    };
+
+    let changed = if let Some(exceptions) = root
+        .get_mut("profile")
+        .and_then(|p| p.get_mut("content_settings"))
+        .and_then(|c| c.get_mut("exceptions"))
+        .and_then(|e| e.get_mut("media_stream_mic"))
+        .and_then(|m| m.as_object_mut())
+    {
+        let keys_to_remove: Vec<String> = exceptions
+            .keys()
+            .filter(|k| {
+                let low = k.to_ascii_lowercase();
+                low.contains("tauri.localhost") || low.contains("localhost:3000")
+            })
+            .cloned()
+            .collect();
+        for k in &keys_to_remove {
+            exceptions.remove(k);
+        }
+        !keys_to_remove.is_empty()
+    } else {
+        false
+    };
+
+    if changed {
+        if let Ok(updated) = serde_json::to_string(&root) {
+            let _ = fs::write(&prefs_path, updated.as_bytes());
+        }
+    }
+}
+
 #[tauri::command]
 fn open_windows_mic_settings() -> Result<(), String> {
     #[cfg(target_os = "windows")]
@@ -913,10 +1123,78 @@ fn open_windows_mic_settings() -> Result<(), String> {
     }
 }
 
+#[tauri::command]
+fn confirm_windows_mic_consent(granted: bool) {
+    WINDOWS_MIC_CONSENT.store(granted, Ordering::Release);
+}
+
+#[tauri::command]
+fn get_windows_mic_permission_diagnostics(
+    app: tauri::AppHandle,
+) -> WindowsMicPermissionDiagnostics {
+    let (os_mic_allowed, os_privacy_status, os_deny_source) = check_windows_os_mic_privacy();
+    let local_dir = app
+        .path()
+        .app_local_data_dir()
+        .ok()
+        .or_else(resolve_early_local_data_dir);
+    let (webview_setting, webview_blocked) = match local_dir {
+        Some(dir) => inspect_webview_mic_setting(&webview_preferences_path(&dir)),
+        None => ("unknown".to_string(), false),
+    };
+
+    WindowsMicPermissionDiagnostics {
+        os_mic_allowed,
+        os_privacy_status,
+        os_deny_source,
+        webview_setting,
+        webview_blocked,
+        app_consented: WINDOWS_MIC_CONSENT.load(Ordering::Acquire),
+    }
+}
+
+#[tauri::command]
+fn reset_windows_webview_mic_permission(app: tauri::AppHandle) -> Result<(), String> {
+    let local_dir = app
+        .path()
+        .app_local_data_dir()
+        .ok()
+        .or_else(resolve_early_local_data_dir)
+        .ok_or_else(|| "Could not locate Windows app data directory.".to_string())?;
+    fs::create_dir_all(&local_dir)
+        .map_err(|e| format!("Could not prepare reset flag directory: {}", e))?;
+    let flag_path = local_dir.join(RESET_MIC_FLAG_FILENAME);
+    fs::write(&flag_path, b"1")
+        .map_err(|e| format!("Could not write WebView mic reset flag: {}", e))?;
+    WINDOWS_MIC_CONSENT.store(false, Ordering::Release);
+
+    let app_handle = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(250));
+        app_handle.restart();
+    });
+    Ok(())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    apply_pending_webview_mic_reset();
+
     tauri::Builder::default()
         .plugin(tauri_plugin_notification::init())
+        .on_permission_request(|_webview, kind| match kind {
+            PermissionKind::Microphone => {
+                let (os_allowed, _, _) = check_windows_os_mic_privacy();
+                if !os_allowed {
+                    PermissionResponse::Deny
+                } else if WINDOWS_MIC_CONSENT.load(Ordering::Acquire) {
+                    PermissionResponse::Allow
+                } else {
+                    PermissionResponse::Default
+                }
+            }
+            _ => PermissionResponse::Default,
+        })
         .invoke_handler(tauri::generate_handler![
             get_windows_app_version,
             reconcile_windows_update_state,
@@ -927,7 +1205,10 @@ pub fn run() {
             request_windows_notification_permission,
             send_windows_notification,
             clear_windows_attention,
-            open_windows_mic_settings
+            open_windows_mic_settings,
+            confirm_windows_mic_consent,
+            get_windows_mic_permission_diagnostics,
+            reset_windows_webview_mic_permission
         ])
         .setup(|app| {
             if let Some(window) = app.get_webview_window("main") {

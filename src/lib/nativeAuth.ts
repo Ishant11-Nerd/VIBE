@@ -54,6 +54,7 @@ interface VibeAndroidBridgeApi {
   getCallMediaPermissionStatus?: () => string;
   requestCallMediaPermissions?: () => void;
   hasMicrophoneHardware?: () => boolean;
+  getCallAudioDiagnostics?: () => string;
   setCallForegroundService?: (active: boolean, peerName: string) => void;
   openAppSettings?: () => void;
   setPresenceCredentials?: (
@@ -263,6 +264,43 @@ export function hasAndroidMicrophoneHardware(): boolean {
     return Boolean(fn());
   } catch {
     return true;
+  }
+}
+
+export interface AndroidCallAudioDiagnostics {
+  sdkInt: number;
+  micPermissionStatus: 'granted' | 'denied' | 'permanently_denied' | 'unknown';
+  hasMicrophoneHardware: boolean;
+  audioMode: number;
+  inputDeviceCount: number;
+  inputDeviceTypes: string[];
+}
+
+export function getAndroidCallAudioDiagnostics(): AndroidCallAudioDiagnostics | null {
+  if (typeof window === 'undefined') return null;
+  const fn = window.VibeAndroidBridge?.getCallAudioDiagnostics;
+  if (!fn) return null;
+  try {
+    const raw = fn();
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<AndroidCallAudioDiagnostics>;
+    return {
+      sdkInt: Number(parsed.sdkInt || 0),
+      micPermissionStatus:
+        parsed.micPermissionStatus === 'granted' ||
+        parsed.micPermissionStatus === 'denied' ||
+        parsed.micPermissionStatus === 'permanently_denied'
+          ? parsed.micPermissionStatus
+          : 'unknown',
+      hasMicrophoneHardware: Boolean(parsed.hasMicrophoneHardware),
+      audioMode: Number.isFinite(Number(parsed.audioMode)) ? Number(parsed.audioMode) : -1,
+      inputDeviceCount: Number(parsed.inputDeviceCount || 0),
+      inputDeviceTypes: Array.isArray(parsed.inputDeviceTypes)
+        ? parsed.inputDeviceTypes.map((x) => String(x))
+        : [],
+    };
+  } catch {
+    return null;
   }
 }
 

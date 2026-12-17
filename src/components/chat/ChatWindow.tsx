@@ -1197,7 +1197,8 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
       return;
     }
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const { acquireVoiceCallMedia } = await import('../../lib/webrtc');
+      const stream = await acquireVoiceCallMedia({ withConsent: true });
       const best = getBestAudioMimeType();
       recordFormatRef.current = best;
       const recorder = best.mimeType
@@ -1215,8 +1216,11 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
       recordTimerRef.current = window.setInterval(() => {
         setRecordSeconds((s) => s + 1);
       }, 1000);
-    } catch {
-      notify('Microphone permission is required to record voice messages.', 'error');
+    } catch (err) {
+      const { mapCallMediaError } = await import('../../lib/callUtils');
+      const { detectRuntimePlatform } = await import('../../lib/appVersion');
+      const mapped = mapCallMediaError(err, detectRuntimePlatform());
+      notify(mapped.message, 'error');
     }
   };
 
