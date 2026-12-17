@@ -167,17 +167,207 @@ export interface CallErrorMappingResult {
   errorCategory: CallMediaErrorCategory;
 }
 
-export function mapCallMediaError(
+export type CallFailurePhase =
+  | 'mic_permission'
+  | 'mic_capture'
+  | 'webrtc_setup'
+  | 'signaling'
+  | 'unknown';
+
+export interface CallPhaseTaggedError extends Error {
+  callPhase?: CallFailurePhase;
+  cause?: unknown;
+}
+
+export function tagCallPhaseError(err: unknown, phase: CallFailurePhase): CallPhaseTaggedError {
+  if (err && typeof err === 'object' && 'callPhase' in err && (err as CallPhaseTaggedError).callPhase) {
+    return err as CallPhaseTaggedError;
+  }
+  const base = err instanceof Error ? err : new Error(String(err || 'Unknown call error'));
+  try {
+    (base as CallPhaseTaggedError).callPhase = phase;
+    return base as CallPhaseTaggedError;
+  } catch {
+    const wrapped: CallPhaseTaggedError = new Error(base.message || 'Unknown call error');
+    wrapped.name = base.name;
+    wrapped.callPhase = phase;
+    wrapped.cause = err;
+    return wrapped;
+  }
+}
+
+export function getCallErrorPhase(err: unknown): CallFailurePhase {
+  if (err && typeof err === 'object' && 'callPhase' in err) {
+    const phase = (err as { callPhase?: string }).callPhase;
+    if (
+      phase === 'mic_permission' ||
+      phase === 'mic_capture' ||
+      phase === 'webrtc_setup' ||
+      phase === 'signaling'
+    ) {
+      return phase;
+    }
+  }
+  return 'unknown';
+}
+
+export function sanitizeCallAvatarUrl(rawUrl: unknown, maxLen = 1000): string {
+  if (typeof rawUrl !== 'string') return '';
+  const trimmed = rawUrl.trim();
+  if (!trimmed || trimmed.length > maxLen) return '';
+  if (
+    trimmed.startsWith('https://') ||
+    trimmed.startsWith('http://localhost') ||
+    /^vibe-media:\/\/[a-zA-Z0-9_-]+$/.test(trimmed) ||
+    trimmed.startsWith('data:image/')
+  ) {
+    return trimmed;
+  }
+  return '';
+}
+
+interface ParsedFirestoreErr {
+  error?: string;
+  operationType?: string;
+  path?: string | null;
+  authInfo?: {
+    userId?: string | null;
+    emailVerified?: boolean | null;
+  };
+}
+
+function parseFirestoreErrorPayload(rawMsg: string): ParsedFirestoreErr | null {
+  const trimmed = rawMsg.trim();
+  if (!trimmed.startsWith('{') || !trimmed.includes('"operationType"')) {
+    return null;
+  }
+  try {
+    const parsed = JSON.parse(trimmed) as ParsedFirestoreErr;
+    if (parsed && typeof parsed === 'object' && typeof parsed.error === 'string') {
+      return parsed;
+    }
+  } catch {
+    // Ignore non-JSON messages
+  }
+  return null;
+}
+
+export function mapNonMicCallError(
   err: unknown,
-  platform: CallRuntimePlatform = 'web',
-  nativeContext?: CallErrorMappingContext
+  phase: CallFailurePhase = 'unknown'
 ): CallErrorMappingResult {
   const name =
     err && typeof err === 'object' && 'name' in err ? String((err as { name?: string }).name) : '';
   const code =
     err && typeof err === 'object' && 'code' in err ? String((err as { code?: string }).code) : '';
   const rawMsg = err instanceof Error ? err.message : String(err || '');
+  const firestorePayload = parseFirestoreErrorPayload(rawMsg);
+  const innerMsg = firestorePayload?.error || rawMsg;
+  const lower = innerMsg.toLowerCase();
+
+  if (lower.includes('already ended') || lower.includes('cancelled') || lower.includes('no longer valid')) {
+    return {
+      message: 'This call has already ended or was cancelled.',
+      isPermissionError: false,
+      canResetWebViewMic: false,
+      errorCategory: 'CallStateError',
+    };
+  }
+
+  if (
+    firestorePayload !== null ||
+    code === 'permission-denied' ||
+    lower.includes('insufficient permissions') ||
+    lower.includes('permission-denied')
+  ) {
+    if (firestorePayload?.authInfo?.emailVerified === false) {
+      return {
+        message: 'Verify your email or sign in again before starting a voice call.',
+        isPermissionError: false,
+        canResetWebViewMic: false,
+        errorCategory: 'CallStateError',
+      };
+    }
+    return {
+      message:
+        'Call could not start because signaling was rejected (the contact may have blocked calls, left this chat, or your session needs a refresh).',
+      isPermissionError: false,
+      canResetWebViewMic: false,
+      errorCategory: 'CallStateError',
+    };
+  }
+
+  if (
+    code === 'unavailable' ||
+    code === 'deadline-exceeded' ||
+    lower.includes('offline') ||
+    lower.includes('network') ||
+    lower.includes('failed to get document')
+  ) {
+    return {
+      message: 'Could not reach the call server. Check your internet connection and tap Retry.',
+      isPermissionError: false,
+      canResetWebViewMic: false,
+      errorCategory: 'CallStateError',
+    };
+  }
+
+  if (phase === 'webrtc_setup') {
+    return {
+      message: `Could not initialize voice call audio session (${name || 'WebRTC'}). Tap Retry.`,
+      isPermissionError: false,
+      canResetWebViewMic: false,
+      errorCategory: name === 'InvalidStateError' ? 'InvalidStateError' : 'CallStateError',
+    };
+  }
+
+  if (phase === 'signaling') {
+    return {
+      message: innerMsg || 'Could not establish call signaling. Check your connection and tap Retry.',
+      isPermissionError: false,
+      canResetWebViewMic: false,
+      errorCategory: 'CallStateError',
+    };
+  }
+
+  return {
+    message: innerMsg || 'Could not establish call connection. Check your network and try again.',
+    isPermissionError: false,
+    canResetWebViewMic: false,
+    errorCategory: 'UnknownError',
+  };
+}
+
+export function mapCallMediaError(
+  err: unknown,
+  platform: CallRuntimePlatform = 'web',
+  nativeContext?: CallErrorMappingContext
+): CallErrorMappingResult {
+  const phase = getCallErrorPhase(err);
+  if (phase === 'webrtc_setup' || phase === 'signaling') {
+    return mapNonMicCallError(err, phase);
+  }
+
+  const name =
+    err && typeof err === 'object' && 'name' in err ? String((err as { name?: string }).name) : '';
+  const code =
+    err && typeof err === 'object' && 'code' in err ? String((err as { code?: string }).code) : '';
+  const rawMsg = err instanceof Error ? err.message : String(err || '');
+  const firestorePayload = parseFirestoreErrorPayload(rawMsg);
   const lower = rawMsg.toLowerCase();
+
+  // Never misclassify Firestore signaling/rules rejections ("Missing or insufficient permissions.")
+  // as microphone hardware/WebView/OS permissions.
+  if (
+    firestorePayload !== null ||
+    code === 'permission-denied' ||
+    lower.includes('insufficient permissions') ||
+    lower.includes('permission-denied') ||
+    lower.includes('already ended') ||
+    lower.includes('cancelled')
+  ) {
+    return mapNonMicCallError(err, 'signaling');
+  }
 
   if (code === 'PERMANENTLY_DENIED' || lower.includes('permanently')) {
     return {
@@ -278,15 +468,7 @@ export function mapCallMediaError(
     };
   }
 
-  if (lower.includes('already ended') || lower.includes('cancelled')) {
-    return {
-      message: 'This call has already ended or was cancelled.',
-      isPermissionError: false,
-      errorCategory: 'CallStateError',
-    };
-  }
-
-  if (lower.includes('insufficient permissions') || lower.includes('blocked')) {
+  if (lower.includes('blocked')) {
     return {
       message: 'Call could not start because messaging/calling is restricted for this contact.',
       isPermissionError: false,

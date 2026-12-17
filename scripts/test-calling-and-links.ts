@@ -5,9 +5,13 @@ import {
   buildIceServers,
   detectMissingMicrophone,
   formatCallDuration,
+  getCallErrorPhase,
   isCallSessionFresh,
   mapCallMediaError,
+  mapNonMicCallError,
+  sanitizeCallAvatarUrl,
   serializeIceCandidate,
+  tagCallPhaseError,
 } from '../src/lib/callUtils';
 import {
   classifyExternalLink,
@@ -141,6 +145,56 @@ function testIceCandidateSerializationAndHelpers() {
   assert.equal(alreadyEnded.isPermissionError, false);
   assert.equal(alreadyEnded.errorCategory, 'CallStateError');
   assert.match(alreadyEnded.message, /already ended/i);
+
+  // Firestore JSON errors from handleFirestoreError must NEVER trigger microphone permission errors
+  const firestorePermJson = JSON.stringify({
+    error: 'Missing or insufficient permissions.',
+    authInfo: { userId: 'u1', emailVerified: true },
+    operationType: 'create',
+    path: 'calls/call_123',
+  });
+  for (const plat of ['android', 'windows', 'web'] as const) {
+    const mappedFs = mapCallMediaError(new Error(firestorePermJson), plat, {
+      windowsWebviewBlocked: true,
+      windowsOsMicAllowed: false,
+    });
+    assert.equal(
+      mappedFs.isPermissionError,
+      false,
+      `Firestore permission-denied on ${plat} must NOT report microphone denial`
+    );
+    assert.equal(mappedFs.canResetWebViewMic, false);
+    assert.equal(mappedFs.errorCategory, 'CallStateError');
+    assert.doesNotMatch(mappedFs.message, /microphone/i);
+  }
+
+  const rawInsufficient = mapCallMediaError(new Error('Missing or insufficient permissions.'), 'windows');
+  assert.equal(rawInsufficient.isPermissionError, false);
+  assert.equal(rawInsufficient.errorCategory, 'CallStateError');
+  assert.doesNotMatch(rawInsufficient.message, /microphone/i);
+
+  // Phase-tagged WebRTC setup / signaling failures must stay outside microphone denial flow
+  const webrtcStateErr = tagCallPhaseError(
+    Object.assign(new Error('Failed to execute setRemoteDescription on RTCPeerConnection'), {
+      name: 'InvalidStateError',
+    }),
+    'webrtc_setup'
+  );
+  assert.equal(getCallErrorPhase(webrtcStateErr), 'webrtc_setup');
+  const mappedWebrtc = mapNonMicCallError(webrtcStateErr, 'webrtc_setup');
+  assert.equal(mappedWebrtc.isPermissionError, false);
+  assert.equal(mappedWebrtc.canResetWebViewMic, false);
+  assert.equal(mappedWebrtc.errorCategory, 'InvalidStateError');
+  assert.doesNotMatch(mappedWebrtc.message, /microphone/i);
+
+  // Avatar URL sanitization against firestore.rules isSafeUrl(..., 1000)
+  assert.equal(sanitizeCallAvatarUrl('https://cdn.vibe.app/avatar.jpg'), 'https://cdn.vibe.app/avatar.jpg');
+  assert.equal(sanitizeCallAvatarUrl('vibe-media://abc_123'), 'vibe-media://abc_123');
+  assert.equal(sanitizeCallAvatarUrl('data:image/png;base64,iVBORw0KGgo='), 'data:image/png;base64,iVBORw0KGgo=');
+  assert.equal(sanitizeCallAvatarUrl('http://insecure.example.com/a.jpg'), '');
+  assert.equal(sanitizeCallAvatarUrl('/assets/default.png'), '');
+  assert.equal(sanitizeCallAvatarUrl(`data:image/png;base64,${'a'.repeat(1100)}`), '');
+  assert.equal(sanitizeCallAvatarUrl(undefined), '');
 
   assert.equal(typeof detectMissingMicrophone, 'function');
 
@@ -350,6 +404,10 @@ function testNativeBridgeWiring() {
   assert.ok(
     callOverlaySrc.includes('resetWindowsWebviewMicPermission'),
     'CallOverlay.tsx must expose Windows WebView mic reset recovery action'
+  );
+  assert.ok(
+    callOverlaySrc.includes('getCallErrorPhase') && callOverlaySrc.includes('mapNonMicCallError'),
+    'CallOverlay.tsx must separate signaling/WebRTC failures from microphone permission diagnostics'
   );
 
   const settingsSrc = fs.readFileSync(

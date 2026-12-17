@@ -963,7 +963,16 @@ service cloud.firestore {
         && isNonEmptyString(incoming().conversationId, 128)
         && exists(/databases/$(database)/documents/conversations/$(incoming().conversationId))
         && incoming().callerId in convDoc(incoming().conversationId).data.memberIds
-        && incoming().calleeId in convDoc(incoming().conversationId).data.memberIds
+        && (
+          incoming().calleeId in convDoc(incoming().conversationId).data.memberIds
+          || (
+            convDoc(incoming().conversationId).data.type == 'direct'
+            && (
+              incoming().conversationId == 'dm_' + incoming().callerId + '_' + incoming().calleeId
+              || incoming().conversationId == 'dm_' + incoming().calleeId + '_' + incoming().callerId
+            )
+          )
+        )
         && isNonEmptyString(incoming().callerName, 60)
         && (!('callerPhotoURL' in incoming()) || isSafeUrl(incoming().callerPhotoURL, 1000))
         && isNonEmptyString(incoming().calleeName, 60)

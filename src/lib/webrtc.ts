@@ -16,7 +16,9 @@ import {
   CallRuntimePlatform,
   mapCallMediaError,
   MicrophoneDiagnostics,
+  sanitizeCallAvatarUrl,
   serializeIceCandidate,
+  tagCallPhaseError,
 } from './callUtils';
 import {
   auth,
@@ -440,10 +442,15 @@ export async function startOutgoingCall(params: {
   }
 
   const { config: iceConfig, hasTurn } = buildIceServers();
-  const localStream = await acquireVoiceCallMedia({
-    withConsent: true,
-    signal: params.signal,
-  });
+  let localStream: MediaStream;
+  try {
+    localStream = await acquireVoiceCallMedia({
+      withConsent: true,
+      signal: params.signal,
+    });
+  } catch (err) {
+    throw tagCallPhaseError(err, 'mic_capture');
+  }
 
   if (params.signal?.aborted) {
     stopMediaStreamSafely(localStream);
@@ -451,7 +458,13 @@ export async function startOutgoingCall(params: {
   }
 
   const remoteStream = new MediaStream();
-  const pc = new RTCPeerConnection(iceConfig);
+  let pc: RTCPeerConnection;
+  try {
+    pc = new RTCPeerConnection(iceConfig);
+  } catch (err) {
+    stopMediaStreamSafely(localStream);
+    throw tagCallPhaseError(err, 'webrtc_setup');
+  }
   let cleanedUp = false;
   let remoteDescSet = false;
   let lastAnswerSdp = '';
@@ -460,14 +473,24 @@ export async function startOutgoingCall(params: {
   const pendingCandidates: RTCIceCandidateInit[] = [];
   const processedCandidateIds = new Set<string>();
 
-  localStream.getAudioTracks().forEach((track) => {
-    track.onended = () => {
-      if (!cleanedUp) {
-        params.onLocalTrackEnded?.();
-      }
-    };
-    pc.addTrack(track, localStream);
-  });
+  try {
+    localStream.getAudioTracks().forEach((track) => {
+      track.onended = () => {
+        if (!cleanedUp) {
+          params.onLocalTrackEnded?.();
+        }
+      };
+      pc.addTrack(track, localStream);
+    });
+  } catch (err) {
+    stopMediaStreamSafely(localStream);
+    try {
+      pc.close();
+    } catch {
+      // ignore
+    }
+    throw tagCallPhaseError(err, 'webrtc_setup');
+  }
 
   pc.ontrack = (event) => {
     const incomingTracks =
@@ -516,31 +539,50 @@ export async function startOutgoingCall(params: {
     void sendLocalCandidate(event.candidate);
   };
 
-  const offerDescription = await pc.createOffer({
-    offerToReceiveAudio: true,
-    offerToReceiveVideo: false,
-  });
-  await pc.setLocalDescription(offerDescription);
+  let offerDescription: RTCSessionDescriptionInit;
+  try {
+    offerDescription = await pc.createOffer({
+      offerToReceiveAudio: true,
+      offerToReceiveVideo: false,
+    });
+    await pc.setLocalDescription(offerDescription);
+  } catch (err) {
+    stopMediaStreamSafely(localStream);
+    try {
+      pc.close();
+    } catch {
+      // ignore
+    }
+    throw tagCallPhaseError(err, 'webrtc_setup');
+  }
 
   if (params.signal?.aborted) {
-    localStream.getTracks().forEach((t) => t.stop());
+    stopMediaStreamSafely(localStream);
     pc.close();
     throw createAbortError();
   }
 
   try {
+    const safeCallerName = String(params.callerName || '').trim().slice(0, 60) || 'VIBE User';
+    const safeCalleeName = String(params.calleeName || '').trim().slice(0, 60) || 'VIBE Friend';
+    const safeCallerPhotoURL = sanitizeCallAvatarUrl(params.callerPhotoURL, 1000);
+    const safeOfferSdp = String(offerDescription.sdp || '').slice(0, 25000);
+    if (!safeOfferSdp) {
+      throw new Error('Generated call offer was empty.');
+    }
+
     await setDoc(callRef, {
       conversationId: params.conversationId,
       callerId: params.callerId,
       calleeId: params.calleeId,
-      callerName: params.callerName.slice(0, 60) || 'VIBE User',
-      callerPhotoURL: params.callerPhotoURL.slice(0, 1000),
-      calleeName: params.calleeName.slice(0, 60) || 'VIBE Friend',
+      callerName: safeCallerName,
+      callerPhotoURL: safeCallerPhotoURL,
+      calleeName: safeCalleeName,
       kind: 'voice',
       status: 'ringing',
       offer: {
         type: 'offer',
-        sdp: offerDescription.sdp || '',
+        sdp: safeOfferSdp,
       },
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
@@ -551,9 +593,13 @@ export async function startOutgoingCall(params: {
       if (queued) void sendLocalCandidate(queued);
     }
   } catch (err) {
-    localStream.getTracks().forEach((t) => t.stop());
+    stopMediaStreamSafely(localStream);
     pc.close();
-    handleFirestoreError(err, OperationType.CREATE, `calls/${params.callId}`);
+    try {
+      handleFirestoreError(err, OperationType.CREATE, `calls/${params.callId}`);
+    } catch (wrappedErr) {
+      throw tagCallPhaseError(wrappedErr, 'signaling');
+    }
   }
 
   const flushPendingRemoteCandidates = async () => {
@@ -708,10 +754,15 @@ export async function answerIncomingCall(params: {
   }
 
   const { config: iceConfig, hasTurn } = buildIceServers();
-  const localStream = await acquireVoiceCallMedia({
-    withConsent: true,
-    signal: params.signal,
-  });
+  let localStream: MediaStream;
+  try {
+    localStream = await acquireVoiceCallMedia({
+      withConsent: true,
+      signal: params.signal,
+    });
+  } catch (err) {
+    throw tagCallPhaseError(err, 'mic_capture');
+  }
 
   if (params.signal?.aborted) {
     stopMediaStreamSafely(localStream);
@@ -719,21 +770,37 @@ export async function answerIncomingCall(params: {
   }
 
   const remoteStream = new MediaStream();
-  const pc = new RTCPeerConnection(iceConfig);
+  let pc: RTCPeerConnection;
+  try {
+    pc = new RTCPeerConnection(iceConfig);
+  } catch (err) {
+    stopMediaStreamSafely(localStream);
+    throw tagCallPhaseError(err, 'webrtc_setup');
+  }
   let cleanedUp = false;
   let remoteDescSet = false;
   let lastOfferSdp = params.offer.sdp || '';
   const pendingCandidates: RTCIceCandidateInit[] = [];
   const processedCandidateIds = new Set<string>();
 
-  localStream.getAudioTracks().forEach((track) => {
-    track.onended = () => {
-      if (!cleanedUp) {
-        params.onLocalTrackEnded?.();
-      }
-    };
-    pc.addTrack(track, localStream);
-  });
+  try {
+    localStream.getAudioTracks().forEach((track) => {
+      track.onended = () => {
+        if (!cleanedUp) {
+          params.onLocalTrackEnded?.();
+        }
+      };
+      pc.addTrack(track, localStream);
+    });
+  } catch (err) {
+    stopMediaStreamSafely(localStream);
+    try {
+      pc.close();
+    } catch {
+      // ignore
+    }
+    throw tagCallPhaseError(err, 'webrtc_setup');
+  }
 
   pc.ontrack = (event) => {
     const incomingTracks =
@@ -782,19 +849,34 @@ export async function answerIncomingCall(params: {
     void sendLocalCandidate(event.candidate);
   };
 
-  await pc.setRemoteDescription(new RTCSessionDescription(params.offer));
-  remoteDescSet = true;
+  let answerDescription: RTCSessionDescriptionInit;
+  try {
+    await pc.setRemoteDescription(new RTCSessionDescription(params.offer));
+    remoteDescSet = true;
 
-  const answerDescription = await pc.createAnswer();
-  await pc.setLocalDescription(answerDescription);
+    answerDescription = await pc.createAnswer();
+    await pc.setLocalDescription(answerDescription);
+  } catch (err) {
+    stopMediaStreamSafely(localStream);
+    try {
+      pc.close();
+    } catch {
+      // ignore
+    }
+    throw tagCallPhaseError(err, 'webrtc_setup');
+  }
 
   if (params.signal?.aborted) {
-    localStream.getTracks().forEach((t) => t.stop());
+    stopMediaStreamSafely(localStream);
     pc.close();
     throw createAbortError();
   }
 
   try {
+    const safeAnswerSdp = String(answerDescription.sdp || '').slice(0, 25000);
+    if (!safeAnswerSdp) {
+      throw new Error('Generated call answer was empty.');
+    }
     await runTransaction(db, async (tx) => {
       const snap = await tx.get(callRef);
       if (!snap.exists()) {
@@ -811,7 +893,7 @@ export async function answerIncomingCall(params: {
         status: 'active',
         answer: {
           type: 'answer',
-          sdp: answerDescription.sdp || '',
+          sdp: safeAnswerSdp,
         },
         updatedAt: serverTimestamp(),
       });
@@ -822,7 +904,7 @@ export async function answerIncomingCall(params: {
       if (queued) void sendLocalCandidate(queued);
     }
   } catch (err) {
-    localStream.getTracks().forEach((t) => t.stop());
+    stopMediaStreamSafely(localStream);
     pc.close();
     if (
       err instanceof Error &&
@@ -830,9 +912,13 @@ export async function answerIncomingCall(params: {
         err.message.includes('cancelled') ||
         err.message.includes('no longer valid'))
     ) {
-      throw err;
+      throw tagCallPhaseError(err, 'signaling');
     }
-    handleFirestoreError(err, OperationType.UPDATE, `calls/${params.callId}`);
+    try {
+      handleFirestoreError(err, OperationType.UPDATE, `calls/${params.callId}`);
+    } catch (wrappedErr) {
+      throw tagCallPhaseError(wrappedErr, 'signaling');
+    }
   }
 
   const flushPendingRemoteCandidates = async () => {

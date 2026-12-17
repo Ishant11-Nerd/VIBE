@@ -12,7 +12,13 @@ import {
 } from 'lucide-react';
 import { useVibe } from '../../context/VibeContext';
 import { isTauriDesktopApp } from '../../lib/appVersion';
-import { formatCallDuration, mapCallMediaError } from '../../lib/callUtils';
+import {
+  formatCallDuration,
+  getCallErrorPhase,
+  mapCallMediaError,
+  mapNonMicCallError,
+  tagCallPhaseError,
+} from '../../lib/callUtils';
 import { playNotificationChime, triggerHaptic } from '../../lib/media';
 import {
   isNativeAndroidApp,
@@ -520,19 +526,29 @@ export const ActiveCallModal: React.FC<{
           if (cancelled) return;
           if (!perm.granted) {
             setMicPermissionReady(false);
-            throw Object.assign(
-              new Error(
-                perm.permanentlyDenied
-                  ? 'Microphone permission permanently denied.'
-                  : 'Microphone permission is required for voice calls.'
+            throw tagCallPhaseError(
+              Object.assign(
+                new Error(
+                  perm.permanentlyDenied
+                    ? 'Microphone permission permanently denied.'
+                    : 'Microphone permission is required for voice calls.'
+                ),
+                {
+                  name: 'NotAllowedError',
+                  code: perm.permanentlyDenied ? 'PERMANENTLY_DENIED' : 'DENIED',
+                }
               ),
-              {
-                name: 'NotAllowedError',
-                code: perm.permanentlyDenied ? 'PERMANENTLY_DENIED' : 'DENIED',
-              }
+              'mic_permission'
             );
           }
           setMicPermissionReady(true);
+        }
+
+        if (config.mode === 'incoming' && !config.incomingOffer?.sdp) {
+          throw tagCallPhaseError(
+            new Error('This call has already ended or was cancelled.'),
+            'signaling'
+          );
         }
 
         const ctrl =
@@ -602,6 +618,18 @@ export const ActiveCallModal: React.FC<{
           return;
         }
         setCallAudioActive(false);
+        const phase = getCallErrorPhase(err);
+        if (phase === 'webrtc_setup' || phase === 'signaling') {
+          console.error('[VIBE Call Signaling/WebRTC Error]', { phase, err });
+          if (cancelled) return;
+          const mapped = mapNonMicCallError(err, phase);
+          setErrorMsg(mapped.message);
+          setIsPermissionError(false);
+          setCanResetWebViewMic(false);
+          setStage('error');
+          return;
+        }
+
         const platform = isNativeAndroidApp()
           ? 'android'
           : isTauriDesktopApp()
