@@ -1,3 +1,5 @@
+import { isTauriDesktopApp } from './appVersion';
+
 export type AppNotificationStatus = 'granted' | 'denied' | 'default' | 'unsupported';
 
 interface NativeNotificationBridge {
@@ -21,7 +23,20 @@ interface NativeNotificationBridge {
   dismissIncomingCallNotification?: (callId: string) => void;
 }
 
+interface TauriInternalsApi {
+  invoke: <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
+}
+
 const PROMPT_DISMISSED_KEY = 'vibe_notif_prompt_dismissed';
+let cachedTauriNotifStatus: AppNotificationStatus | null = null;
+let tauriNotifSyncStarted = false;
+
+function getTauriInternals(): TauriInternalsApi | null {
+  if (typeof window === 'undefined') return null;
+  const internals = (window as unknown as { __TAURI_INTERNALS__?: TauriInternalsApi })
+    .__TAURI_INTERNALS__;
+  return internals && typeof internals.invoke === 'function' ? internals : null;
+}
 
 function getAndroidBridge(): NativeNotificationBridge | null {
   if (typeof window === 'undefined') return null;
@@ -33,12 +48,38 @@ function getAndroidBridge(): NativeNotificationBridge | null {
   return null;
 }
 
+function ensureTauriNotificationStatusSynced(): void {
+  if (tauriNotifSyncStarted || !isTauriDesktopApp()) return;
+  const tauri = getTauriInternals();
+  if (!tauri) return;
+  tauriNotifSyncStarted = true;
+  void tauri
+    .invoke<string>('get_windows_notification_status')
+    .then((status) => {
+      const normalized: AppNotificationStatus =
+        status === 'granted' ? 'granted' : status === 'denied' ? 'denied' : 'default';
+      if (cachedTauriNotifStatus !== normalized) {
+        cachedTauriNotifStatus = normalized;
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent<string>('vibe-notif-perm', { detail: normalized }));
+        }
+      }
+    })
+    .catch(() => {
+      cachedTauriNotifStatus = 'granted';
+    });
+}
+
 export function getNotificationStatus(): AppNotificationStatus {
   const androidBridge = getAndroidBridge();
   if (androidBridge && typeof androidBridge.getNotificationPermissionStatus === 'function') {
     const status = androidBridge.getNotificationPermissionStatus();
     if (status === 'granted' || status === 'denied') return status;
     return 'default';
+  }
+  if (isTauriDesktopApp()) {
+    ensureTauriNotificationStatusSynced();
+    return cachedTauriNotifStatus ?? 'granted';
   }
   if (typeof window === 'undefined' || typeof Notification === 'undefined') {
     return 'unsupported';
@@ -74,14 +115,32 @@ export async function requestAppNotificationPermission(): Promise<AppNotificatio
     });
   }
 
+  if (isTauriDesktopApp()) {
+    const tauri = getTauriInternals();
+    if (tauri) {
+      try {
+        const res = await tauri.invoke<string>('request_windows_notification_permission');
+        const normalized: AppNotificationStatus =
+          res === 'granted' ? 'granted' : res === 'denied' ? 'denied' : 'default';
+        cachedTauriNotifStatus = normalized;
+        window.dispatchEvent(new CustomEvent<string>('vibe-notif-perm', { detail: normalized }));
+        return normalized;
+      } catch {
+        cachedTauriNotifStatus = 'granted';
+        return 'granted';
+      }
+    }
+  }
+
   if (typeof window === 'undefined' || typeof Notification === 'undefined') {
     return 'unsupported';
   }
   try {
     const result = await Notification.requestPermission();
-    if (result === 'granted') return 'granted';
-    if (result === 'denied') return 'denied';
-    return 'default';
+    const mapped: AppNotificationStatus =
+      result === 'granted' ? 'granted' : result === 'denied' ? 'denied' : 'default';
+    window.dispatchEvent(new CustomEvent<string>('vibe-notif-perm', { detail: mapped }));
+    return mapped;
   } catch {
     return getNotificationStatus();
   }
@@ -127,6 +186,22 @@ export function sendAppNotification(params: {
       }
     } catch {
       return false;
+    }
+  }
+
+  if (isTauriDesktopApp()) {
+    const tauri = getTauriInternals();
+    if (tauri) {
+      void tauri.invoke<void>('send_windows_notification', { title, body }).catch(() => {
+        if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+          try {
+            new Notification(title, { body, icon: '/pwa-192x192.png', tag: tag || undefined });
+          } catch {
+            // ignore
+          }
+        }
+      });
+      return true;
     }
   }
 
@@ -185,6 +260,20 @@ export function showIncomingCallAlert(params: {
     }
   }
 
+  if (isTauriDesktopApp()) {
+    const tauri = getTauriInternals();
+    if (tauri) {
+      void tauri
+        .invoke<void>('send_windows_notification', {
+          title: 'Incoming Voice Call',
+          body: `${params.callerName || 'Someone'} is calling you on VIBE`,
+          isCall: true,
+        })
+        .catch(() => {});
+      return true;
+    }
+  }
+
   if (
     typeof window !== 'undefined' &&
     typeof Notification !== 'undefined' &&
@@ -223,6 +312,13 @@ export function dismissIncomingCallAlert(callId?: string): void {
     }
   }
 
+  if (isTauriDesktopApp()) {
+    const tauri = getTauriInternals();
+    if (tauri) {
+      void tauri.invoke<void>('clear_windows_attention').catch(() => {});
+    }
+  }
+
   if (callId) {
     const existing = activeWebCallNotifications.get(callId);
     if (existing) {
@@ -242,6 +338,18 @@ export function dismissIncomingCallAlert(callId?: string): void {
       }
     });
     activeWebCallNotifications.clear();
+  }
+}
+
+export async function openWindowsMicPrivacySettings(): Promise<boolean> {
+  if (!isTauriDesktopApp()) return false;
+  const tauri = getTauriInternals();
+  if (!tauri) return false;
+  try {
+    await tauri.invoke<void>('open_windows_mic_settings');
+    return true;
+  } catch {
+    return false;
   }
 }
 

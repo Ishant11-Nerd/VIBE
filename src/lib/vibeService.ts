@@ -23,7 +23,12 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import { db, firebaseProjectConfig, handleFirestoreError, OperationType } from './firebase';
-import { collectPendingReceiptTargets } from './messagingUtils';
+import {
+  buildBlockedUserPayload,
+  collectPendingReceiptTargets,
+  formatReplyPreviewText,
+} from './messagingUtils';
+import { getQuickReactionCategory, QuickReactionCategoryId } from './quickReactions';
 import { DEFAULT_CUSTOM_THEME } from './themes';
 import {
   ColorMode,
@@ -468,6 +473,85 @@ export async function updatePrivateSettings(
   }
 }
 
+let inMemoryDeviceId: string | null = null;
+
+export function getOrCreateLocalDeviceId(): string {
+  const storageKey = 'vibe_device_id';
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const existing = localStorage.getItem(storageKey);
+      if (existing && /^[a-zA-Z0-9_-]{8,64}$/.test(existing)) {
+        return existing;
+      }
+      const generated = `dev_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+      localStorage.setItem(storageKey, generated);
+      return generated;
+    }
+  } catch {
+    // Fall back to process-scoped ID when storage is unavailable
+  }
+  if (!inMemoryDeviceId) {
+    inMemoryDeviceId = `dev_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+  }
+  return inMemoryDeviceId;
+}
+
+export async function registerUserDeviceToken(
+  uid: string,
+  params: {
+    deviceId?: string;
+    token: string;
+    platform: 'android' | 'windows' | 'web';
+    appVersion?: string;
+  }
+): Promise<void> {
+  const cleanToken = params.token.trim().slice(0, 512);
+  if (!uid || !cleanToken) return;
+  const deviceId = (params.deviceId || getOrCreateLocalDeviceId())
+    .replace(/[^a-zA-Z0-9_-]/g, '')
+    .slice(0, 64);
+  if (deviceId.length < 3) return;
+
+  const now = serverTimestamp();
+  const payload: Record<string, unknown> = {
+    deviceId,
+    token: cleanToken,
+    platform: params.platform,
+    updatedAt: now,
+  };
+  if (params.appVersion) {
+    payload.appVersion = params.appVersion.slice(0, 40);
+  }
+
+  try {
+    await setDoc(doc(db, 'users', uid, 'devices', deviceId), payload);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `users/${uid}/devices/${deviceId}`, false);
+  }
+
+  try {
+    await updateDoc(doc(db, 'users', uid, 'private', 'settings'), {
+      fcmToken: cleanToken,
+      updatedAt: now,
+    });
+  } catch {
+    // Best-effort legacy fcmToken sync
+  }
+}
+
+export async function unregisterUserDeviceToken(uid: string, deviceId?: string): Promise<void> {
+  if (!uid) return;
+  const cleanId = (deviceId || getOrCreateLocalDeviceId())
+    .replace(/[^a-zA-Z0-9_-]/g, '')
+    .slice(0, 64);
+  if (cleanId.length < 3) return;
+  try {
+    await deleteDoc(doc(db, 'users', uid, 'devices', cleanId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `users/${uid}/devices/${cleanId}`, false);
+  }
+}
+
 export async function isUserBlockedBetween(uidA: string, uidB: string): Promise<boolean> {
   if (!uidA || !uidB || uidA === uidB) return false;
   try {
@@ -481,38 +565,56 @@ export async function isUserBlockedBetween(uidA: string, uidB: string): Promise<
   }
 }
 
+export { buildBlockedUserPayload };
+
 export async function blockUser(myUid: string, targetUid: string): Promise<void> {
-  if (!myUid || !targetUid || myUid === targetUid) {
-    throw new Error('Invalid user specified for blocking.');
-  }
   const now = serverTimestamp();
-  const blockRef = doc(db, 'users', myUid, 'blocked', targetUid);
-  const settingsRef = doc(db, 'users', myUid, 'private', 'settings');
-  const blockPayload = {
-    blockerId: myUid,
-    blockedUid: targetUid,
-    createdAt: now,
-  };
+  const blockPayload = buildBlockedUserPayload(myUid, targetUid, now);
+  const blockRef = doc(db, 'users', blockPayload.blockerId, 'blocked', blockPayload.blockedId);
+  const settingsRef = doc(db, 'users', blockPayload.blockerId, 'private', 'settings');
+
+  // If the authoritative block doc already exists, keep operation idempotent without violating `allow update: if false`
+  try {
+    const existing = await getDoc(blockRef);
+    if (existing.exists()) {
+      try {
+        await updateDoc(settingsRef, {
+          blockedUserIds: arrayUnion(blockPayload.blockedId),
+          updatedAt: now,
+        });
+      } catch {
+        // Non-fatal: authoritative block doc already exists
+      }
+      return;
+    }
+  } catch {
+    // Non-existent doc read or transient check — proceed to create below
+  }
 
   try {
     const batch = writeBatch(db);
     batch.set(blockRef, blockPayload);
     batch.update(settingsRef, {
-      blockedUserIds: arrayUnion(targetUid),
+      blockedUserIds: arrayUnion(blockPayload.blockedId),
       updatedAt: now,
     });
     await batch.commit();
   } catch (err) {
-    if (isNotFoundFirestoreError(err)) {
-      try {
+    // Legacy or missing private/settings docs can reject `batch.update(settingsRef)` even when `blockRef` create is valid;
+    // persist the authoritative `/blocked/{targetUid}` document directly so blocking succeeds.
+    try {
+      const existingAfterFail = await getDoc(blockRef);
+      if (!existingAfterFail.exists()) {
         await setDoc(blockRef, blockPayload);
-        return;
-      } catch (innerErr) {
-        handleFirestoreError(innerErr, OperationType.WRITE, `users/${myUid}/blocked/${targetUid}`);
-        return;
+      }
+      return;
+    } catch (innerErr) {
+      if (isNotFoundFirestoreError(err)) {
+        handleFirestoreError(innerErr, OperationType.WRITE, `users/${blockPayload.blockerId}/blocked/${blockPayload.blockedId}`);
+      } else {
+        handleFirestoreError(innerErr, OperationType.WRITE, `users/${blockPayload.blockerId}/blocked/${blockPayload.blockedId}`);
       }
     }
-    handleFirestoreError(err, OperationType.WRITE, `users/${myUid}/blocked/${targetUid}`);
   }
 }
 
@@ -530,17 +632,12 @@ export async function unblockUser(myUid: string, targetUid: string): Promise<voi
       updatedAt: now,
     });
     await batch.commit();
-  } catch (err) {
-    if (isNotFoundFirestoreError(err)) {
-      try {
-        await deleteDoc(blockRef);
-        return;
-      } catch (innerErr) {
-        handleFirestoreError(innerErr, OperationType.DELETE, `users/${myUid}/blocked/${targetUid}`);
-        return;
-      }
+  } catch {
+    try {
+      await deleteDoc(blockRef);
+    } catch (innerErr) {
+      handleFirestoreError(innerErr, OperationType.DELETE, `users/${myUid}/blocked/${targetUid}`);
     }
-    handleFirestoreError(err, OperationType.DELETE, `users/${myUid}/blocked/${targetUid}`);
   }
 }
 
@@ -558,11 +655,10 @@ export async function syncLegacyBlockedDocs(
     const batch = writeBatch(db);
     const now = serverTimestamp();
     for (const targetUid of missing.slice(0, 100)) {
-      batch.set(doc(db, 'users', myUid, 'blocked', targetUid), {
-        blockerId: myUid,
-        blockedUid: targetUid,
-        createdAt: now,
-      });
+      batch.set(
+        doc(db, 'users', myUid, 'blocked', targetUid),
+        buildBlockedUserPayload(myUid, targetUid, now)
+      );
     }
     await batch.commit();
   } catch {
@@ -1165,13 +1261,16 @@ export async function setTypingStatus(
   }
 }
 
-export async function markConversationRead(conversationId: string, uid: string): Promise<void> {
+export async function markConversationRead(conversationId: string, uid: string): Promise<boolean> {
+  if (!conversationId || !uid) return false;
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return false;
   const memberRef = doc(db, 'conversations', conversationId, 'members', uid);
   try {
     await updateDoc(memberRef, {
       unreadCount: 0,
       lastReadAt: serverTimestamp(),
     });
+    return true;
   } catch (err) {
     if (isNotFoundFirestoreError(err)) {
       try {
@@ -1179,9 +1278,9 @@ export async function markConversationRead(conversationId: string, uid: string):
           memberRef,
           buildDefaultMemberState(uid, 'admin', serverTimestamp(), { unreadCount: 0 })
         );
-        return;
+        return true;
       } catch {
-        // Ignore non-fatal self-heal failure
+        return false;
       }
     }
     handleFirestoreError(
@@ -1190,6 +1289,7 @@ export async function markConversationRead(conversationId: string, uid: string):
       `conversations/${conversationId}/members/${uid}`,
       false
     );
+    return false;
   }
 }
 
@@ -1232,6 +1332,7 @@ export async function sendMessage(params: {
   replyTo?: MessageReplyPreview | null;
   forwarded?: boolean;
   effect?: MessageEffect;
+  reactionCategory?: QuickReactionCategoryId | null;
   scheduledFor?: Date | null;
 }): Promise<string> {
   const msgRef = doc(collection(db, 'conversations', params.conversation.id, 'messages'));
@@ -1286,9 +1387,13 @@ export async function sendMessage(params: {
     msgData.replyTo = {
       messageId: params.replyTo.messageId.slice(0, 128),
       senderName: params.replyTo.senderName.slice(0, 60),
-      text: params.replyTo.text.slice(0, 200),
+      text: formatReplyPreviewText(params.replyTo.text, params.replyTo.type, 200),
       type: params.replyTo.type,
     };
+  }
+  const validReactionCat = getQuickReactionCategory(params.reactionCategory);
+  if (validReactionCat) {
+    msgData.reactionCategory = validReactionCat.id;
   }
   if (expiresAt) {
     msgData.expiresAt = expiresAt;
@@ -1517,8 +1622,13 @@ export async function markMessagesReadByUser(
     excludeReadIds?: Set<string>;
     onAcked?: (deliveredIds: string[], readIds: string[]) => void;
   }
-): Promise<void> {
-  if (!conversationId || !uid || messages.length === 0) return;
+): Promise<{ committed: boolean; deliveredIds: string[]; readIds: string[] }> {
+  if (!conversationId || !uid || messages.length === 0) {
+    return { committed: true, deliveredIds: [], readIds: [] };
+  }
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return { committed: false, deliveredIds: [], readIds: [] };
+  }
 
   const targets = collectPendingReceiptTargets(messages, uid, {
     allowReadReceipts,
@@ -1526,33 +1636,54 @@ export async function markMessagesReadByUser(
     alreadyAckedDelivered: options?.excludeDeliveredIds,
     alreadyAckedRead: options?.excludeReadIds,
   });
-  if (targets.length === 0) return;
+  if (targets.length === 0) {
+    return { committed: true, deliveredIds: [], readIds: [] };
+  }
 
-  const deliveredIds = targets.filter((t) => t.needsDelivered).map((t) => t.id);
-  const readIds = targets.filter((t) => t.needsRead).map((t) => t.id);
-  options?.onAcked?.(deliveredIds, readIds);
-
+  const committedDelivered: string[] = [];
+  const committedRead: string[] = [];
   const now = serverTimestamp();
+
   try {
     for (let i = 0; i < targets.length; i += 400) {
       const chunk = targets.slice(i, i + 400);
       const batch = writeBatch(db);
+      const chunkDelivered: string[] = [];
+      const chunkRead: string[] = [];
+
       for (const target of chunk) {
         const updates: Record<string, unknown> = { updatedAt: now };
         if (target.needsDelivered) {
           updates.deliveredTo = arrayUnion(uid);
           updates[`deliveredAt.${uid}`] = now;
+          chunkDelivered.push(target.id);
         }
         if (target.needsRead) {
           updates.readBy = arrayUnion(uid);
           updates[`readAt.${uid}`] = now;
+          chunkRead.push(target.id);
         }
         batch.update(doc(db, 'conversations', conversationId, 'messages', target.id), updates);
       }
+
       await batch.commit();
+      committedDelivered.push(...chunkDelivered);
+      committedRead.push(...chunkRead);
+      // Record acknowledgement ONLY AFTER Firestore batch commit succeeds
+      options?.onAcked?.(chunkDelivered, chunkRead);
     }
+    return {
+      committed: true,
+      deliveredIds: committedDelivered,
+      readIds: committedRead,
+    };
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, `conversations/${conversationId}/messages`, false);
+    return {
+      committed: false,
+      deliveredIds: committedDelivered,
+      readIds: committedRead,
+    };
   }
 }
 
@@ -1564,25 +1695,29 @@ export async function markMessagesReadByUser(
 export async function acknowledgeConversationDelivery(
   conversationId: string,
   uid: string
-): Promise<void> {
-  if (!conversationId || !uid) return;
+): Promise<boolean> {
+  if (!conversationId || !uid) return false;
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return false;
   try {
     const snap = await getDocs(
       query(
         collection(db, 'conversations', conversationId, 'messages'),
         orderBy('createdAt', 'desc'),
-        limit(15)
+        limit(40)
       )
     );
-    const recentMsgs = snap.docs.map((d) => ({
-      id: d.id,
-      ...(d.data() as Omit<Message, 'id'>),
-    }));
-    await markMessagesReadByUser(conversationId, recentMsgs, uid, false, {
+    const recentMsgs = snap.docs
+      .filter((d) => !d.metadata.hasPendingWrites)
+      .map((d) => ({
+        id: d.id,
+        ...(d.data() as Omit<Message, 'id'>),
+      }));
+    const res = await markMessagesReadByUser(conversationId, recentMsgs, uid, false, {
       markRead: false,
     });
+    return res.committed;
   } catch {
-    // Non-fatal background delivery ack
+    return false;
   }
 }
 

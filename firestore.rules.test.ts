@@ -208,6 +208,33 @@ export async function runDirtyDozenChecks() {
       createdAt: serverTimestamp(),
     })
   );
+  // 12b. Call state machine: terminal calls cannot revert to active or ringing
+  await assertSucceeds(
+    updateDoc(doc(bob.firestore(), 'calls', 'call_1'), {
+      status: 'active',
+      answer: { type: 'answer', sdp: 'v=0' },
+      updatedAt: serverTimestamp(),
+    })
+  );
+  await assertSucceeds(
+    updateDoc(doc(alice.firestore(), 'calls', 'call_1'), {
+      status: 'ended',
+      updatedAt: serverTimestamp(),
+    })
+  );
+  await assertFails(
+    updateDoc(doc(bob.firestore(), 'calls', 'call_1'), {
+      status: 'active',
+      answer: { type: 'answer', sdp: 'v=0' },
+      updatedAt: serverTimestamp(),
+    })
+  );
+  await assertFails(
+    updateDoc(doc(alice.firestore(), 'calls', 'call_1'), {
+      status: 'ringing',
+      updatedAt: serverTimestamp(),
+    })
+  );
 
   // 14. Referrals: single immutable attribution per invitedUid, no self-referral, no duplicate updates
   await assertSucceeds(
@@ -300,9 +327,71 @@ export async function runDirtyDozenChecks() {
       updatedAt: serverTimestamp(),
     })
   );
+  // Sender cannot forge recipient delivery/read receipts, and recipient cannot remove UIDs or stamp another UID
+  await assertFails(
+    updateDoc(doc(alice.firestore(), 'conversations', 'dm_alice_bob', 'messages', 'msg_1'), {
+      deliveredTo: ['alice', 'bob', 'mallory'],
+      'deliveredAt.mallory': serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    })
+  );
+  await assertFails(
+    updateDoc(doc(bob.firestore(), 'conversations', 'dm_alice_bob', 'messages', 'msg_1'), {
+      deliveredTo: ['bob'],
+      updatedAt: serverTimestamp(),
+    })
+  );
+  await assertFails(
+    updateDoc(doc(bob.firestore(), 'conversations', 'dm_alice_bob', 'messages', 'msg_1'), {
+      readBy: ['alice', 'bob', 'mallory'],
+      'readAt.mallory': serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    })
+  );
 
-  // 16. Blocking Enforcement: Alice blocks Bob -> Bob cannot message, call, friend-request, or tamper block doc
+  // 15b. Per-device push registration tokens (/users/{uid}/devices/{deviceId}): owner-only CRUD
   await assertSucceeds(
+    setDoc(doc(alice.firestore(), 'users', 'alice', 'devices', 'dev_android_1'), {
+      deviceId: 'dev_android_1',
+      token: 'fcm-token-abc-123',
+      platform: 'android',
+      appVersion: '1.1.1',
+      updatedAt: serverTimestamp(),
+    })
+  );
+  await assertFails(getDoc(doc(bob.firestore(), 'users', 'alice', 'devices', 'dev_android_1')));
+  await assertFails(
+    setDoc(doc(bob.firestore(), 'users', 'alice', 'devices', 'dev_spoof'), {
+      deviceId: 'dev_spoof',
+      token: 'evil-token',
+      platform: 'android',
+      updatedAt: serverTimestamp(),
+    })
+  );
+
+  // 16. Blocking Enforcement: Reject invalid/self blocks, allow valid block -> Bob cannot message, call, friend-request, or tamper block doc
+  await assertFails(
+    setDoc(doc(alice.firestore(), 'users', 'alice', 'blocked', 'alice'), {
+      blockerId: 'alice',
+      blockedId: 'alice',
+      createdAt: serverTimestamp(),
+    })
+  );
+  await assertFails(
+    setDoc(doc(alice.firestore(), 'users', 'alice', 'blocked', 'bob'), {
+      blockerId: 'alice',
+      blockedUid: 'bob',
+      createdAt: serverTimestamp(),
+    })
+  );
+  await assertSucceeds(
+    setDoc(doc(alice.firestore(), 'users', 'alice', 'blocked', 'bob'), {
+      blockerId: 'alice',
+      blockedId: 'bob',
+      createdAt: serverTimestamp(),
+    })
+  );
+  await assertFails(
     setDoc(doc(alice.firestore(), 'users', 'alice', 'blocked', 'bob'), {
       blockerId: 'alice',
       blockedId: 'bob',
@@ -385,6 +474,58 @@ export async function runDirtyDozenChecks() {
       readBy: ['bob'],
       deliveredTo: ['bob'],
       effect: 'none',
+      status: 'sent',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    })
+  );
+
+  // 17b. Quick-reaction category metadata: valid enum succeeds, invalid enum fails
+  await assertSucceeds(
+    setDoc(doc(bob.firestore(), 'conversations', 'dm_alice_bob', 'messages', 'msg_quick_valid'), {
+      conversationId: 'dm_alice_bob',
+      senderId: 'bob',
+      senderName: 'Bob',
+      type: 'text',
+      text: 'So happy rn!',
+      mediaURL: '',
+      mediaName: '',
+      mediaSize: 0,
+      mediaMime: '',
+      mediaDuration: 0,
+      forwarded: false,
+      edited: false,
+      deleted: false,
+      reactions: {},
+      readBy: ['bob'],
+      deliveredTo: ['bob'],
+      effect: 'none',
+      reactionCategory: 'happy',
+      status: 'sent',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    })
+  );
+  await assertFails(
+    setDoc(doc(bob.firestore(), 'conversations', 'dm_alice_bob', 'messages', 'msg_quick_bad'), {
+      conversationId: 'dm_alice_bob',
+      senderId: 'bob',
+      senderName: 'Bob',
+      type: 'text',
+      text: 'Invalid',
+      mediaURL: '',
+      mediaName: '',
+      mediaSize: 0,
+      mediaMime: '',
+      mediaDuration: 0,
+      forwarded: false,
+      edited: false,
+      deleted: false,
+      reactions: {},
+      readBy: ['bob'],
+      deliveredTo: ['bob'],
+      effect: 'none',
+      reactionCategory: 'invalid_category',
       status: 'sent',
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),

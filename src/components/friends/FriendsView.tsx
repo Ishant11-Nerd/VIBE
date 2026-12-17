@@ -687,8 +687,8 @@ export const FriendsView: React.FC<FriendsViewProps> = ({ onOpenChat }) => {
                     <Avatar
                       src={inviteProfile.photoURL}
                       name={inviteProfile.displayName}
-                      isOnline={inviteProfileOnline}
-                      showOnlineDot
+                      isOnline={inviteProfileOnline && !blockedIds.includes(inviteProfile.uid)}
+                      showOnlineDot={!blockedIds.includes(inviteProfile.uid)}
                     />
                     <div className="min-w-0">
                       <p className="text-sm font-bold truncate">{inviteProfile.displayName}</p>
@@ -751,8 +751,8 @@ export const FriendsView: React.FC<FriendsViewProps> = ({ onOpenChat }) => {
                     <Avatar
                       src={searchResult.photoURL}
                       name={searchResult.displayName}
-                      isOnline={searchResultOnline}
-                      showOnlineDot
+                      isOnline={searchResultOnline && !blockedIds.includes(searchResult.uid)}
+                      showOnlineDot={!blockedIds.includes(searchResult.uid)}
                     />
                     <div className="min-w-0">
                       <p className="text-sm font-semibold truncate">{searchResult.displayName}</p>

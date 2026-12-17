@@ -31,6 +31,7 @@
   --vibe-input-bg: #f1f5f9;
   --vibe-input-text: #0f172a;
   --vibe-scrollbar-thumb: rgba(100, 116, 139, 0.35);
+  --vibe-online: #22c55e;
 
   /* Messaging Theme Tokens */
   --vibe-chat-bg: #eef2f8;
@@ -101,6 +102,7 @@
   --vibe-input-bg: #1b2436;
   --vibe-input-text: #f8fafc;
   --vibe-scrollbar-thumb: rgba(148, 163, 184, 0.3);
+  --vibe-online: #22c55e;
 
   --vibe-chat-bg: #090d16;
   --vibe-bubble-me: #2563eb;
@@ -197,6 +199,8 @@
   font-family: var(--vibe-font-msg);
   font-size: var(--vibe-reply-size);
   line-height: 1.35;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .vibe-chat-header-title {
@@ -398,6 +402,126 @@
   animation: vibeRingPulse 2.8s ease-in-out infinite;
 }
 
+@keyframes vibeSheenSweep {
+  0% {
+    transform: translate3d(-115%, 0, 0);
+    opacity: 0;
+  }
+  12% {
+    opacity: 1;
+  }
+  88% {
+    opacity: 1;
+  }
+  100% {
+    transform: translate3d(340%, 0, 0);
+    opacity: 0;
+  }
+}
+
+@keyframes vibeAuroraDrift {
+  0%, 100% {
+    transform: translate3d(-3%, 0, 0) scale(1);
+  }
+  50% {
+    transform: translate3d(3%, 4px, 0) scale(1.04);
+  }
+}
+
+@keyframes vibeMoteFloat {
+  0%, 100% {
+    transform: translate3d(0, 0, 0) scale(0.9);
+    opacity: 0.35;
+  }
+  50% {
+    transform: translate3d(4px, -10px, 0) scale(1.1);
+    opacity: 0.85;
+  }
+}
+
+@keyframes vibeGlowPulse {
+  0%, 100% {
+    transform: scale(0.96);
+    opacity: 0.72;
+  }
+  50% {
+    transform: scale(1.06);
+    opacity: 1;
+  }
+}
+
+@keyframes vibeWaveDrift {
+  0%, 100% {
+    transform: translate3d(-1.5%, 0, 0);
+  }
+  50% {
+    transform: translate3d(1.5%, 0, 0);
+  }
+}
+
+@keyframes vibeBubbleRise {
+  0% {
+    transform: translate3d(0, 6px, 0) scale(0.82);
+    opacity: 0;
+  }
+  20% {
+    opacity: 0.72;
+  }
+  80% {
+    opacity: 0.5;
+  }
+  100% {
+    transform: translate3d(0, -40px, 0) scale(1.1);
+    opacity: 0;
+  }
+}
+
+@keyframes vibeFireflyPulse {
+  0%, 100% {
+    transform: translate3d(0, 0, 0) scale(0.85);
+    opacity: 0.25;
+  }
+  50% {
+    transform: translate3d(-5px, -8px, 0) scale(1.2);
+    opacity: 0.95;
+  }
+}
+
+.animate-vibe-sheen {
+  will-change: transform, opacity;
+  animation: vibeSheenSweep 7.5s linear infinite;
+}
+
+.animate-vibe-aurora {
+  will-change: transform;
+  animation: vibeAuroraDrift 14s ease-in-out infinite;
+}
+
+.animate-vibe-mote {
+  will-change: transform, opacity;
+  animation: vibeMoteFloat 6.5s ease-in-out infinite;
+}
+
+.animate-vibe-glow {
+  will-change: transform, opacity;
+  animation: vibeGlowPulse 6s ease-in-out infinite;
+}
+
+.animate-vibe-wave {
+  will-change: transform;
+  animation: vibeWaveDrift 9s ease-in-out infinite;
+}
+
+.animate-vibe-bubble {
+  will-change: transform, opacity;
+  animation: vibeBubbleRise 6.8s ease-in-out infinite;
+}
+
+.animate-vibe-firefly {
+  will-change: transform, opacity;
+  animation: vibeFireflyPulse 4.6s ease-in-out infinite;
+}
+
 /* Live chat typing indicator bouncing dots */
 @keyframes vibeTypingDot {
   0%, 60%, 100% {
@@ -419,8 +543,19 @@
   .animate-vibe-drift,
   .animate-vibe-twinkle,
   .animate-vibe-ring-pulse,
+  .animate-vibe-sheen,
+  .animate-vibe-aurora,
+  .animate-vibe-mote,
+  .animate-vibe-glow,
+  .animate-vibe-wave,
+  .animate-vibe-bubble,
+  .animate-vibe-firefly,
   .animate-float-heart,
   .animate-vibe-typing-dot {
     animation: none !important;
+  }
+
+  .animate-vibe-sheen {
+    display: none !important;
   }
 }

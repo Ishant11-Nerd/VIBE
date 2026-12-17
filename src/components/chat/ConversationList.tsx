@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Archive,
   BellOff,
@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { useVibe } from '../../context/VibeContext';
 import { formatConversationTime, isUserActuallyOnline } from '../../lib/dateUtils';
+import { filterAndSortConversations, getArchivedSummary } from '../../lib/messagingUtils';
 import { GroupedAuthorStatuses, groupStatusesByAuthor } from '../../lib/statusUtils';
 import { deleteConversationForUser, getConversationLoveNickname, parseDirectPeerUidFromConvId, updateMemberPreferences } from '../../lib/vibeService';
 import { Conversation } from '../../types/vibe';
@@ -26,17 +27,19 @@ interface ConversationListProps {
   onSelect: (id: string) => void;
   onOpenNewGroup: () => void;
   onOpenStarred: () => void;
+  onOpenArchived: () => void;
   onOpenStatusCreator: () => void;
   onViewStatus: (group: GroupedAuthorStatuses) => void;
 }
 
-type FilterMode = 'all' | 'pinned' | 'groups' | 'archived';
+type FilterMode = 'all' | 'pinned' | 'groups';
 
 export const ConversationList: React.FC<ConversationListProps> = ({
   selectedId,
   onSelect,
   onOpenNewGroup,
   onOpenStarred,
+  onOpenArchived,
   onOpenStatusCreator,
   onViewStatus,
 }) => {
@@ -59,6 +62,34 @@ export const ConversationList: React.FC<ConversationListProps> = ({
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState<FilterMode>('all');
   const [actionConv, setActionConv] = useState<Conversation | null>(null);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const menuContainerRef = useRef<HTMLDivElement>(null);
+  const menuButtonRef = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onPointerDown = (ev: MouseEvent | TouchEvent) => {
+      const target = ev.target as Node;
+      if (
+        menuContainerRef.current &&
+        !menuContainerRef.current.contains(target) &&
+        !menuButtonRef.current?.contains(target)
+      ) {
+        setMenuOpen(false);
+      }
+    };
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') setMenuOpen(false);
+    };
+    window.addEventListener('mousedown', onPointerDown);
+    window.addEventListener('touchstart', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('mousedown', onPointerDown);
+      window.removeEventListener('touchstart', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [menuOpen]);
 
   const homeEffectsEnabled = settings?.homeEffectsEnabled !== false;
   const decorMeta = THEME_DECOR_META[activeThemeId] || THEME_DECOR_META.default;
@@ -114,46 +145,28 @@ export const ConversationList: React.FC<ConversationListProps> = ({
     [statuses, seenStatusIds, profile?.uid]
   );
 
-  const filteredConversations = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    return conversations
-      .filter((conv) => {
-        const meta = memberStates[conv.id];
-        const archived = !!meta?.archived;
-        const pinned = !!meta?.pinned;
-        const disp = getConversationDisplay(conv);
+  const { archivedCount, archivedUnreadCount } = useMemo(
+    () => getArchivedSummary(conversations, memberStates, profile?.uid, blockedIds),
+    [conversations, memberStates, profile?.uid, blockedIds]
+  );
 
-        if (filter === 'archived') {
-          if (!archived) return false;
-        } else {
-          if (archived) return false;
-          if (filter === 'pinned' && !pinned) return false;
-          if (filter === 'groups' && conv.type !== 'group') return false;
-        }
-
-        if (q) {
-          return (
-            disp.title.toLowerCase().includes(q) ||
-            (conv.lastMessageText || '').toLowerCase().includes(q)
-          );
-        }
-        return true;
-      })
-      .sort((a, b) => {
-        const aPin = memberStates[a.id]?.pinned ? 1 : 0;
-        const bPin = memberStates[b.id]?.pinned ? 1 : 0;
-        if (aPin !== bPin) return bPin - aPin;
-        const aTime = a.lastMessageAt?.toMillis?.() || 0;
-        const bTime = b.lastMessageAt?.toMillis?.() || 0;
-        return bTime - aTime;
-      });
-  }, [conversations, memberStates, profilesCache, missingProfileUids, profile?.uid, search, filter, blockedIds]);
+  const filteredConversations = useMemo(
+    () =>
+      filterAndSortConversations({
+        conversations,
+        memberStates,
+        filter,
+        search,
+        getTitle: (conv) => getConversationDisplay(conv).title,
+      }),
+    [conversations, memberStates, profilesCache, missingProfileUids, profile?.uid, search, filter, blockedIds]
+  );
 
   const actionMeta = actionConv ? memberStates[actionConv.id] : undefined;
 
   return (
     <div
-      className="h-full flex flex-col border-r border-[var(--vibe-border)]"
+      className="relative h-full flex flex-col border-r border-[var(--vibe-border)]"
       style={{ backgroundColor: 'var(--vibe-surface)' }}
     >
       {/* Theme-Decorated Homescreen Header + Story Strip */}
@@ -202,6 +215,24 @@ export const ConversationList: React.FC<ConversationListProps> = ({
               >
                 <Users className="w-4 h-4" />
                 <span>Group</span>
+              </button>
+              <button
+                ref={menuButtonRef}
+                type="button"
+                onClick={() => setMenuOpen((prev) => !prev)}
+                className="relative min-w-[44px] min-h-[44px] rounded-xl active:scale-95 hover:bg-[var(--vibe-surface-elevated)]/80 flex items-center justify-center transition cursor-pointer"
+                title="More chat options"
+                aria-label="More chat options"
+                aria-expanded={menuOpen}
+              >
+                <MoreVertical className="w-[18px] h-[18px]" />
+                {archivedUnreadCount > 0 && (
+                  <span
+                    aria-hidden="true"
+                    className="absolute top-2.5 right-2.5 w-2 h-2 rounded-full"
+                    style={{ backgroundColor: 'var(--vibe-accent)' }}
+                  />
+                )}
               </button>
             </div>
           </div>
@@ -321,6 +352,54 @@ export const ConversationList: React.FC<ConversationListProps> = ({
         </div>
       </div>
 
+      {/* Overflow Menu (placed outside overflow-hidden theme header so menu never clips) */}
+      {menuOpen && (
+        <div
+          ref={menuContainerRef}
+          role="menu"
+          aria-label="Chats menu"
+          className="absolute right-3 top-[calc(env(safe-area-inset-top,0px)+58px)] z-50 w-56 rounded-2xl border border-[var(--vibe-border)] p-1.5 shadow-xl backdrop-blur-md"
+          style={{ backgroundColor: 'var(--vibe-dialog-bg)', color: 'var(--vibe-text)' }}
+        >
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              setMenuOpen(false);
+              onOpenArchived();
+            }}
+            className="w-full min-h-[44px] px-3 rounded-xl flex items-center justify-between gap-2 text-xs font-semibold hover:bg-[var(--vibe-surface-elevated)] transition cursor-pointer"
+          >
+            <span className="flex items-center gap-2.5 min-w-0">
+              <Archive className="w-4 h-4 shrink-0" style={{ color: 'var(--vibe-icon)' }} />
+              <span className="truncate">Archived Chats</span>
+            </span>
+            <span className="flex items-center gap-1.5 shrink-0 tabular-nums text-[var(--vibe-text-muted)]">
+              {archivedUnreadCount > 0 && (
+                <span
+                  className="w-1.5 h-1.5 rounded-full"
+                  style={{ backgroundColor: 'var(--vibe-accent)' }}
+                  aria-label={`${archivedUnreadCount} unread`}
+                />
+              )}
+              <span>{archivedCount}</span>
+            </span>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              setMenuOpen(false);
+              onOpenStarred();
+            }}
+            className="w-full min-h-[44px] px-3 rounded-xl flex items-center gap-2.5 text-xs font-semibold hover:bg-[var(--vibe-surface-elevated)] transition cursor-pointer"
+          >
+            <Star className="w-4 h-4 shrink-0" style={{ color: 'var(--vibe-icon)' }} />
+            <span className="truncate">Starred Messages</span>
+          </button>
+        </div>
+      )}
+
       {/* Search & Filter Tabs */}
       <div className="px-4 pt-3 pb-3 space-y-2.5 shrink-0">
         <div className="relative">
@@ -339,7 +418,7 @@ export const ConversationList: React.FC<ConversationListProps> = ({
         </div>
 
         <div className="flex items-center gap-1 p-1 rounded-xl bg-[var(--vibe-surface-elevated)]">
-          {(['all', 'pinned', 'groups', 'archived'] as FilterMode[]).map((tab) => (
+          {(['all', 'pinned', 'groups'] as FilterMode[]).map((tab) => (
             <button
               key={tab}
               onClick={() => setFilter(tab)}
@@ -360,10 +439,10 @@ export const ConversationList: React.FC<ConversationListProps> = ({
         {filteredConversations.length === 0 ? (
           <div className="px-6 py-12 text-center">
             <p className="text-sm font-semibold">
-              {filter === 'archived'
-                ? 'No archived chats'
-                : filter === 'pinned'
-                  ? 'No pinned chats'
+              {filter === 'pinned'
+                ? 'No pinned chats'
+                : filter === 'groups'
+                  ? 'No group chats'
                   : 'No conversations found'}
             </p>
             <p className="text-xs text-[var(--vibe-text-muted)] mt-1 leading-relaxed">
@@ -516,10 +595,12 @@ export const ConversationList: React.FC<ConversationListProps> = ({
             <button
               onClick={async () => {
                 const target = actionConv;
+                const willArchive = !actionMeta?.archived;
                 setActionConv(null);
                 await updateMemberPreferences(target.id, profile.uid, {
-                  archived: !actionMeta?.archived,
+                  archived: willArchive,
                 });
+                notify(willArchive ? 'Conversation archived' : 'Conversation unarchived');
               }}
               className="w-full h-12 px-4 rounded-2xl flex items-center gap-3 text-sm font-semibold hover:bg-[var(--vibe-surface-elevated)] cursor-pointer"
             >

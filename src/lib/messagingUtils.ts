@@ -40,11 +40,14 @@ export function getDirectPeerUid(
  * Never inferred from recipient online presence or push dispatch.
  */
 export function getMessageDeliveryState(
-  message: Pick<Message, '_optimistic' | 'senderId' | 'deliveredTo' | 'readBy' | 'type' | 'status'>,
+  message: Pick<
+    Message,
+    '_optimistic' | '_pendingWrite' | 'senderId' | 'deliveredTo' | 'readBy' | 'type' | 'status'
+  >,
   conversation: Pick<Conversation, 'type' | 'memberIds'>,
   myUid?: string | null
 ): MessageDeliveryState {
-  if (message._optimistic) return 'sending';
+  if (message._optimistic || message._pendingWrite) return 'sending';
   if (conversation.type === 'self' || message.type === 'system' || message.status !== 'sent') {
     return 'sent';
   }
@@ -180,7 +183,10 @@ export interface PendingReceiptTarget {
 }
 
 export function collectPendingReceiptTargets(
-  messages: Pick<Message, 'id' | 'senderId' | 'status' | 'deliveredTo' | 'readBy' | '_optimistic'>[],
+  messages: Pick<
+    Message,
+    'id' | 'senderId' | 'status' | 'deliveredTo' | 'readBy' | '_optimistic' | '_pendingWrite'
+  >[],
   myUid: string,
   options: {
     allowReadReceipts: boolean;
@@ -191,7 +197,7 @@ export function collectPendingReceiptTargets(
 ): PendingReceiptTarget[] {
   const result: PendingReceiptTarget[] = [];
   for (const m of messages) {
-    if (m._optimistic || m.senderId === myUid || m.status !== 'sent') continue;
+    if (m._optimistic || m._pendingWrite || m.senderId === myUid || m.status !== 'sent') continue;
     const needsDelivered =
       !m.deliveredTo?.includes(myUid) && !options.alreadyAckedDelivered?.has(m.id);
     const needsRead =
@@ -205,3 +211,131 @@ export function collectPendingReceiptTargets(
   }
   return result;
 }
+
+export function formatReplyPreviewText(
+  rawText?: string | null,
+  fallbackType?: string | null,
+  maxLength = 200
+): string {
+  const normalized = (rawText || '')
+    .replace(/\r\n?/g, '\n')
+    .split('\n')
+    .map((line) => line.replace(/[ \t]+$/g, ''))
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+
+  if (normalized) {
+    return normalized.slice(0, Math.max(1, maxLength)).trimEnd();
+  }
+
+  switch (fallbackType) {
+    case 'image':
+      return 'Photo';
+    case 'video':
+      return 'Video';
+    case 'voice':
+      return 'Voice message';
+    case 'file':
+      return 'Attachment';
+    case 'love':
+      return 'A little love';
+    case 'system':
+      return 'Chat update';
+    default:
+      return (fallbackType || '').slice(0, Math.max(1, maxLength));
+  }
+}
+
+export function buildBlockedUserPayload(
+  myUid: string,
+  targetUid: string,
+  createdAt: unknown
+): { blockerId: string; blockedId: string; createdAt: unknown } {
+  const cleanMyUid = (myUid || '').trim();
+  const cleanTargetUid = (targetUid || '').trim();
+  if (!cleanMyUid || !cleanTargetUid) {
+    throw new Error('Invalid user specified for blocking.');
+  }
+  if (cleanMyUid === cleanTargetUid) {
+    throw new Error('You cannot block yourself.');
+  }
+  return {
+    blockerId: cleanMyUid,
+    blockedId: cleanTargetUid,
+    createdAt,
+  };
+}
+
+export type ConversationListFilter = 'all' | 'pinned' | 'groups' | 'archived';
+
+export function getArchivedSummary(
+  conversations: Pick<Conversation, 'id' | 'type' | 'memberIds'>[],
+  memberStates: Record<string, Pick<ConversationMember, 'archived' | 'unreadCount'> | undefined>,
+  myUid?: string | null,
+  blockedIds: string[] = []
+): { archivedCount: number; archivedUnreadCount: number } {
+  let archivedCount = 0;
+  let archivedUnreadCount = 0;
+  for (const conv of conversations) {
+    const meta = memberStates[conv.id];
+    if (!meta?.archived) continue;
+    archivedCount += 1;
+    if (conv.type === 'direct') {
+      const peerUid = getDirectPeerUid(conv, myUid);
+      if (peerUid && blockedIds.includes(peerUid)) continue;
+    }
+    const unread =
+      typeof meta.unreadCount === 'number' && Number.isFinite(meta.unreadCount)
+        ? Math.max(0, Math.floor(meta.unreadCount))
+        : 0;
+    archivedUnreadCount += unread;
+  }
+  return { archivedCount, archivedUnreadCount };
+}
+
+export function filterAndSortConversations<T extends Pick<Conversation, 'id' | 'type' | 'lastMessageText' | 'lastMessageAt'>>(
+  params: {
+    conversations: T[];
+    memberStates: Record<string, Pick<ConversationMember, 'archived' | 'pinned'> | undefined>;
+    filter: ConversationListFilter;
+    search?: string;
+    getTitle: (conv: T) => string;
+  }
+): T[] {
+  const { conversations, memberStates, filter, search = '', getTitle } = params;
+  const q = search.trim().toLowerCase();
+
+  return conversations
+    .filter((conv) => {
+      const meta = memberStates[conv.id];
+      const archived = !!meta?.archived;
+      const pinned = !!meta?.pinned;
+
+      if (filter === 'archived') {
+        if (!archived) return false;
+      } else {
+        if (archived) return false;
+        if (filter === 'pinned' && !pinned) return false;
+        if (filter === 'groups' && conv.type !== 'group') return false;
+      }
+
+      if (q) {
+        return (
+          getTitle(conv).toLowerCase().includes(q) ||
+          (conv.lastMessageText || '').toLowerCase().includes(q)
+        );
+      }
+      return true;
+    })
+    .sort((a, b) => {
+      const aPin = memberStates[a.id]?.pinned ? 1 : 0;
+      const bPin = memberStates[b.id]?.pinned ? 1 : 0;
+      if (aPin !== bPin) return bPin - aPin;
+      const aTime = a.lastMessageAt?.toMillis?.() || 0;
+      const bTime = b.lastMessageAt?.toMillis?.() || 0;
+      return bTime - aTime;
+    });
+}
+
+

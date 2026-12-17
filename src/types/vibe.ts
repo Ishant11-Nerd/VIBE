@@ -1,4 +1,5 @@
 import { Timestamp } from 'firebase/firestore';
+import type { QuickReactionCategoryId } from '../lib/quickReactions';
 
 export type ThemeId =
   | 'default'
@@ -177,6 +178,14 @@ export interface UserPrivateSettings {
   updatedAt: Timestamp | null;
 }
 
+export interface UserDeviceToken {
+  deviceId: string;
+  token: string;
+  platform: 'android' | 'windows' | 'web';
+  appVersion?: string;
+  updatedAt: Timestamp | null;
+}
+
 export interface FriendRequest {
   id: string;
   fromUid: string;
@@ -296,12 +305,14 @@ export interface Message {
   deliveredAt?: Record<string, Timestamp | null>;
   readAt?: Record<string, Timestamp | null>;
   effect: MessageEffect;
+  reactionCategory?: QuickReactionCategoryId;
   status: 'sent' | 'scheduled' | 'cancelled';
   scheduledFor?: Timestamp | null;
   expiresAt?: Timestamp | null;
   createdAt?: Timestamp | null;
   updatedAt?: Timestamp | null;
   _optimistic?: boolean;
+  _pendingWrite?: boolean;
 }
 
 export interface BlockedRecord {

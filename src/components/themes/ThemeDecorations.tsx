@@ -84,7 +84,7 @@ const HomepageAmbientLayer: React.FC<{
   themeId: ThemeId;
   isDark: boolean;
   variant: 'header' | 'stage' | 'preview' | 'auth';
-}> = ({ themeId, isDark, variant }) => {
+}> = React.memo(({ themeId, isDark, variant }) => {
   if (variant === 'preview') return null;
   const meta = THEME_DECOR_META[themeId] || THEME_DECOR_META.default;
   const isHeader = variant === 'header';
@@ -93,7 +93,7 @@ const HomepageAmbientLayer: React.FC<{
     <>
       {/* Drifting soft aurora mesh ribbon */}
       <div
-        className="absolute -inset-x-10 -top-10 h-44 rounded-full blur-3xl animate-vibe-aurora"
+        className="pointer-events-none absolute -inset-x-10 -top-10 h-44 rounded-full blur-3xl animate-vibe-aurora"
         style={{
           background: `radial-gradient(ellipse at 30% 40%, var(--vibe-accent) 0%, ${meta.accentSecondary} 45%, transparent 74%)`,
           opacity: isDark ? (isHeader ? 0.24 : 0.2) : isHeader ? 0.16 : 0.14,
@@ -103,7 +103,7 @@ const HomepageAmbientLayer: React.FC<{
       {/* Subtle glass shimmer sweep across homepage header */}
       {isHeader && (
         <div
-          className="absolute inset-y-0 -left-1/3 w-1/3 animate-vibe-sheen"
+          className="pointer-events-none absolute inset-y-0 left-0 w-1/3 animate-vibe-sheen"
           style={{
             background: isDark
               ? 'linear-gradient(90deg, transparent 0%, rgba(255,255,255,0.09) 50%, transparent 100%)'
@@ -145,9 +145,9 @@ const HomepageAmbientLayer: React.FC<{
       ))}
     </>
   );
-};
+});
 
-export const ThemeDecorations: React.FC<ThemeDecorationsProps> = ({
+const ThemeDecorationsInner: React.FC<ThemeDecorationsProps> = ({
   themeId,
   mode,
   variant,
@@ -806,3 +806,5 @@ export const ThemeDecorations: React.FC<ThemeDecorationsProps> = ({
     </div>
   );
 };
+
+export const ThemeDecorations = React.memo(ThemeDecorationsInner);

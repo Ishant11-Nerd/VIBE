@@ -8,7 +8,8 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
-use tauri::{Emitter, Manager, WebviewWindow};
+use tauri::{Emitter, Manager, UserAttentionType, WebviewWindow};
+use tauri_plugin_notification::NotificationExt;
 
 const TRUSTED_RELEASE_PREFIX: &str = "https://github.com/Ishant11-Nerd/VIBE/releases/download/";
 const PENDING_STATE_FILENAME: &str = "pending-update-state.json";
@@ -846,6 +847,72 @@ fn open_external_url(url: String) -> Result<(), String> {
     Ok(())
 }
 
+#[tauri::command]
+fn get_windows_notification_status() -> String {
+    "granted".to_string()
+}
+
+#[tauri::command]
+fn request_windows_notification_permission() -> String {
+    "granted".to_string()
+}
+
+#[tauri::command]
+fn send_windows_notification(
+    app: tauri::AppHandle,
+    title: String,
+    body: String,
+    is_call: Option<bool>,
+) -> Result<(), String> {
+    let clean_title = if title.trim().is_empty() {
+        "VIBE".to_string()
+    } else {
+        title.trim().chars().take(120).collect()
+    };
+    let clean_body = if body.trim().is_empty() {
+        "New activity on VIBE".to_string()
+    } else {
+        body.trim().chars().take(360).collect()
+    };
+
+    if is_call.unwrap_or(false) {
+        if let Some(window) = app.get_webview_window("main") {
+            let _ = window.request_user_attention(Some(UserAttentionType::Informational));
+        }
+    }
+
+    app.notification()
+        .builder()
+        .title(&clean_title)
+        .body(&clean_body)
+        .show()
+        .map_err(|e| format!("Failed showing Windows notification: {}", e))
+}
+
+#[tauri::command]
+fn clear_windows_attention(app: tauri::AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.request_user_attention(None);
+    }
+}
+
+#[tauri::command]
+fn open_windows_mic_settings() -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        Command::new("cmd")
+            .args(["/C", "start", "", "ms-settings:privacy-microphone"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .map_err(|e| format!("Could not open Windows Microphone privacy settings: {}", e))?;
+        return Ok(());
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        Err("Windows Microphone privacy settings are only available on Windows.".to_string())
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -855,7 +922,12 @@ pub fn run() {
             reconcile_windows_update_state,
             download_and_install_windows_update,
             fetch_trusted_release_text,
-            open_external_url
+            open_external_url,
+            get_windows_notification_status,
+            request_windows_notification_permission,
+            send_windows_notification,
+            clear_windows_attention,
+            open_windows_mic_settings
         ])
         .setup(|app| {
             if let Some(window) = app.get_webview_window("main") {

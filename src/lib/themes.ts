@@ -1530,6 +1530,7 @@ export function applyThemeToDocument(
   root.style.setProperty('--vibe-send-text', palette.sendBtnText);
   root.style.setProperty('--vibe-typing-color', palette.typingColor);
   root.style.setProperty('--vibe-read-receipt', palette.readReceiptColor);
+  root.style.setProperty('--vibe-online', '#22c55e');
 
   // Typography CSS Variables
   applyTypographyToDocument(resolvedTypo);

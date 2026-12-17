@@ -19,20 +19,33 @@ self.addEventListener('push', (event) => {
   const body = payload.notification?.body || data.body || 'New message on VIBE';
   const targetUrl = data.url || (convId ? `/?chat=${encodeURIComponent(convId)}` : '/');
 
-  const options = {
-    body,
-    icon: '/pwa-192x192.png',
-    badge: '/pwa-192x192.png',
-    vibrate: [120, 60, 120],
-    tag,
-    renotify: true,
-    data: {
-      ...data,
-      conversationId: convId,
-      url: targetUrl,
-    },
-  };
-  event.waitUntil(self.registration.showNotification(title, options));
+  event.waitUntil(
+    clients.matchAll({ type: 'window', includeUncontrolled: true }).then((windowClients) => {
+      // If any VIBE window is currently visible & focused, the live Firestore listener handles alerts without double-notifying
+      const hasFocusedVisibleWindow = windowClients.some(
+        (client) => client.visibilityState === 'visible' && client.focused === true
+      );
+      if (hasFocusedVisibleWindow) {
+        return undefined;
+      }
+
+      const options = {
+        body,
+        icon: '/pwa-192x192.png',
+        badge: '/pwa-192x192.png',
+        vibrate: [120, 60, 120],
+        tag,
+        renotify: true,
+        requireInteraction: data.type === 'call',
+        data: {
+          ...data,
+          conversationId: convId,
+          url: targetUrl,
+        },
+      };
+      return self.registration.showNotification(title, options);
+    })
+  );
 });
 
 self.addEventListener('notificationclick', (event) => {

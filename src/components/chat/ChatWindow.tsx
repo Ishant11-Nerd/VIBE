@@ -65,9 +65,13 @@ import {
   openExternalLink,
   splitTextWithLinks,
 } from '../../lib/links';
-import { getMessageDeliveryState } from '../../lib/messagingUtils';
+import {
+  formatReplyPreviewText,
+  getMessageDeliveryState,
+} from '../../lib/messagingUtils';
 import { isNativeAndroidApp } from '../../lib/nativeAuth';
 import {
+  getQuickReactionCategory,
   QUICK_REACTION_CATEGORIES,
   QuickReactionCategoryId,
 } from '../../lib/quickReactions';
@@ -249,6 +253,7 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
     missingProfileUids,
     ensureProfilesLoaded,
     presenceNow,
+    isNetworkOnline,
     colorMode,
     setActiveThemeOverride,
     notify,
@@ -291,9 +296,15 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
   const [isBlockedByOther, setIsBlockedByOther] = useState(false);
   const [confirmUnblockOpen, setConfirmUnblockOpen] = useState(false);
   const [unblocking, setUnblocking] = useState(false);
-  const [isPageVisible, setIsPageVisible] = useState<boolean>(() =>
-    typeof document === 'undefined' ? true : document.visibilityState === 'visible'
-  );
+  const [isPageVisible, setIsPageVisible] = useState<boolean>(() => {
+    if (typeof document === 'undefined') return true;
+    return (
+      document.visibilityState === 'visible' &&
+      (isNativeAndroidApp() ||
+        typeof document.hasFocus !== 'function' ||
+        document.hasFocus())
+    );
+  });
   const { viewportHeight } = useMobileViewport();
 
   // Voice recording state (iOS Safari MP4/AAC + Android WebM/Opus compatible)
@@ -399,20 +410,28 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
     return unsub;
   }, [conversation.type, otherUid, profile?.uid]);
 
-  // Track foreground visibility so backgrounded tabs/windows never prematurely mark messages read
+  // Track active focus & foreground visibility so backgrounded OR unfocused windows never prematurely mark messages read
   useEffect(() => {
-    const syncVis = () => setIsPageVisible(document.visibilityState === 'visible');
+    const checkWindowActive = () =>
+      document.visibilityState === 'visible' &&
+      (isNativeAndroidApp() ||
+        typeof document.hasFocus !== 'function' ||
+        document.hasFocus());
+    const syncVis = () => setIsPageVisible(checkWindowActive());
     const onNativeLife = (ev: Event) => {
       const state = (ev as CustomEvent<string>).detail;
-      if (state === 'active') setIsPageVisible(true);
+      if (state === 'active') setIsPageVisible(checkWindowActive());
       else if (state === 'background') setIsPageVisible(false);
     };
+    syncVis();
     document.addEventListener('visibilitychange', syncVis);
     window.addEventListener('focus', syncVis);
+    window.addEventListener('blur', syncVis);
     window.addEventListener('vibe-app-lifecycle', onNativeLife as EventListener);
     return () => {
       document.removeEventListener('visibilitychange', syncVis);
       window.removeEventListener('focus', syncVis);
+      window.removeEventListener('blur', syncVis);
       window.removeEventListener('vibe-app-lifecycle', onNativeLife as EventListener);
     };
   }, []);
@@ -472,6 +491,7 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
           return {
             id: d.id,
             ...data,
+            _pendingWrite: d.metadata.hasPendingWrites,
           };
         });
         setLiveMessages(docs);
@@ -521,15 +541,19 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
     clearedUnreadConvRef.current = null;
   }, [conversation.id]);
 
-  // Mark conversation read + update granular delivered/read receipts (visibility-aware & >40 safe)
+  // Mark conversation read + update granular delivered/read receipts (focus-aware, commit-verified & reconnect-safe)
   const myMemberUnread = membersMap[profile?.uid || '']?.unreadCount || 0;
   useEffect(() => {
-    if (!profile) return;
+    if (!profile || !isNetworkOnline) return;
+    let cancelled = false;
 
     if (isPageVisible) {
       if (clearedUnreadConvRef.current !== conversation.id || myMemberUnread > 0) {
-        clearedUnreadConvRef.current = conversation.id;
-        void markConversationRead(conversation.id, profile.uid);
+        void markConversationRead(conversation.id, profile.uid).then((ok) => {
+          if (!cancelled && ok) {
+            clearedUnreadConvRef.current = conversation.id;
+          }
+        });
       }
       if (liveMessages.length > 0 && !isChatBlocked) {
         void markMessagesReadByUser(
@@ -549,7 +573,7 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
         );
       }
     } else if (liveMessages.length > 0 && !isChatBlocked) {
-      // Backgrounded in memory: record delivery only, never read receipts or clearing unreadCount
+      // Backgrounded or unfocused: record delivery only, never read receipts or clearing unreadCount
       void markMessagesReadByUser(conversation.id, liveMessages, profile.uid, false, {
         markRead: false,
         excludeDeliveredIds: ackedDeliveredIdsRef.current,
@@ -558,12 +582,17 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
         },
       });
     }
+
+    return () => {
+      cancelled = true;
+    };
   }, [
     conversation.id,
     liveMessages,
     profile?.uid,
     profile?.showReadReceipts,
     isPageVisible,
+    isNetworkOnline,
     myMemberUnread,
     isChatBlocked,
   ]);
@@ -940,7 +969,7 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
             ? {
                 messageId: replyTo.id,
                 senderName: replyTo.senderName,
-                text: replyTo.text || replyTo.type,
+                text: formatReplyPreviewText(replyTo.text, replyTo.type),
                 type: replyTo.type,
               }
             : null,
@@ -1043,7 +1072,10 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
     }
   };
 
-  const handleSendQuickReaction = async (reactionText: string) => {
+  const handleSendQuickReaction = async (
+    reactionText: string,
+    categoryId: QuickReactionCategoryId = activeReactionCat
+  ) => {
     if (!profile || !reactionText.trim()) return;
     if (isChatBlocked) {
       notify('Messaging is disabled in a blocked chat.', 'error');
@@ -1062,6 +1094,7 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
         senderName: profile.displayName,
         type: 'text',
         text: reactionText,
+        reactionCategory: categoryId,
       });
       scrollToBottom(true);
     } catch {
@@ -1261,6 +1294,7 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
         mediaMime: forwardingMsg.mediaMime,
         mediaDuration: forwardingMsg.mediaDuration,
         forwarded: true,
+        reactionCategory: forwardingMsg.reactionCategory || null,
       });
       setForwardingMsg(null);
       notify('Message forwarded', 'success');
@@ -1707,14 +1741,21 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
                   </span>
                 )}
 
+                {(() => {
+                  const quickReaction =
+                    !msg.deleted && msg.type === 'text'
+                      ? getQuickReactionCategory(msg.reactionCategory)
+                      : null;
+
+                  return (
                 <div
                   className={`relative max-w-[85%] sm:max-w-[70%] flex items-end gap-1.5 ${
                     isMine ? 'flex-row-reverse' : 'flex-row'
-                  }`}
+                  } ${quickReaction ? 'mt-2 mr-1.5' : ''}`}
                 >
                   <div
                     onClick={() => !msg.deleted && setSelectedActionMsg(msg)}
-                    className={`rounded-2xl px-3.5 py-2.5 shadow-xs active:scale-[0.985] transition cursor-pointer ${
+                    className={`relative min-w-0 max-w-full rounded-2xl px-3.5 py-2.5 shadow-xs active:scale-[0.985] transition cursor-pointer ${
                       isMine ? 'rounded-br-md' : 'rounded-bl-md'
                     } ${msg.type === 'love' ? 'ring-1 ring-rose-300/60' : ''} ${
                       msg._optimistic ? 'opacity-70' : ''
@@ -1734,8 +1775,28 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
                           : isMine
                             ? 'var(--vibe-bubble-me-text)'
                             : 'var(--vibe-bubble-them-text)',
+                      ...(quickReaction
+                        ? {
+                            border: `1.5px solid ${quickReaction.borderColor}`,
+                            boxShadow: `0 0 0 2px ${quickReaction.haloColor}`,
+                            backgroundImage: `linear-gradient(135deg, ${quickReaction.tintColor}, ${quickReaction.tintColor})`,
+                          }
+                        : undefined),
                     }}
                   >
+                    {quickReaction && (
+                      <span
+                        aria-label={`${quickReaction.label} quick reaction`}
+                        title={`${quickReaction.label} quick reaction`}
+                        className="pointer-events-none select-none absolute -top-2.5 -right-2.5 z-10 w-6 h-6 rounded-full flex items-center justify-center text-[12px] leading-none shadow-xs -rotate-12"
+                        style={{
+                          backgroundColor: 'var(--vibe-surface)',
+                          border: `1.5px solid ${quickReaction.borderColor}`,
+                        }}
+                      >
+                        {quickReaction.emoji}
+                      </span>
+                    )}
                     {msg.forwarded && !msg.deleted && (
                       <div className="flex items-center gap-1 text-[10px] opacity-75 mb-1 italic">
                         <Forward className="w-3 h-3" />
@@ -1745,14 +1806,16 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
 
                     {msg.replyTo && !msg.deleted && (
                       <div
-                        className="mb-2 px-2.5 py-1.5 rounded-xl border-l-2 vibe-msg-reply"
+                        className="mb-2 px-2.5 py-1.5 rounded-xl border-l-2 vibe-msg-reply min-w-0 max-w-full overflow-hidden"
                         style={{
                           backgroundColor: 'var(--vibe-reply-bg)',
                           borderLeftColor: 'var(--vibe-reply-border)',
                         }}
                       >
                         <p className="font-semibold opacity-95 truncate">{msg.replyTo.senderName}</p>
-                        <p className="opacity-80 truncate">{msg.replyTo.text}</p>
+                        <p className="opacity-80 whitespace-pre-line break-words [overflow-wrap:anywhere] line-clamp-3">
+                          {formatReplyPreviewText(msg.replyTo.text, msg.replyTo.type)}
+                        </p>
                       </div>
                     )}
 
@@ -1849,6 +1912,8 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
                     </div>
                   </div>
                 </div>
+                  );
+                })()}
 
                 {/* Reaction chips */}
                 {reactionEntries.length > 0 && (
@@ -1996,13 +2061,20 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
       >
         {/* Reply / Edit Banner */}
         {(replyTo || editingMsg) && (
-          <div className="mb-2 px-3 py-2 rounded-2xl bg-[var(--vibe-surface-elevated)] flex items-center justify-between gap-2 text-xs">
-            <div className="min-w-0">
-              <p className="font-semibold" style={{ color: 'var(--vibe-accent)' }}>
+          <div className="mb-2 px-3 py-2 rounded-2xl bg-[var(--vibe-surface-elevated)] flex items-center justify-between gap-2 text-xs min-w-0 overflow-hidden">
+            <div
+              className="min-w-0 flex-1 border-l-2 pl-2.5 py-0.5 overflow-hidden"
+              style={{
+                borderLeftColor: editingMsg ? 'var(--vibe-accent)' : 'var(--vibe-reply-border)',
+              }}
+            >
+              <p className="font-semibold truncate" style={{ color: 'var(--vibe-accent)' }}>
                 {editingMsg ? 'Editing message' : `Replying to ${replyTo?.senderName}`}
               </p>
-              <p className="text-[var(--vibe-text-muted)] truncate">
-                {editingMsg ? editingMsg.text : replyTo?.text || replyTo?.type}
+              <p className="text-[var(--vibe-text-muted)] whitespace-pre-line break-words [overflow-wrap:anywhere] line-clamp-2">
+                {editingMsg
+                  ? formatReplyPreviewText(editingMsg.text, editingMsg.type)
+                  : formatReplyPreviewText(replyTo?.text, replyTo?.type)}
               </p>
             </div>
             <button
@@ -2011,7 +2083,7 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
                 setEditingMsg(null);
                 if (editingMsg) setDraft('');
               }}
-              className="min-w-[36px] min-h-[36px] rounded-xl hover:bg-[var(--vibe-surface)] flex items-center justify-center cursor-pointer"
+              className="shrink-0 min-w-[36px] min-h-[36px] rounded-xl hover:bg-[var(--vibe-surface)] flex items-center justify-center cursor-pointer"
             >
               <X className="w-4 h-4" />
             </button>
@@ -2357,7 +2429,7 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
                             key={text}
                             type="button"
                             disabled={sendingQuickText !== null}
-                            onClick={() => void handleSendQuickReaction(text)}
+                            onClick={() => void handleSendQuickReaction(text, selectedCategory.id)}
                             className="min-h-[44px] px-3 py-2 rounded-xl border border-[var(--vibe-border)] bg-[var(--vibe-app-bg)] hover:bg-[var(--vibe-surface-elevated)] hover:border-[var(--vibe-accent)]/60 active:scale-[0.98] text-left text-xs font-semibold text-[var(--vibe-text)] transition cursor-pointer disabled:opacity-50"
                           >
                             {text}

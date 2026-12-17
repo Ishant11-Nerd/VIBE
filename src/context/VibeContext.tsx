@@ -19,10 +19,16 @@ import {
   resolveTypography,
   ThemePalette,
 } from '../lib/themes';
+import { isCallSessionFresh } from '../lib/callUtils';
 import { getServerNowMs, resetServerClockOffset, setServerClockOffsetMs } from '../lib/dateUtils';
-import { syncWebPushToken } from '../lib/fcm';
+import { subscribeForegroundWebPush, syncDevicePushToken } from '../lib/fcm';
 import { playNotificationChime, triggerHaptic } from '../lib/media';
 import { shouldTriggerConversationAlert } from '../lib/messagingUtils';
+import {
+  isNativeAndroidApp,
+  setAndroidActiveConversation,
+  setAndroidPushAuthCredentials,
+} from '../lib/nativeAuth';
 import {
   dismissIncomingCallAlert,
   getNotificationStatus,
@@ -37,6 +43,7 @@ import {
   parseDirectPeerUidFromConvId,
   sendPresenceKeepalive,
   syncLegacyBlockedDocs,
+  unregisterUserDeviceToken,
   updatePresence,
   updatePrivateSettings,
 } from '../lib/vibeService';
@@ -331,6 +338,9 @@ export const VibeProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const lastConvTimestampRef = useRef<Record<string, number>>({});
   const lastNotifiedConvKeyRef = useRef<Record<string, string>>({});
   const lastAckedConvKeyRef = useRef<Record<string, string>>({});
+  const inFlightDeliveryAckRef = useRef<Set<string>>(new Set());
+  const conversationsRef = useRef<Conversation[]>([]);
+  conversationsRef.current = conversations;
   const seenStatusIdsRef = useRef<Set<string> | null>(null);
   const seenRequestIdsRef = useRef<Set<string> | null>(null);
   const presenceTokenRef = useRef<string | null>(null);
@@ -339,6 +349,7 @@ export const VibeProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const healedUidRef = useRef<string | null>(null);
   const syncedLegacyBlocksUidRef = useRef<string | null>(null);
   const fcmSyncedUidRef = useRef<string | null>(null);
+  const prevNotificationsEnabledRef = useRef<boolean | undefined>(undefined);
 
   const notify = useCallback((message: string, tone: ToastItem['tone'] = 'info') => {
     const id = `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
@@ -487,12 +498,14 @@ export const VibeProvider: React.FC<{ children: React.ReactNode }> = ({ children
     lastConvTimestampRef.current = {};
     lastNotifiedConvKeyRef.current = {};
     lastAckedConvKeyRef.current = {};
+    inFlightDeliveryAckRef.current.clear();
     seenStatusIdsRef.current = null;
     seenRequestIdsRef.current = null;
     presenceTokenRef.current = null;
     healedUidRef.current = null;
     syncedLegacyBlocksUidRef.current = null;
     fcmSyncedUidRef.current = null;
+    prevNotificationsEnabledRef.current = undefined;
     resetServerClockOffset();
     if (lastAlertedCallIdRef.current) {
       dismissIncomingCallAlert(lastAlertedCallIdRef.current);
@@ -666,17 +679,77 @@ export const VibeProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return () => window.clearInterval(timer);
   }, []);
 
-  // Optional Web Push FCM token registration when configured & permission granted
+  // Keep Android background FCM handler aware of the active chat screen so open chats aren't double-notified
+  useEffect(() => {
+    setAndroidActiveConversation(activeConversationId || '');
+  }, [activeConversationId]);
+
+  // Register & refresh multi-device push tokens (Android FCM + Web/PWA VAPID) and clean up when disabled
   useEffect(() => {
     if (!uid || !profile) return;
-    if (settings?.notificationsEnabled === false) return;
-    if (getNotificationStatus() !== 'granted') return;
-    if (fcmSyncedUidRef.current === uid) return;
-    fcmSyncedUidRef.current = uid;
-    void syncWebPushToken(uid);
+
+    const notificationsAllowed = settings?.notificationsEnabled !== false;
+    const prevAllowed = prevNotificationsEnabledRef.current;
+    prevNotificationsEnabledRef.current = notificationsAllowed;
+
+    if (!notificationsAllowed) {
+      if (prevAllowed === true || fcmSyncedUidRef.current === uid) {
+        fcmSyncedUidRef.current = null;
+        void unregisterUserDeviceToken(uid);
+      }
+      return;
+    }
+
+    const attemptSync = (explicitAndroidToken?: string) => {
+      if (settingsRef.current?.notificationsEnabled === false) return;
+      if (!isNativeAndroidApp() && getNotificationStatus() !== 'granted') return;
+      void syncDevicePushToken(uid, explicitAndroidToken).then((tok) => {
+        if (tok) {
+          fcmSyncedUidRef.current = uid;
+        }
+      });
+    };
+
+    attemptSync();
+
+    const onPermEvent = (ev: Event) => {
+      const status = (ev as CustomEvent<string>).detail;
+      if (status === 'granted') {
+        attemptSync();
+      }
+    };
+    const onFcmTokenEvent = (ev: Event) => {
+      const token = (ev as CustomEvent<string>).detail;
+      if (typeof token === 'string' && token.trim()) {
+        attemptSync(token.trim());
+      } else {
+        attemptSync();
+      }
+    };
+    const onFocusSync = () => {
+      if (fcmSyncedUidRef.current !== uid) {
+        attemptSync();
+      }
+    };
+
+    window.addEventListener('vibe-notif-perm', onPermEvent as EventListener);
+    window.addEventListener('vibe-fcm-token', onFcmTokenEvent as EventListener);
+    window.addEventListener('focus', onFocusSync);
+
+    let unsubFg = () => {};
+    void subscribeForegroundWebPush(uid).then((fn) => {
+      unsubFg = fn;
+    });
+
+    return () => {
+      window.removeEventListener('vibe-notif-perm', onPermEvent as EventListener);
+      window.removeEventListener('vibe-fcm-token', onFcmTokenEvent as EventListener);
+      window.removeEventListener('focus', onFocusSync);
+      unsubFg();
+    };
   }, [uid, !!profile, settings?.notificationsEnabled]);
 
-  // Keep fresh Firebase ID token cached for keepalive & native Android onStop offline sync
+  // Keep fresh Firebase ID token + refresh credentials cached for native Android offline sync & background delivery ack
   useEffect(() => {
     const bridge = (
       window as unknown as {
@@ -696,6 +769,7 @@ export const VibeProvider: React.FC<{ children: React.ReactNode }> = ({ children
       presenceTokenRef.current = null;
       try {
         bridge?.clearPresenceCredentials?.();
+        setAndroidPushAuthCredentials('', '');
       } catch {
         // Ignore bridge cleanup error
       }
@@ -714,6 +788,10 @@ export const VibeProvider: React.FC<{ children: React.ReactNode }> = ({ children
           uid,
           token
         );
+        setAndroidPushAuthCredentials(
+          firebaseProjectConfig.apiKey || '',
+          firebaseUser.refreshToken || ''
+        );
       } catch (err) {
         if (cancelled) return;
         if (isSessionRevocationError(err)) {
@@ -721,6 +799,7 @@ export const VibeProvider: React.FC<{ children: React.ReactNode }> = ({ children
           presenceTokenRef.current = null;
           try {
             bridge?.clearPresenceCredentials?.();
+            setAndroidPushAuthCredentials('', '');
           } catch {
             // ignore
           }
@@ -742,6 +821,30 @@ export const VibeProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (!uid || !profile) return;
     let reconnectTimer: number | null = null;
 
+    const handleReconnectSync = () => {
+      lastAckedConvKeyRef.current = {};
+      const blockedSet = new Set(blockedIdsRef.current);
+      const pendingConvs = conversationsRef.current
+        .filter((c) => c.type !== 'self' && c.lastMessageSenderId && c.lastMessageSenderId !== uid)
+        .filter((c) => {
+          if (c.type !== 'direct') return true;
+          const peerUid =
+            c.memberIds.find((m) => m !== uid) || parseDirectPeerUidFromConvId(c.id, uid);
+          return !peerUid || !blockedSet.has(peerUid);
+        })
+        .slice(0, 15);
+      for (const c of pendingConvs) {
+        if (!inFlightDeliveryAckRef.current.has(c.id)) {
+          inFlightDeliveryAckRef.current.add(c.id);
+          void acknowledgeConversationDelivery(c.id, uid)
+            .catch(() => false)
+            .finally(() => {
+              inFlightDeliveryAckRef.current.delete(c.id);
+            });
+        }
+      }
+    };
+
     const markOnline = () => {
       if (document.visibilityState === 'visible' && navigator.onLine) {
         void updatePresence(uid, true);
@@ -753,6 +856,11 @@ export const VibeProvider: React.FC<{ children: React.ReactNode }> = ({ children
           }
         }, 450);
       }
+    };
+
+    const handleNetworkOnline = () => {
+      markOnline();
+      handleReconnectSync();
     };
 
     const markOfflineInstant = () => {
@@ -798,7 +906,7 @@ export const VibeProvider: React.FC<{ children: React.ReactNode }> = ({ children
     window.addEventListener('pagehide', markOfflineInstant);
     window.addEventListener('beforeunload', markOfflineInstant);
     window.addEventListener('offline', markOfflineInstant);
-    window.addEventListener('online', markOnline);
+    window.addEventListener('online', handleNetworkOnline);
     window.addEventListener('pageshow', markOnline);
     window.addEventListener('focus', markOnline);
     window.addEventListener('vibe-app-lifecycle', handleNativeLifecycle as EventListener);
@@ -811,7 +919,7 @@ export const VibeProvider: React.FC<{ children: React.ReactNode }> = ({ children
       window.removeEventListener('pagehide', markOfflineInstant);
       window.removeEventListener('beforeunload', markOfflineInstant);
       window.removeEventListener('offline', markOfflineInstant);
-      window.removeEventListener('online', markOnline);
+      window.removeEventListener('online', handleNetworkOnline);
       window.removeEventListener('pageshow', markOnline);
       window.removeEventListener('focus', markOnline);
       window.removeEventListener('vibe-app-lifecycle', handleNativeLifecycle as EventListener);
@@ -927,8 +1035,13 @@ export const VibeProvider: React.FC<{ children: React.ReactNode }> = ({ children
           const msgMs = conv.lastMessageAt?.toMillis?.() || 0;
           const prevMs = lastConvTimestampRef.current[conv.id];
           const memberState = memberStatesRef.current[conv.id];
+          const isWindowFocused =
+            isNativeAndroidApp() ||
+            typeof document.hasFocus !== 'function' ||
+            document.hasFocus();
           const isViewingThisChat =
             document.visibilityState === 'visible' &&
+            isWindowFocused &&
             activeConversationIdRef.current === conv.id;
 
           const decision = shouldTriggerConversationAlert({
@@ -946,11 +1059,20 @@ export const VibeProvider: React.FC<{ children: React.ReactNode }> = ({ children
           if (
             decision.shouldAckDelivery &&
             !isViewingThisChat &&
-            !snap.metadata.hasPendingWrites &&
-            lastAckedConvKeyRef.current[conv.id] !== decision.dedupeKey
+            !d.metadata.hasPendingWrites &&
+            lastAckedConvKeyRef.current[conv.id] !== decision.dedupeKey &&
+            !inFlightDeliveryAckRef.current.has(conv.id)
           ) {
-            lastAckedConvKeyRef.current[conv.id] = decision.dedupeKey;
-            void acknowledgeConversationDelivery(conv.id, uid);
+            inFlightDeliveryAckRef.current.add(conv.id);
+            void acknowledgeConversationDelivery(conv.id, uid)
+              .then((ok) => {
+                if (ok) {
+                  lastAckedConvKeyRef.current[conv.id] = decision.dedupeKey;
+                }
+              })
+              .finally(() => {
+                inFlightDeliveryAckRef.current.delete(conv.id);
+              });
           }
 
           if (decision.shouldAlertSound) {
@@ -1301,15 +1423,15 @@ export const VibeProvider: React.FC<{ children: React.ReactNode }> = ({ children
       (snap) => {
         const s = settingsRef.current;
         const blockedSet = new Set(blockedIdsRef.current);
-        const nowMs = Date.now();
+        const nowMs = getServerNowMs();
         const allowedCalls = snap.docs
           .map((d) => ({ id: d.id, ...(d.data() as Omit<CallSession, 'id'>) }))
           .filter((c) => {
             if (c.kind !== 'voice') return false;
             if (blockedSet.has(c.callerId)) return false;
             const createdMs = c.createdAt?.toMillis?.() || 0;
-            // Ignore orphaned ringing sessions older than 75 seconds
-            return !createdMs || nowMs - createdMs <= 75_000;
+            // Ignore orphaned ringing sessions older than 75 seconds (clock-skew adjusted)
+            return isCallSessionFresh(createdMs, nowMs, 75_000);
           });
 
         if (allowedCalls.length === 0) {
@@ -1375,15 +1497,33 @@ export const VibeProvider: React.FC<{ children: React.ReactNode }> = ({ children
     };
   }, [authReady, uid, !!profile, ensureProfilesLoaded, notify]);
 
-  // Dismiss active incoming call banner/ring immediately if caller gets blocked
+  // Dismiss active incoming call banner/ring immediately if caller gets blocked or call expires
   useEffect(() => {
-    if (incomingCall && blockedIds.includes(incomingCall.callerId)) {
+    if (!incomingCall) return;
+    if (blockedIds.includes(incomingCall.callerId)) {
       dismissIncomingCallAlert(incomingCall.id);
       if (lastAlertedCallIdRef.current === incomingCall.id) {
         lastAlertedCallIdRef.current = null;
       }
       setIncomingCall(null);
+      return;
     }
+
+    const createdMs = incomingCall.createdAt?.toMillis?.() || 0;
+    if (!createdMs) return;
+    const remainingMs = Math.max(1000, createdMs + 75_000 - getServerNowMs());
+    const timer = window.setTimeout(() => {
+      setIncomingCall((prev) => {
+        if (!prev || prev.id !== incomingCall.id) return prev;
+        dismissIncomingCallAlert(prev.id);
+        if (lastAlertedCallIdRef.current === prev.id) {
+          lastAlertedCallIdRef.current = null;
+        }
+        return null;
+      });
+    }, remainingMs);
+
+    return () => window.clearTimeout(timer);
   }, [incomingCall, blockedIds]);
 
   const logout = useCallback(async () => {
@@ -1394,10 +1534,13 @@ export const VibeProvider: React.FC<{ children: React.ReactNode }> = ({ children
     ).VibeAndroidBridge;
     try {
       bridge?.clearPresenceCredentials?.();
+      setAndroidActiveConversation('');
+      setAndroidPushAuthCredentials('', '');
     } catch {
       // Ignore bridge errors
     }
     if (uid) {
+      await unregisterUserDeviceToken(uid).catch(() => {});
       sendPresenceKeepalive(uid, false, presenceTokenRef.current);
       try {
         await updatePresence(uid, false);

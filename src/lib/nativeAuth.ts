@@ -53,6 +53,8 @@ interface VibeAndroidBridgeApi {
   setCallKeepScreenOn?: (keepOn: boolean) => void;
   getCallMediaPermissionStatus?: () => string;
   requestCallMediaPermissions?: () => void;
+  hasMicrophoneHardware?: () => boolean;
+  setCallForegroundService?: (active: boolean, peerName: string) => void;
   openAppSettings?: () => void;
   setPresenceCredentials?: (
     projectId: string,
@@ -61,6 +63,9 @@ interface VibeAndroidBridgeApi {
     idToken: string
   ) => void;
   clearPresenceCredentials?: () => void;
+  getFcmToken?: () => string;
+  setActiveConversationForPush?: (conversationId: string) => void;
+  setPushAuthCredentials?: (apiKey: string, refreshToken: string) => void;
   // Native App Update & Package Installer Bridge
   getInstalledAppInfo?: () => string;
   canRequestPackageInstalls?: () => boolean;
@@ -172,37 +177,101 @@ export function openAndroidAppSettings(): boolean {
   }
 }
 
-export async function ensureAndroidCallMediaPermissions(): Promise<boolean> {
-  if (typeof window === 'undefined') return true;
+export function getNativeAndroidFcmToken(): string {
+  if (typeof window === 'undefined') return '';
+  try {
+    return window.VibeAndroidBridge?.getFcmToken?.()?.trim() || '';
+  } catch {
+    return '';
+  }
+}
+
+export function setAndroidActiveConversation(conversationId: string): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.VibeAndroidBridge?.setActiveConversationForPush?.(conversationId || '');
+  } catch {
+    // ignore
+  }
+}
+
+export function setAndroidPushAuthCredentials(apiKey: string, refreshToken: string): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.VibeAndroidBridge?.setPushAuthCredentials?.(apiKey || '', refreshToken || '');
+  } catch {
+    // ignore
+  }
+}
+
+export async function requestAndroidCallMicPermission(): Promise<{
+  granted: boolean;
+  permanentlyDenied: boolean;
+}> {
+  if (typeof window === 'undefined') {
+    return { granted: true, permanentlyDenied: false };
+  }
   const bridge = window.VibeAndroidBridge;
   if (!bridge?.requestCallMediaPermissions || !bridge?.getCallMediaPermissionStatus) {
-    return true;
+    return { granted: true, permanentlyDenied: false };
   }
   try {
-    if (bridge.getCallMediaPermissionStatus() === 'granted') {
-      return true;
+    const currentStatus = bridge.getCallMediaPermissionStatus();
+    if (currentStatus === 'granted') {
+      return { granted: true, permanentlyDenied: false };
     }
-    return await new Promise<boolean>((resolve) => {
+    if (currentStatus === 'permanently_denied') {
+      return { granted: false, permanentlyDenied: true };
+    }
+    return await new Promise<{ granted: boolean; permanentlyDenied: boolean }>((resolve) => {
       let settled = false;
-      const done = (granted: boolean) => {
+      const done = (status: string) => {
         if (settled) return;
         settled = true;
         window.removeEventListener('vibe-media-perm', onResult);
         window.clearTimeout(timer);
-        resolve(granted);
+        resolve({
+          granted: status === 'granted',
+          permanentlyDenied: status === 'permanently_denied',
+        });
       };
       const onResult = (ev: Event) => {
         const detail = (ev as CustomEvent<string>).detail;
-        done(detail === 'granted');
+        done(detail || bridge.getCallMediaPermissionStatus?.() || 'denied');
       };
       const timer = window.setTimeout(() => {
-        done(bridge.getCallMediaPermissionStatus?.() === 'granted');
+        done(bridge.getCallMediaPermissionStatus?.() || 'denied');
       }, 20_000);
       window.addEventListener('vibe-media-perm', onResult);
       bridge.requestCallMediaPermissions?.();
     });
   } catch {
+    return { granted: true, permanentlyDenied: false };
+  }
+}
+
+export async function ensureAndroidCallMediaPermissions(): Promise<boolean> {
+  const res = await requestAndroidCallMicPermission();
+  return res.granted;
+}
+
+export function hasAndroidMicrophoneHardware(): boolean {
+  if (typeof window === 'undefined') return true;
+  const fn = window.VibeAndroidBridge?.hasMicrophoneHardware;
+  if (!fn) return true;
+  try {
+    return Boolean(fn());
+  } catch {
     return true;
+  }
+}
+
+export function setAndroidCallForegroundService(active: boolean, peerName = ''): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.VibeAndroidBridge?.setCallForegroundService?.(active, peerName);
+  } catch {
+    // ignore
   }
 }
 

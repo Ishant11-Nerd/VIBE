@@ -292,6 +292,58 @@ test('configure-android.mjs includes notification conversationId intent & locksc
   assert.ok(scriptSrc.includes('consumePendingConversationId'));
   assert.ok(scriptSrc.includes('VISIBILITY_PUBLIC'));
   assert.ok(scriptSrc.includes('vibe-open-conversation'));
+  assert.ok(scriptSrc.includes('VibeFirebaseMessagingService'));
+  assert.ok(scriptSrc.includes('com.google.firebase:firebase-messaging'));
+  assert.ok(scriptSrc.includes('com.google.gms.google-services'));
+  assert.ok(scriptSrc.includes('acknowledgeMessageDeliveredRest'));
+});
+
+test('_pendingWrite keeps outgoing messages in sending state and prevents premature receipt acks', () => {
+  const conv: Pick<Conversation, 'type' | 'memberIds'> = {
+    type: 'direct',
+    memberIds: ['alice', 'bob'],
+  };
+  assert.equal(
+    getMessageDeliveryState(
+      { _pendingWrite: true, senderId: 'alice', deliveredTo: ['alice'], readBy: ['alice'], type: 'text', status: 'sent' },
+      conv,
+      'alice'
+    ),
+    'sending'
+  );
+  const pendingInbound = collectPendingReceiptTargets(
+    [
+      { id: 'm_pending', senderId: 'bob', status: 'sent', _pendingWrite: true, deliveredTo: ['bob'], readBy: ['bob'] },
+    ],
+    'alice',
+    { allowReadReceipts: true, markRead: true }
+  );
+  assert.deepEqual(pendingInbound, []);
+});
+
+test('Cloud Functions push backend uses named database, data-only high-priority FCM, and never mutates receipts', () => {
+  const fnSrc = fs.readFileSync('functions/src/index.ts', 'utf8');
+  assert.ok(fnSrc.includes("ai-studio-b076d984-df4b-4677-aafa-529e1d2be6a4"));
+  assert.ok(fnSrc.includes("priority: 'high'"));
+  assert.ok(fnSrc.includes('onMessageCreated'));
+  assert.ok(fnSrc.includes('onScheduledMessageDispatched'));
+  assert.ok(fnSrc.includes('onCallCreated'));
+  assert.ok(fnSrc.includes('onCallUpdated'));
+  assert.ok(fnSrc.includes('onFriendRequestCreated'));
+  // Ensure Cloud Functions never fabricates State 2 or State 3 receipts
+  assert.ok(!fnSrc.includes('FieldValue.arrayUnion'));
+});
+
+test('Windows desktop notifications and focus-gated read receipts are wired cleanly', () => {
+  const tauriSrc = fs.readFileSync('src-tauri/src/lib.rs', 'utf8');
+  assert.ok(tauriSrc.includes('send_windows_notification'));
+  assert.ok(tauriSrc.includes('NotificationExt'));
+
+  const chatWinSrc = fs.readFileSync('src/components/chat/ChatWindow.tsx', 'utf8');
+  assert.ok(chatWinSrc.includes('hasFocus()'));
+  assert.ok(chatWinSrc.includes('hasPendingWrites'));
+  assert.ok(chatWinSrc.includes('isNetworkOnline'));
 });
 
 console.log(`\nAll ${passed} tests passed!`);
+

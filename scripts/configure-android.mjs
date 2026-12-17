@@ -49,6 +49,8 @@ function patchManifest() {
     '<uses-permission android:name="android.permission.POST_NOTIFICATIONS" />',
     '<uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />',
     '<uses-permission android:name="android.permission.WAKE_LOCK" />',
+    '<uses-permission android:name="android.permission.FOREGROUND_SERVICE" />',
+    '<uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />',
     '<uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />',
     '<uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />',
     '<uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />',
@@ -163,8 +165,45 @@ function patchManifest() {
     xml = xml.replace('</activity>', `</activity>\n${aliasBlocks}`);
   }
 
+  // Register Firebase Cloud Messaging background service & default notification metadata
+  if (!xml.includes('VibeFirebaseMessagingService')) {
+    const fcmServiceBlock = `
+        <meta-data
+            android:name="com.google.firebase.messaging.default_notification_channel_id"
+            android:value="vibe_messages" />
+        <meta-data
+            android:name="com.google.firebase.messaging.default_notification_icon"
+            android:resource="@mipmap/ic_launcher" />
+        <service
+            android:name=".VibeFirebaseMessagingService"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.google.firebase.MESSAGING_EVENT" />
+            </intent-filter>
+        </service>`;
+    xml = xml.replace('</application>', `${fcmServiceBlock}\n    </application>`);
+  }
+
+  // Register microphone ForegroundService & silent background Decline BroadcastReceiver for calls
+  if (!xml.includes('VibeCallForegroundService')) {
+    const callServiceBlock = `
+        <service
+            android:name=".VibeCallForegroundService"
+            android:exported="false"
+            android:foregroundServiceType="microphone" />`;
+    xml = xml.replace('</application>', `${callServiceBlock}\n    </application>`);
+  }
+
+  if (!xml.includes('VibeCallActionReceiver')) {
+    const callReceiverBlock = `
+        <receiver
+            android:name=".VibeCallActionReceiver"
+            android:exported="false" />`;
+    xml = xml.replace('</application>', `${callReceiverBlock}\n    </application>`);
+  }
+
   fs.writeFileSync(manifestPath, xml, 'utf8');
-  console.log('✓ Patched AndroidManifest.xml permissions, call intents, predictive back & 15 Chevron launcher aliases');
+  console.log('✓ Patched AndroidManifest.xml permissions, call intents, FCM service, predictive back & 15 Chevron launcher aliases');
 }
 
 // 2. Patch MainActivity.java with:
@@ -203,6 +242,7 @@ import android.graphics.BitmapFactory;
 import android.graphics.Color;
 import android.media.AudioAttributes;
 import android.media.AudioDeviceInfo;
+import android.media.AudioFocusRequest;
 import android.media.AudioManager;
 import android.media.RingtoneManager;
 import android.net.Uri;
@@ -225,6 +265,7 @@ import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
 import com.getcapacitor.BridgeActivity;
+import com.google.firebase.messaging.FirebaseMessaging;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
@@ -251,18 +292,31 @@ public class MainActivity extends BridgeActivity {
     private static final int REQ_POST_NOTIFICATIONS = 9001;
     private static final int REQ_INSTALL_APK = 9002;
     private static final int REQ_CALL_MEDIA = 9003;
-    private static final int CALL_NOTIFICATION_ID = 77001;
+    static final int CALL_NOTIFICATION_ID = 77001;
     private static final String TRUSTED_RELEASE_PREFIX = "https://github.com/Ishant11-Nerd/VIBE/releases/download/";
-    private static final String PREFS_NAME = "vibe_android_prefs";
+    static final String PREFS_NAME = "vibe_android_prefs";
     private static final String KEY_NOTIF_ASKED = "notif_permission_asked";
+    private static final String KEY_MIC_ASKED = "mic_permission_asked";
     private static final String KEY_ACTIVE_LOGO = "active_chevron_logo_id";
+    static final String KEY_FCM_TOKEN = "vibe_fcm_token";
+    static final String KEY_PRESENCE_PROJECT_ID = "presence_project_id";
+    static final String KEY_PRESENCE_DATABASE_ID = "presence_database_id";
+    static final String KEY_PRESENCE_UID = "presence_uid";
+    static final String KEY_PRESENCE_ID_TOKEN = "presence_id_token";
+    static final String KEY_FIREBASE_API_KEY = "firebase_api_key";
+    static final String KEY_FIREBASE_REFRESH_TOKEN = "firebase_refresh_token";
     private static final String DEFAULT_LOGO_ID = "chevron-neon";
-    private static final String CHANNEL_MESSAGES = "vibe_messages";
-    private static final String CHANNEL_UPDATES = "vibe_updates";
-    private static final String CHANNEL_CALLS = "vibe_calls";
-    private static final String EXTRA_CALL_ID = "vibe_call_id";
-    private static final String EXTRA_CALL_ACTION = "vibe_call_action";
-    private static final String EXTRA_CONVERSATION_ID = "vibe_conversation_id";
+    static final String CHANNEL_MESSAGES = "vibe_messages";
+    static final String CHANNEL_UPDATES = "vibe_updates";
+    static final String CHANNEL_CALLS = "vibe_calls";
+    static final String EXTRA_CALL_ID = "vibe_call_id";
+    static final String EXTRA_CALL_ACTION = "vibe_call_action";
+    static final String EXTRA_CONVERSATION_ID = "vibe_conversation_id";
+
+    static volatile boolean isAppInForeground = false;
+    static volatile String activeConversationId = "";
+    private static volatile MainActivity activeInstance = null;
+    private static final AtomicInteger backgroundNotifIdSeq = new AtomicInteger(30000);
 
     private static final Map<String, String> LAUNCHER_ALIASES = new LinkedHashMap<>();
     static {
@@ -298,6 +352,8 @@ ${aliasMapInit}
     private volatile String presenceDatabaseId = null;
     private volatile String presenceUid = null;
     private volatile String presenceIdToken = null;
+    private volatile AudioFocusRequest activeCallAudioFocusRequest = null;
+    private final AudioManager.OnAudioFocusChangeListener callFocusChangeListener = focusChange -> {};
 
     private OnBackPressedCallback vibeBackCallback;
 
@@ -347,11 +403,23 @@ ${aliasMapInit}
 
         @JavascriptInterface
         public String getCallMediaPermissionStatus() {
-            boolean audioGranted = ContextCompat.checkSelfPermission(
-                MainActivity.this,
-                Manifest.permission.RECORD_AUDIO
-            ) == PackageManager.PERMISSION_GRANTED;
-            return audioGranted ? "granted" : "denied";
+            return resolveCallMediaPermissionStatus();
+        }
+
+        @JavascriptInterface
+        public boolean hasMicrophoneHardware() {
+            PackageManager pm = getApplicationContext().getPackageManager();
+            if (pm.hasSystemFeature(PackageManager.FEATURE_MICROPHONE)) {
+                return true;
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                AudioManager am = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+                if (am != null) {
+                    AudioDeviceInfo[] inputs = am.getDevices(AudioManager.GET_DEVICES_INPUTS);
+                    return inputs != null && inputs.length > 0;
+                }
+            }
+            return false;
         }
 
         @JavascriptInterface
@@ -364,11 +432,45 @@ ${aliasMapInit}
                     dispatchMediaPermissionEvent("granted");
                     return;
                 }
+                getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+                    .edit()
+                    .putBoolean(KEY_MIC_ASKED, true)
+                    .apply();
                 ActivityCompat.requestPermissions(
                     MainActivity.this,
                     new String[] { Manifest.permission.RECORD_AUDIO },
                     REQ_CALL_MEDIA
                 );
+            });
+        }
+
+        @JavascriptInterface
+        public void setCallForegroundService(final boolean active, final String peerName) {
+            runOnUiThread(() -> {
+                try {
+                    Intent svcIntent = new Intent(MainActivity.this, VibeCallForegroundService.class);
+                    if (active) {
+                        if (ContextCompat.checkSelfPermission(
+                                MainActivity.this,
+                                Manifest.permission.RECORD_AUDIO
+                            ) != PackageManager.PERMISSION_GRANTED) {
+                            return;
+                        }
+                        svcIntent.putExtra(
+                            VibeCallForegroundService.EXTRA_PEER_NAME,
+                            peerName != null ? peerName.trim() : ""
+                        );
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                            ContextCompat.startForegroundService(MainActivity.this, svcIntent);
+                        } else {
+                            startService(svcIntent);
+                        }
+                    } else {
+                        stopService(svcIntent);
+                    }
+                } catch (Exception ignored) {
+                    // OS background restriction
+                }
             });
         }
 
@@ -476,13 +578,7 @@ ${aliasMapInit}
 
         @JavascriptInterface
         public void dismissIncomingCallNotification(final String callId) {
-            runOnUiThread(() -> {
-                try {
-                    NotificationManagerCompat.from(MainActivity.this).cancel(CALL_NOTIFICATION_ID);
-                } catch (Exception ignored) {
-                    // ignore
-                }
-            });
+            runOnUiThread(() -> cancelIncomingCallNotification(MainActivity.this, callId));
         }
 
         @JavascriptInterface
@@ -527,10 +623,21 @@ ${aliasMapInit}
             final String uid,
             final String idToken
         ) {
-            presenceProjectId = sanitizeField(projectId);
-            presenceDatabaseId = sanitizeField(databaseId);
-            presenceUid = sanitizeField(uid);
-            presenceIdToken = idToken != null ? idToken.trim() : null;
+            final String cleanProj = sanitizeField(projectId);
+            final String cleanDb = sanitizeField(databaseId);
+            final String cleanUid = sanitizeField(uid);
+            final String cleanTok = idToken != null ? idToken.trim() : null;
+            presenceProjectId = cleanProj;
+            presenceDatabaseId = cleanDb;
+            presenceUid = cleanUid;
+            presenceIdToken = cleanTok;
+            getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+                .edit()
+                .putString(KEY_PRESENCE_PROJECT_ID, cleanProj)
+                .putString(KEY_PRESENCE_DATABASE_ID, cleanDb)
+                .putString(KEY_PRESENCE_UID, cleanUid)
+                .putString(KEY_PRESENCE_ID_TOKEN, cleanTok)
+                .apply();
         }
 
         @JavascriptInterface
@@ -539,6 +646,41 @@ ${aliasMapInit}
             presenceDatabaseId = null;
             presenceUid = null;
             presenceIdToken = null;
+            activeConversationId = "";
+            getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+                .edit()
+                .remove(KEY_PRESENCE_PROJECT_ID)
+                .remove(KEY_PRESENCE_DATABASE_ID)
+                .remove(KEY_PRESENCE_UID)
+                .remove(KEY_PRESENCE_ID_TOKEN)
+                .remove(KEY_FIREBASE_API_KEY)
+                .remove(KEY_FIREBASE_REFRESH_TOKEN)
+                .apply();
+        }
+
+        @JavascriptInterface
+        public String getFcmToken() {
+            String tok = getSharedPreferences(PREFS_NAME, MODE_PRIVATE).getString(KEY_FCM_TOKEN, "");
+            return tok != null ? tok : "";
+        }
+
+        @JavascriptInterface
+        public void setActiveConversationForPush(final String conversationId) {
+            activeConversationId = conversationId != null ? conversationId.trim() : "";
+        }
+
+        @JavascriptInterface
+        public void setPushAuthCredentials(final String apiKey, final String refreshToken) {
+            final String cleanKey = apiKey != null ? apiKey.trim() : "";
+            final String cleanRefresh = refreshToken != null ? refreshToken.trim() : "";
+            SharedPreferences.Editor editor = getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit();
+            if (cleanKey.isEmpty() || cleanRefresh.isEmpty()) {
+                editor.remove(KEY_FIREBASE_API_KEY).remove(KEY_FIREBASE_REFRESH_TOKEN);
+            } else {
+                editor.putString(KEY_FIREBASE_API_KEY, cleanKey)
+                    .putString(KEY_FIREBASE_REFRESH_TOKEN, cleanRefresh);
+            }
+            editor.apply();
         }
 
         @JavascriptInterface
@@ -1270,11 +1412,11 @@ ${aliasMapInit}
         return NotificationManagerCompat.from(this).areNotificationsEnabled() ? "granted" : "denied";
     }
 
-    private void ensureNotificationChannels() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+    static void ensureNotificationChannels(final Context context) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || context == null) {
             return;
         }
-        NotificationManager manager = getSystemService(NotificationManager.class);
+        NotificationManager manager = context.getSystemService(NotificationManager.class);
         if (manager == null) {
             return;
         }
@@ -1321,7 +1463,189 @@ ${aliasMapInit}
         manager.createNotificationChannel(callChannel);
     }
 
-    private Bitmap fetchAvatarBitmap(final String photoUrl) {
+    private void ensureNotificationChannels() {
+        ensureNotificationChannels(this);
+    }
+
+    static boolean hasNotificationPermission(final Context context) {
+        if (context == null) return false;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            return ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED;
+        }
+        return NotificationManagerCompat.from(context).areNotificationsEnabled();
+    }
+
+    private String resolveCallMediaPermissionStatus() {
+        if (ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.RECORD_AUDIO
+            ) == PackageManager.PERMISSION_GRANTED) {
+            return "granted";
+        }
+        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+        boolean askedBefore = prefs.getBoolean(KEY_MIC_ASKED, false);
+        if (askedBefore && !ActivityCompat.shouldShowRequestPermissionRationale(
+                this,
+                Manifest.permission.RECORD_AUDIO
+            )) {
+            return "permanently_denied";
+        }
+        return "denied";
+    }
+
+    static void cancelIncomingCallNotification(final Context context) {
+        cancelIncomingCallNotification(context, null);
+    }
+
+    static void cancelIncomingCallNotification(final Context context, final String callId) {
+        if (context == null) return;
+        try {
+            NotificationManagerCompat nm = NotificationManagerCompat.from(context);
+            if (callId != null && !callId.trim().isEmpty()) {
+                nm.cancel("call_" + callId.trim(), CALL_NOTIFICATION_ID);
+            }
+            nm.cancel(CALL_NOTIFICATION_ID);
+        } catch (Exception ignored) {
+            // ignore
+        }
+    }
+
+    static void showIncomingCallNotificationFromContext(
+        final Context context,
+        final String callId,
+        final String callerName,
+        final String callKind,
+        final Bitmap avatarBitmap
+    ) {
+        if (context == null || callId == null || callId.trim().isEmpty()) return;
+        if (!"voice".equalsIgnoreCase(callKind)) return;
+        if (!hasNotificationPermission(context)) return;
+        ensureNotificationChannels(context);
+
+        final String safeCallId = callId.trim();
+        final String notifTag = "call_" + safeCallId;
+        final String safeCaller = (callerName != null && !callerName.trim().isEmpty())
+            ? callerName.trim()
+            : "VIBE Caller";
+        final String subtitle = "Incoming voice call on VIBE";
+
+        int pendingFlags = PendingIntent.FLAG_UPDATE_CURRENT;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            pendingFlags |= PendingIntent.FLAG_IMMUTABLE;
+        }
+
+        int openCode = (safeCallId + ":open").hashCode() & 0x7fffffff;
+        int acceptCode = (safeCallId + ":accept").hashCode() & 0x7fffffff;
+        int declineCode = (safeCallId + ":decline").hashCode() & 0x7fffffff;
+
+        Intent openIntent = new Intent(context, MainActivity.class);
+        openIntent.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_NEW_TASK);
+        openIntent.putExtra(EXTRA_CALL_ID, safeCallId);
+        openIntent.putExtra(EXTRA_CALL_ACTION, "open");
+        PendingIntent fullScreenIntent = PendingIntent.getActivity(context, openCode, openIntent, pendingFlags);
+
+        Intent acceptIntent = new Intent(context, MainActivity.class);
+        acceptIntent.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_NEW_TASK);
+        acceptIntent.putExtra(EXTRA_CALL_ID, safeCallId);
+        acceptIntent.putExtra(EXTRA_CALL_ACTION, "accept");
+        PendingIntent acceptPending = PendingIntent.getActivity(context, acceptCode, acceptIntent, pendingFlags);
+
+        Intent declineIntent = new Intent(context, VibeCallActionReceiver.class);
+        declineIntent.setAction("com.vibe.messaging.ACTION_DECLINE_CALL");
+        declineIntent.putExtra(EXTRA_CALL_ID, safeCallId);
+        declineIntent.putExtra(EXTRA_CALL_ACTION, "decline");
+        PendingIntent declinePending = PendingIntent.getBroadcast(context, declineCode, declineIntent, pendingFlags);
+
+        NotificationCompat.Builder builder = new NotificationCompat.Builder(context, CHANNEL_CALLS)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle(safeCaller)
+            .setContentText(subtitle)
+            .setCategory(NotificationCompat.CATEGORY_CALL)
+            .setPriority(NotificationCompat.PRIORITY_MAX)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setOngoing(true)
+            .setAutoCancel(false)
+            .setContentIntent(fullScreenIntent)
+            .setFullScreenIntent(fullScreenIntent, true)
+            .setVibrate(new long[] { 0, 500, 300, 500 })
+            .addAction(0, "Decline", declinePending)
+            .addAction(0, "Accept", acceptPending);
+
+        if (avatarBitmap != null) {
+            builder.setLargeIcon(avatarBitmap);
+        }
+
+        Notification notif = builder.build();
+        notif.flags |= Notification.FLAG_INSISTENT;
+
+        try {
+            NotificationManagerCompat.from(context).notify(notifTag, CALL_NOTIFICATION_ID, notif);
+        } catch (SecurityException ignored) {
+            // Permission revoked concurrently
+        }
+    }
+
+    static void showNotificationFromContext(
+        final Context context,
+        final String title,
+        final String body,
+        final String channelType,
+        final String conversationId,
+        final String tag
+    ) {
+        if (context == null || !hasNotificationPermission(context)) {
+            return;
+        }
+        ensureNotificationChannels(context);
+
+        final String safeTitle = (title != null && !title.trim().isEmpty()) ? title.trim() : "VIBE";
+        final String safeBody = (body != null && !body.trim().isEmpty()) ? body.trim() : "New activity on VIBE";
+        final String channelId = "update".equals(channelType) ? CHANNEL_UPDATES : CHANNEL_MESSAGES;
+        final String safeConvId = conversationId != null ? conversationId.trim() : "";
+        final String safeTag = (tag != null && !tag.trim().isEmpty())
+            ? tag.trim()
+            : (!safeConvId.isEmpty() ? "msg_" + safeConvId : "");
+
+        Intent launchIntent = new Intent(context, MainActivity.class);
+        launchIntent.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_NEW_TASK);
+        if (!safeConvId.isEmpty()) {
+            launchIntent.putExtra(EXTRA_CONVERSATION_ID, safeConvId);
+        }
+        int pendingFlags = PendingIntent.FLAG_UPDATE_CURRENT;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            pendingFlags |= PendingIntent.FLAG_IMMUTABLE;
+        }
+        final int requestCode = !safeTag.isEmpty() ? (safeTag.hashCode() & 0x7fffffff) : 1001;
+        PendingIntent contentIntent = PendingIntent.getActivity(context, requestCode, launchIntent, pendingFlags);
+
+        NotificationCompat.Builder builder = new NotificationCompat.Builder(context, channelId)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle(safeTitle)
+            .setContentText(safeBody)
+            .setStyle(new NotificationCompat.BigTextStyle().bigText(safeBody))
+            .setCategory("update".equals(channelType) ? NotificationCompat.CATEGORY_SOCIAL : NotificationCompat.CATEGORY_MESSAGE)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setDefaults(NotificationCompat.DEFAULT_ALL)
+            .setAutoCancel(true)
+            .setOnlyAlertOnce(false)
+            .setContentIntent(contentIntent);
+
+        final int notifId = !safeTag.isEmpty()
+            ? (20000 + (safeTag.hashCode() & 0x7ffff))
+            : backgroundNotifIdSeq.incrementAndGet();
+
+        try {
+            NotificationManagerCompat.from(context).notify(notifId, builder.build());
+        } catch (SecurityException ignored) {
+            // Permission revoked concurrently
+        }
+    }
+
+    static Bitmap fetchAvatarBitmapStatic(final String photoUrl) {
         if (photoUrl == null || !photoUrl.startsWith("https://")) {
             return null;
         }
@@ -1345,73 +1669,57 @@ ${aliasMapInit}
         return null;
     }
 
+    static void notifyFcmTokenRefreshed(final String token) {
+        final MainActivity instance = activeInstance;
+        if (instance == null || token == null || token.trim().isEmpty()) return;
+        instance.dispatchFcmTokenToWebView(token.trim());
+    }
+
+    private void dispatchFcmTokenToWebView(final String token) {
+        if (isFinishing() || isDestroyed() || token == null || token.trim().isEmpty()) {
+            return;
+        }
+        final String safeToken = JSONObject.quote(token.trim());
+        final String js = "window.dispatchEvent(new CustomEvent('vibe-fcm-token', { detail: " + safeToken + " }));";
+        runOnUiThread(() -> {
+            if (getBridge() != null && getBridge().getWebView() != null) {
+                getBridge().getWebView().evaluateJavascript(js, null);
+            }
+        });
+    }
+
+    private void fetchFcmTokenAsync() {
+        try {
+            FirebaseMessaging.getInstance().getToken()
+                .addOnSuccessListener(token -> {
+                    if (token != null && !token.trim().isEmpty()) {
+                        String clean = token.trim();
+                        getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+                            .edit()
+                            .putString(KEY_FCM_TOKEN, clean)
+                            .apply();
+                        dispatchFcmTokenToWebView(clean);
+                    }
+                })
+                .addOnFailureListener(e -> {
+                    // Non-fatal if Play Services or google-services.json is unavailable
+                });
+        } catch (Throwable ignored) {
+            // Non-fatal if FirebaseApp default instance is not configured
+        }
+    }
+
+    private Bitmap fetchAvatarBitmap(final String photoUrl) {
+        return fetchAvatarBitmapStatic(photoUrl);
+    }
+
     private void postIncomingCallNotification(
         final String callId,
         final String callerName,
         final String callKind,
         final Bitmap avatarBitmap
     ) {
-        if (!"granted".equals(resolveNotificationPermissionStatus())) {
-            return;
-        }
-        ensureNotificationChannels();
-
-        if (!"voice".equalsIgnoreCase(callKind)) {
-            return;
-        }
-        final String safeCaller = (callerName != null && !callerName.trim().isEmpty()) ? callerName.trim() : "VIBE Caller";
-        final String subtitle = "Incoming voice call on VIBE";
-
-        int pendingFlags = PendingIntent.FLAG_UPDATE_CURRENT;
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            pendingFlags |= PendingIntent.FLAG_IMMUTABLE;
-        }
-
-        Intent openIntent = new Intent(this, MainActivity.class);
-        openIntent.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_NEW_TASK);
-        openIntent.putExtra(EXTRA_CALL_ID, callId);
-        openIntent.putExtra(EXTRA_CALL_ACTION, "open");
-        PendingIntent fullScreenIntent = PendingIntent.getActivity(this, 7701, openIntent, pendingFlags);
-
-        Intent acceptIntent = new Intent(this, MainActivity.class);
-        acceptIntent.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_NEW_TASK);
-        acceptIntent.putExtra(EXTRA_CALL_ID, callId);
-        acceptIntent.putExtra(EXTRA_CALL_ACTION, "accept");
-        PendingIntent acceptPending = PendingIntent.getActivity(this, 7702, acceptIntent, pendingFlags);
-
-        Intent declineIntent = new Intent(this, MainActivity.class);
-        declineIntent.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_NEW_TASK);
-        declineIntent.putExtra(EXTRA_CALL_ID, callId);
-        declineIntent.putExtra(EXTRA_CALL_ACTION, "decline");
-        PendingIntent declinePending = PendingIntent.getActivity(this, 7703, declineIntent, pendingFlags);
-
-        NotificationCompat.Builder builder = new NotificationCompat.Builder(this, CHANNEL_CALLS)
-            .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle(safeCaller)
-            .setContentText(subtitle)
-            .setCategory(NotificationCompat.CATEGORY_CALL)
-            .setPriority(NotificationCompat.PRIORITY_MAX)
-            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-            .setOngoing(true)
-            .setAutoCancel(false)
-            .setContentIntent(fullScreenIntent)
-            .setFullScreenIntent(fullScreenIntent, true)
-            .setVibrate(new long[] { 0, 500, 300, 500 })
-            .addAction(0, "Decline", declinePending)
-            .addAction(0, "Accept", acceptPending);
-
-        if (avatarBitmap != null) {
-            builder.setLargeIcon(avatarBitmap);
-        }
-
-        Notification notif = builder.build();
-        notif.flags |= Notification.FLAG_INSISTENT;
-
-        try {
-            NotificationManagerCompat.from(this).notify(CALL_NOTIFICATION_ID, notif);
-        } catch (SecurityException ignored) {
-            // Permission revoked concurrently
-        }
+        showIncomingCallNotificationFromContext(this, callId, callerName, callKind, avatarBitmap);
     }
 
     private void postNativeNotification(
@@ -1421,53 +1729,7 @@ ${aliasMapInit}
         final String conversationId,
         final String tag
     ) {
-        if (!"granted".equals(resolveNotificationPermissionStatus())) {
-            return;
-        }
-        ensureNotificationChannels();
-
-        final String safeTitle = (title != null && !title.trim().isEmpty()) ? title.trim() : "VIBE";
-        final String safeBody = (body != null && !body.trim().isEmpty()) ? body.trim() : "New activity on VIBE";
-        final String channelId = "update".equals(channelType) ? CHANNEL_UPDATES : CHANNEL_MESSAGES;
-        final String safeConvId = conversationId != null ? conversationId.trim() : "";
-        final String safeTag = (tag != null && !tag.trim().isEmpty())
-            ? tag.trim()
-            : (!safeConvId.isEmpty() ? "msg_" + safeConvId : "");
-
-        Intent launchIntent = new Intent(this, MainActivity.class);
-        launchIntent.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_NEW_TASK);
-        if (!safeConvId.isEmpty()) {
-            launchIntent.putExtra(EXTRA_CONVERSATION_ID, safeConvId);
-        }
-        int pendingFlags = PendingIntent.FLAG_UPDATE_CURRENT;
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            pendingFlags |= PendingIntent.FLAG_IMMUTABLE;
-        }
-        final int requestCode = !safeTag.isEmpty() ? (safeTag.hashCode() & 0x7fffffff) : 1001;
-        PendingIntent contentIntent = PendingIntent.getActivity(this, requestCode, launchIntent, pendingFlags);
-
-        NotificationCompat.Builder builder = new NotificationCompat.Builder(this, channelId)
-            .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle(safeTitle)
-            .setContentText(safeBody)
-            .setStyle(new NotificationCompat.BigTextStyle().bigText(safeBody))
-            .setCategory("update".equals(channelType) ? NotificationCompat.CATEGORY_SOCIAL : NotificationCompat.CATEGORY_MESSAGE)
-            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-            .setPriority(NotificationCompat.PRIORITY_HIGH)
-            .setDefaults(NotificationCompat.DEFAULT_ALL)
-            .setAutoCancel(true)
-            .setOnlyAlertOnce(false)
-            .setContentIntent(contentIntent);
-
-        final int notifId = !safeTag.isEmpty()
-            ? (20000 + (safeTag.hashCode() & 0x7ffff))
-            : notificationIdSeq.incrementAndGet();
-
-        try {
-            NotificationManagerCompat.from(this).notify(notifId, builder.build());
-        } catch (SecurityException ignored) {
-            // Permission revoked concurrently
-        }
+        showNotificationFromContext(this, title, body, channelType, conversationId, tag);
     }
 
     private void dispatchNotificationPermissionEvent(final String status) {
@@ -1487,7 +1749,9 @@ ${aliasMapInit}
         if (getBridge() == null || getBridge().getWebView() == null) {
             return;
         }
-        final String safeStatus = "granted".equals(status) ? "granted" : "denied";
+        final String safeStatus = "granted".equals(status)
+            ? "granted"
+            : ("permanently_denied".equals(status) ? "permanently_denied" : "denied");
         final String js = "window.dispatchEvent(new CustomEvent('vibe-media-perm', { detail: '" + safeStatus + "' }));";
         runOnUiThread(() -> {
             if (getBridge() != null && getBridge().getWebView() != null) {
@@ -1496,6 +1760,7 @@ ${aliasMapInit}
         });
     }
 
+    @SuppressWarnings("deprecation")
     private void applyCallAudioRoute(final boolean speakerOn, final boolean inCall) {
         try {
             AudioManager am = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
@@ -1509,18 +1774,69 @@ ${aliasMapInit}
                     am.setSpeakerphoneOn(false);
                 }
                 am.setMode(AudioManager.MODE_NORMAL);
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    if (activeCallAudioFocusRequest != null) {
+                        am.abandonAudioFocusRequest(activeCallAudioFocusRequest);
+                        activeCallAudioFocusRequest = null;
+                    }
+                } else {
+                    am.abandonAudioFocus(callFocusChangeListener);
+                }
                 return;
             }
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                if (activeCallAudioFocusRequest == null) {
+                    AudioAttributes focusAttrs = new AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build();
+                    activeCallAudioFocusRequest = new AudioFocusRequest.Builder(
+                        AudioManager.AUDIOFOCUS_GAIN_TRANSIENT
+                    )
+                        .setAudioAttributes(focusAttrs)
+                        .setOnAudioFocusChangeListener(callFocusChangeListener)
+                        .build();
+                }
+                am.requestAudioFocus(activeCallAudioFocusRequest);
+            } else {
+                am.requestAudioFocus(
+                    callFocusChangeListener,
+                    AudioManager.STREAM_VOICE_CALL,
+                    AudioManager.AUDIOFOCUS_GAIN_TRANSIENT
+                );
+            }
+
             am.setMode(AudioManager.MODE_IN_COMMUNICATION);
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                int desiredType = speakerOn
-                    ? AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
-                    : AudioDeviceInfo.TYPE_BUILTIN_EARPIECE;
+                List<AudioDeviceInfo> devices = am.getAvailableCommunicationDevices();
                 AudioDeviceInfo matched = null;
-                for (AudioDeviceInfo dev : am.getAvailableCommunicationDevices()) {
-                    if (dev.getType() == desiredType) {
-                        matched = dev;
-                        break;
+                if (speakerOn) {
+                    for (AudioDeviceInfo dev : devices) {
+                        if (dev.getType() == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER) {
+                            matched = dev;
+                            break;
+                        }
+                    }
+                } else {
+                    // Prefer connected Bluetooth or wired/USB headset before falling back to earpiece
+                    for (AudioDeviceInfo dev : devices) {
+                        int t = dev.getType();
+                        if (t == AudioDeviceInfo.TYPE_BLE_HEADSET
+                            || t == AudioDeviceInfo.TYPE_BLUETOOTH_SCO
+                            || t == AudioDeviceInfo.TYPE_WIRED_HEADSET
+                            || t == AudioDeviceInfo.TYPE_USB_HEADSET) {
+                            matched = dev;
+                            break;
+                        }
+                    }
+                    if (matched == null) {
+                        for (AudioDeviceInfo dev : devices) {
+                            if (dev.getType() == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE) {
+                                matched = dev;
+                                break;
+                            }
+                        }
                     }
                 }
                 if (matched != null) {
@@ -1585,6 +1901,9 @@ ${aliasMapInit}
             webView.addJavascriptInterface(new VibeAndroidBridge(), "VibeAndroidBridge");
         }
 
+        activeInstance = this;
+        fetchFcmTokenAsync();
+
         captureCallIntent(getIntent());
         captureConversationIntent(getIntent());
         captureInviteIntent(getIntent());
@@ -1594,12 +1913,14 @@ ${aliasMapInit}
     @Override
     public void onStart() {
         super.onStart();
+        isAppInForeground = true;
         sendNativePresenceSync(true);
         dispatchLifecycleEvent("active");
     }
 
     @Override
     public void onStop() {
+        isAppInForeground = false;
         sendNativePresenceSync(false);
         dispatchLifecycleEvent("background");
         super.onStop();
@@ -1607,6 +1928,10 @@ ${aliasMapInit}
 
     @Override
     public void onDestroy() {
+        isAppInForeground = false;
+        if (activeInstance == this) {
+            activeInstance = null;
+        }
         applyCallAudioRoute(false, false);
         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         sendNativePresenceSync(false);
@@ -1621,14 +1946,7 @@ ${aliasMapInit}
             boolean granted = grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED;
             dispatchNotificationPermissionEvent(granted ? "granted" : "denied");
         } else if (requestCode == REQ_CALL_MEDIA) {
-            boolean allGranted = grantResults.length > 0;
-            for (int res : grantResults) {
-                if (res != PackageManager.PERMISSION_GRANTED) {
-                    allGranted = false;
-                    break;
-                }
-            }
-            dispatchMediaPermissionEvent(allGranted ? "granted" : "denied");
+            dispatchMediaPermissionEvent(resolveCallMediaPermissionStatus());
         }
     }
 
@@ -1813,11 +2131,7 @@ ${aliasMapInit}
         if (callId == null || callId.isEmpty() || action == null || action.isEmpty()) {
             return false;
         }
-        try {
-            NotificationManagerCompat.from(this).cancel(CALL_NOTIFICATION_ID);
-        } catch (Exception ignored) {
-            // ignore
-        }
+        cancelIncomingCallNotification(this, callId);
         try {
             JSONObject obj = new JSONObject();
             obj.put("callId", callId);
@@ -1836,7 +2150,513 @@ ${aliasMapInit}
 `;
 
   fs.writeFileSync(mainActivityPath, javaSource, 'utf8');
-  console.log('✓ Configured MainActivity.java with call notifications, predictive back, invite deep links & 15 dynamic icons');
+  console.log('✓ Configured MainActivity.java with FCM token bridge, call notifications, predictive back, invite deep links & 15 dynamic icons');
+}
+
+// 2b. Write VibeFirebaseMessagingService.java for background/terminated FCM push handling + device-level delivery acks
+function patchFirebaseMessagingService() {
+  const javaDir = path.join(mainDir, 'java', 'com', 'vibe', 'messaging');
+  const servicePath = path.join(javaDir, 'VibeFirebaseMessagingService.java');
+  fs.mkdirSync(javaDir, { recursive: true });
+
+  const serviceSource = `package com.vibe.messaging;
+
+import android.content.SharedPreferences;
+import android.graphics.Bitmap;
+import android.net.Uri;
+import androidx.annotation.NonNull;
+import com.google.firebase.messaging.FirebaseMessagingService;
+import com.google.firebase.messaging.RemoteMessage;
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import java.util.Map;
+import org.json.JSONObject;
+
+public class VibeFirebaseMessagingService extends FirebaseMessagingService {
+
+    @Override
+    public void onNewToken(@NonNull final String token) {
+        super.onNewToken(token);
+        String clean = token.trim();
+        if (clean.isEmpty()) return;
+        getSharedPreferences(MainActivity.PREFS_NAME, MODE_PRIVATE)
+            .edit()
+            .putString(MainActivity.KEY_FCM_TOKEN, clean)
+            .apply();
+        MainActivity.notifyFcmTokenRefreshed(clean);
+    }
+
+    @Override
+    public void onMessageReceived(@NonNull final RemoteMessage remoteMessage) {
+        super.onMessageReceived(remoteMessage);
+        Map<String, String> data = remoteMessage.getData();
+        if (data == null || data.isEmpty()) {
+            return;
+        }
+
+        SharedPreferences prefs = getSharedPreferences(MainActivity.PREFS_NAME, MODE_PRIVATE);
+        String myUid = sanitizeId(prefs.getString(MainActivity.KEY_PRESENCE_UID, null));
+        String type = safeStr(data.get("type"));
+        String senderId = sanitizeId(data.get("senderId"));
+        String conversationId = sanitizeId(data.get("conversationId"));
+        String messageId = sanitizeId(data.get("messageId"));
+
+        // Never notify or ack our own messages
+        if (myUid != null && myUid.equals(senderId)) {
+            return;
+        }
+
+        // Strict State 2: Record recipient device delivery ONLY when VIBE actually wakes up and receives the push
+        if ("message".equals(type) && myUid != null && conversationId != null && messageId != null) {
+            acknowledgeMessageDeliveredRest(prefs, conversationId, messageId, myUid);
+        }
+
+        if ("call_ended".equals(type)) {
+            String callId = sanitizeId(data.get("callId"));
+            MainActivity.cancelIncomingCallNotification(this, callId);
+            return;
+        }
+
+        // When UI is actively running in foreground, live Firestore listeners handle sounds, banners & notifications
+        if (MainActivity.isAppInForeground) {
+            return;
+        }
+
+        if ("call".equals(type)) {
+            String callId = safeStr(data.get("callId"));
+            if (callId.isEmpty()) return;
+            String createdAtMsRaw = safeStr(data.get("createdAtMs"));
+            if (!createdAtMsRaw.isEmpty()) {
+                try {
+                    long createdMs = Long.parseLong(createdAtMsRaw);
+                    if (createdMs > 0 && (System.currentTimeMillis() - createdMs) > 120_000L) {
+                        return;
+                    }
+                } catch (NumberFormatException ignored) {
+                    // ignore unparseable timestamp
+                }
+            }
+            String callerName = safeStr(data.get("callerName"));
+            String callerPhotoUrl = safeStr(data.get("callerPhotoUrl"));
+            Bitmap avatar = MainActivity.fetchAvatarBitmapStatic(callerPhotoUrl);
+            MainActivity.showIncomingCallNotificationFromContext(
+                this,
+                callId,
+                callerName.isEmpty() ? "VIBE Caller" : callerName,
+                "voice",
+                avatar
+            );
+            return;
+        }
+
+        if (!MainActivity.hasNotificationPermission(this)) {
+            return;
+        }
+
+        String title = safeStr(data.get("title"));
+        String body = safeStr(data.get("body"));
+        String tag = safeStr(data.get("tag"));
+        String channelType = "status".equals(type) ? "update" : "message";
+
+        MainActivity.showNotificationFromContext(
+            this,
+            title.isEmpty() ? "VIBE" : title,
+            body.isEmpty() ? "New notification on VIBE" : body,
+            channelType,
+            conversationId != null ? conversationId : "",
+            tag
+        );
+    }
+
+    private void acknowledgeMessageDeliveredRest(
+        final SharedPreferences prefs,
+        final String conversationId,
+        final String messageId,
+        final String uid
+    ) {
+        String projectId = sanitizeId(prefs.getString(MainActivity.KEY_PRESENCE_PROJECT_ID, null));
+        String databaseId = sanitizeDb(prefs.getString(MainActivity.KEY_PRESENCE_DATABASE_ID, "(default)"));
+        String idToken = safeStr(prefs.getString(MainActivity.KEY_PRESENCE_ID_TOKEN, ""));
+        if (projectId == null || databaseId == null || idToken.isEmpty()) {
+            return;
+        }
+
+        int code = commitDeliveryTransform(projectId, databaseId, conversationId, messageId, uid, idToken);
+        if (code == 401 || code == 403) {
+            String freshToken = refreshFirebaseIdToken(prefs);
+            if (freshToken != null && !freshToken.isEmpty()) {
+                commitDeliveryTransform(projectId, databaseId, conversationId, messageId, uid, freshToken);
+            }
+        }
+    }
+
+    private int commitDeliveryTransform(
+        final String projectId,
+        final String databaseId,
+        final String conversationId,
+        final String messageId,
+        final String uid,
+        final String idToken
+    ) {
+        HttpURLConnection conn = null;
+        try {
+            String endpoint =
+                "https://firestore.googleapis.com/v1/projects/"
+                    + Uri.encode(projectId)
+                    + "/databases/"
+                    + Uri.encode(databaseId)
+                    + "/documents:commit";
+            String docName =
+                "projects/" + projectId
+                    + "/databases/" + databaseId
+                    + "/documents/conversations/" + conversationId
+                    + "/messages/" + messageId;
+
+            String jsonBody =
+                "{\\"writes\\":[{\\"transform\\":{\\"document\\":" + JSONObject.quote(docName)
+                    + ",\\"fieldTransforms\\":["
+                    + "{\\"fieldPath\\":\\"deliveredTo\\",\\"appendMissingElements\\":{\\"values\\":[{\\"stringValue\\":" + JSONObject.quote(uid) + "}]}},"
+                    + "{\\"fieldPath\\":\\"deliveredAt." + uid + "\\",\\"setToServerValue\\":\\"REQUEST_TIME\\"},"
+                    + "{\\"fieldPath\\":\\"updatedAt\\",\\"setToServerValue\\":\\"REQUEST_TIME\\"}"
+                    + "]}}]}";
+
+            URL url = new URL(endpoint);
+            conn = (HttpURLConnection) url.openConnection();
+            conn.setRequestMethod("POST");
+            conn.setConnectTimeout(4500);
+            conn.setReadTimeout(4500);
+            conn.setDoOutput(true);
+            conn.setRequestProperty("Authorization", "Bearer " + idToken);
+            conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
+
+            byte[] payload = jsonBody.getBytes(StandardCharsets.UTF_8);
+            conn.setFixedLengthStreamingMode(payload.length);
+            try (OutputStream os = conn.getOutputStream()) {
+                os.write(payload);
+                os.flush();
+            }
+            return conn.getResponseCode();
+        } catch (Exception ignored) {
+            return -1;
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
+    static String refreshFirebaseIdToken(final SharedPreferences prefs) {
+        String apiKey = safeStr(prefs.getString(MainActivity.KEY_FIREBASE_API_KEY, ""));
+        String refreshToken = safeStr(prefs.getString(MainActivity.KEY_FIREBASE_REFRESH_TOKEN, ""));
+        if (apiKey.isEmpty() || refreshToken.isEmpty()) {
+            return null;
+        }
+
+        HttpURLConnection conn = null;
+        try {
+            URL url = new URL("https://securetoken.googleapis.com/v1/token?key=" + Uri.encode(apiKey));
+            conn = (HttpURLConnection) url.openConnection();
+            conn.setRequestMethod("POST");
+            conn.setConnectTimeout(4500);
+            conn.setReadTimeout(4500);
+            conn.setDoOutput(true);
+            conn.setRequestProperty("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8");
+
+            String body = "grant_type=refresh_token&refresh_token=" + Uri.encode(refreshToken);
+            byte[] payload = body.getBytes(StandardCharsets.UTF_8);
+            conn.setFixedLengthStreamingMode(payload.length);
+            try (OutputStream os = conn.getOutputStream()) {
+                os.write(payload);
+                os.flush();
+            }
+
+            if (conn.getResponseCode() != 200) {
+                return null;
+            }
+            try (InputStream is = conn.getInputStream();
+                 ByteArrayOutputStream baos = new ByteArrayOutputStream()) {
+                byte[] buf = new byte[2048];
+                int n;
+                while ((n = is.read(buf)) != -1) {
+                    baos.write(buf, 0, n);
+                }
+                JSONObject json = new JSONObject(baos.toString(StandardCharsets.UTF_8.name()));
+                String nextToken = safeStr(json.optString("id_token", ""));
+                String nextRefresh = safeStr(json.optString("refresh_token", ""));
+                if (!nextToken.isEmpty()) {
+                    SharedPreferences.Editor editor = prefs.edit();
+                    editor.putString(MainActivity.KEY_PRESENCE_ID_TOKEN, nextToken);
+                    if (!nextRefresh.isEmpty()) {
+                        editor.putString(MainActivity.KEY_FIREBASE_REFRESH_TOKEN, nextRefresh);
+                    }
+                    editor.apply();
+                    return nextToken;
+                }
+            }
+        } catch (Exception ignored) {
+            return null;
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+        return null;
+    }
+
+    private static String safeStr(final String raw) {
+        return raw != null ? raw.trim() : "";
+    }
+
+    private static String sanitizeId(final String raw) {
+        if (raw == null) return null;
+        String clean = raw.trim().replaceAll("[^a-zA-Z0-9_-]", "");
+        return clean.isEmpty() ? null : clean;
+    }
+
+    private static String sanitizeDb(final String raw) {
+        if (raw == null) return null;
+        String clean = raw.trim().replaceAll("[^a-zA-Z0-9._()-]", "");
+        return clean.isEmpty() ? null : clean;
+    }
+}
+`;
+
+  fs.writeFileSync(servicePath, serviceSource, 'utf8');
+  console.log('✓ Created VibeFirebaseMessagingService.java for background FCM alerts & delivery acks');
+}
+
+// 2c. Write VibeCallForegroundService.java so Android keeps microphone capture alive when screen turns off or app is backgrounded during calls
+function patchCallForegroundService() {
+  const javaDir = path.join(mainDir, 'java', 'com', 'vibe', 'messaging');
+  const servicePath = path.join(javaDir, 'VibeCallForegroundService.java');
+  fs.mkdirSync(javaDir, { recursive: true });
+
+  const source = `package com.vibe.messaging;
+
+import android.Manifest;
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.app.Service;
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.content.pm.ServiceInfo;
+import android.os.Build;
+import android.os.IBinder;
+import androidx.core.app.NotificationCompat;
+import androidx.core.content.ContextCompat;
+
+public class VibeCallForegroundService extends Service {
+    static final String EXTRA_PEER_NAME = "vibe_call_peer_name";
+    private static final int FGS_NOTIFICATION_ID = 77002;
+    private static final String CHANNEL_ACTIVE_CALL = "vibe_active_call";
+
+    @Override
+    public IBinder onBind(final Intent intent) {
+        return null;
+    }
+
+    @Override
+    public int onStartCommand(final Intent intent, final int flags, final int startId) {
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
+                != PackageManager.PERMISSION_GRANTED) {
+            stopSelf();
+            return START_NOT_STICKY;
+        }
+
+        ensureActiveCallChannel();
+
+        String rawPeer = intent != null ? intent.getStringExtra(EXTRA_PEER_NAME) : "";
+        String peerName = rawPeer != null ? rawPeer.trim() : "";
+        String bodyText = peerName.isEmpty()
+            ? "Voice call in progress · Microphone active"
+            : "Voice call with " + peerName + " · Microphone active";
+
+        int pendingFlags = PendingIntent.FLAG_UPDATE_CURRENT;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            pendingFlags |= PendingIntent.FLAG_IMMUTABLE;
+        }
+
+        Intent returnIntent = new Intent(this, MainActivity.class);
+        returnIntent.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        PendingIntent returnPending = PendingIntent.getActivity(this, 7705, returnIntent, pendingFlags);
+
+        Notification notification = new NotificationCompat.Builder(this, CHANNEL_ACTIVE_CALL)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle("VIBE Voice Call")
+            .setContentText(bodyText)
+            .setCategory(NotificationCompat.CATEGORY_CALL)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setContentIntent(returnPending)
+            .build();
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            startForeground(
+                FGS_NOTIFICATION_ID,
+                notification,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+            );
+        } else {
+            startForeground(FGS_NOTIFICATION_ID, notification);
+        }
+        return START_NOT_STICKY;
+    }
+
+    @Override
+    public void onDestroy() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            stopForeground(STOP_FOREGROUND_REMOVE);
+        } else {
+            stopForeground(true);
+        }
+        super.onDestroy();
+    }
+
+    private void ensureActiveCallChannel() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return;
+        NotificationManager manager = getSystemService(NotificationManager.class);
+        if (manager == null) return;
+        NotificationChannel channel = new NotificationChannel(
+            CHANNEL_ACTIVE_CALL,
+            "Active Voice Calls",
+            NotificationManager.IMPORTANCE_LOW
+        );
+        channel.setDescription("Ongoing status indicator while microphone is active during VIBE calls");
+        channel.setShowBadge(false);
+        manager.createNotificationChannel(channel);
+    }
+}
+`;
+
+  fs.writeFileSync(servicePath, source, 'utf8');
+  console.log('✓ Created VibeCallForegroundService.java with microphone foregroundServiceType');
+}
+
+// 2d. Write VibeCallActionReceiver.java so tapping Decline on an incoming call notification works silently without opening MainActivity
+function patchCallActionReceiver() {
+  const javaDir = path.join(mainDir, 'java', 'com', 'vibe', 'messaging');
+  const receiverPath = path.join(javaDir, 'VibeCallActionReceiver.java');
+  fs.mkdirSync(javaDir, { recursive: true });
+
+  const source = `package com.vibe.messaging;
+
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.net.Uri;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import org.json.JSONObject;
+
+public class VibeCallActionReceiver extends BroadcastReceiver {
+    private static final ExecutorService DECLINE_EXECUTOR = Executors.newSingleThreadExecutor();
+
+    @Override
+    public void onReceive(final Context context, final Intent intent) {
+        if (context == null || intent == null) return;
+        final String rawCallId = intent.getStringExtra(MainActivity.EXTRA_CALL_ID);
+        MainActivity.cancelIncomingCallNotification(context, rawCallId);
+
+        final String cleanCallId = sanitizeId(rawCallId);
+        if (cleanCallId == null) return;
+
+        final PendingResult pendingResult = goAsync();
+        DECLINE_EXECUTOR.execute(() -> {
+            try {
+                SharedPreferences prefs = context.getSharedPreferences(MainActivity.PREFS_NAME, Context.MODE_PRIVATE);
+                String projectId = sanitizeId(prefs.getString(MainActivity.KEY_PRESENCE_PROJECT_ID, null));
+                String databaseId = sanitizeDb(prefs.getString(MainActivity.KEY_PRESENCE_DATABASE_ID, "(default)"));
+                String idToken = prefs.getString(MainActivity.KEY_PRESENCE_ID_TOKEN, "");
+                if (projectId == null || databaseId == null || idToken == null || idToken.trim().isEmpty()) {
+                    return;
+                }
+
+                int code = commitDecline(projectId, databaseId, cleanCallId, idToken.trim());
+                if (code == 401 || code == 403) {
+                    String freshToken = VibeFirebaseMessagingService.refreshFirebaseIdToken(prefs);
+                    if (freshToken != null && !freshToken.isEmpty()) {
+                        commitDecline(projectId, databaseId, cleanCallId, freshToken);
+                    }
+                }
+            } catch (Exception ignored) {
+                // Best-effort silent decline
+            } finally {
+                pendingResult.finish();
+            }
+        });
+    }
+
+    private static int commitDecline(
+        final String projectId,
+        final String databaseId,
+        final String callId,
+        final String idToken
+    ) {
+        HttpURLConnection conn = null;
+        try {
+            String endpoint =
+                "https://firestore.googleapis.com/v1/projects/"
+                    + Uri.encode(projectId)
+                    + "/databases/"
+                    + Uri.encode(databaseId)
+                    + "/documents:commit";
+            String docName =
+                "projects/" + projectId + "/databases/" + databaseId + "/documents/calls/" + callId;
+
+            String jsonBody =
+                "{\\"writes\\":[{\\"update\\":{\\"name\\":"
+                    + JSONObject.quote(docName)
+                    + ",\\"fields\\":{\\"status\\":{\\"stringValue\\":\\"declined\\"}}},"
+                    + "\\"updateMask\\":{\\"fieldPaths\\":[\\"status\\"]},"
+                    + "\\"updateTransforms\\":[{\\"fieldPath\\":\\"updatedAt\\",\\"setToServerValue\\":\\"REQUEST_TIME\\"}]}]}";
+
+            URL url = new URL(endpoint);
+            conn = (HttpURLConnection) url.openConnection();
+            conn.setRequestMethod("POST");
+            conn.setConnectTimeout(4500);
+            conn.setReadTimeout(4500);
+            conn.setDoOutput(true);
+            conn.setRequestProperty("Authorization", "Bearer " + idToken);
+            conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
+
+            byte[] payload = jsonBody.getBytes(StandardCharsets.UTF_8);
+            conn.setFixedLengthStreamingMode(payload.length);
+            try (OutputStream os = conn.getOutputStream()) {
+                os.write(payload);
+                os.flush();
+            }
+            return conn.getResponseCode();
+        } catch (Exception ignored) {
+            return -1;
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
+    private static String sanitizeId(final String raw) {
+        if (raw == null) return null;
+        String clean = raw.trim().replaceAll("[^a-zA-Z0-9_-]", "");
+        return clean.isEmpty() ? null : clean;
+    }
+
+    private static String sanitizeDb(final String raw) {
+        if (raw == null) return null;
+        String clean = raw.trim().replaceAll("[^a-zA-Z0-9._()-]", "");
+        return clean.isEmpty() ? null : clean;
+    }
+}
+`;
+
+  fs.writeFileSync(receiverPath, source, 'utf8');
+  console.log('✓ Created VibeCallActionReceiver.java for silent background call Decline');
 }
 
 // 3. Copy VIBE default icon + all 15 Chevron art-style launcher icons into Android mipmap directories
@@ -2005,12 +2825,39 @@ function patchBuildGradle() {
     );
   }
 
+  if (!gradle.includes('com.google.firebase:firebase-messaging')) {
+    gradle = gradle.replace(
+      /dependencies\s*\{/,
+      `dependencies {\n    implementation 'com.google.firebase:firebase-messaging:24.1.0'`
+    );
+  }
+
+  if (!gradle.includes('com.google.gms.google-services')) {
+    gradle += `\n// Apply Google Services automatically when google-services.json is provided\nif (file("google-services.json").exists()) {\n    apply plugin: 'com.google.gms.google-services'\n}\n`;
+  }
+
   fs.writeFileSync(buildGradlePath, gradle, 'utf8');
-  console.log(`✓ Configured android/app/build.gradle (v${versionName}, code ${versionCode})`);
+
+  const rootBuildGradlePath = path.join(androidDir, 'build.gradle');
+  if (fs.existsSync(rootBuildGradlePath)) {
+    let rootGradle = fs.readFileSync(rootBuildGradlePath, 'utf8');
+    if (!rootGradle.includes('com.google.gms:google-services')) {
+      rootGradle = rootGradle.replace(
+        /dependencies\s*\{/,
+        `dependencies {\n        classpath 'com.google.gms:google-services:4.4.2'`
+      );
+      fs.writeFileSync(rootBuildGradlePath, rootGradle, 'utf8');
+    }
+  }
+
+  console.log(`✓ Configured android/app/build.gradle (v${versionName}, code ${versionCode}, firebase-messaging)`);
 }
 
 patchManifest();
 patchMainActivity();
+patchFirebaseMessagingService();
+patchCallForegroundService();
+patchCallActionReceiver();
 copyLauncherIcons();
 patchColorsXml();
 patchBuildGradle();

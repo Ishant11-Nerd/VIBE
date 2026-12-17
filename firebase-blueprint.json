@@ -62,6 +62,19 @@
       },
       "required": ["blockerId", "blockedId", "createdAt"]
     },
+    "DeviceToken": {
+      "title": "DeviceToken",
+      "description": "Per-device FCM or Web Push registration stored under /users/{userId}/devices/{deviceId} for background and closed-app push wakeup.",
+      "type": "object",
+      "properties": {
+        "deviceId": { "type": "string" },
+        "token": { "type": "string" },
+        "platform": { "type": "string", "enum": ["android", "windows", "web"] },
+        "appVersion": { "type": "string" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["deviceId", "token", "platform", "updatedAt"]
+    },
     "UsernameIndex": {
       "title": "UsernameIndex",
       "description": "Unique lowercase username reservation mapping to a Firebase UID.",
@@ -170,6 +183,10 @@
         "deliveredAt": { "type": "object" },
         "readAt": { "type": "object" },
         "effect": { "type": "string" },
+        "reactionCategory": {
+          "type": "string",
+          "enum": ["love", "sad", "funny", "angry", "happy", "excited", "supportive", "surprise"]
+        },
         "status": { "type": "string", "enum": ["sent", "scheduled", "cancelled"] },
         "scheduledFor": { "type": "string", "format": "date-time" },
         "expiresAt": { "type": "string", "format": "date-time" },
@@ -417,6 +434,10 @@
     "/users/{userId}/blocked/{blockedUserId}": {
       "schema": { "$ref": "#/entities/BlockedUser" },
       "description": "Backend-enforced block relationships between VIBE users."
+    },
+    "/users/{userId}/devices/{deviceId}": {
+      "schema": { "$ref": "#/entities/DeviceToken" },
+      "description": "Per-device FCM and Web Push registration tokens owned strictly by the user."
     },
     "/users/{userId}/starredMessages/{starId}": {
       "schema": { "$ref": "#/entities/StarredMessage" },

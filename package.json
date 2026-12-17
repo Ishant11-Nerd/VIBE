@@ -17,7 +17,9 @@
     "test:updater": "node scripts/test-updater.mjs",
     "test:messaging": "npx tsx scripts/test-messaging.ts",
     "test:calling": "npx tsx scripts/test-calling-and-links.ts",
-    "test:v11": "npx tsx scripts/test-vibe-11.ts"
+    "test:v11": "npx tsx scripts/test-vibe-11.ts",
+    "test:bugfixes": "npx tsx scripts/test-bugfixes.ts",
+    "test:features111": "npx tsx scripts/test-features-111.ts"
   },
   "dependencies": {
     "@capacitor/android": "7",

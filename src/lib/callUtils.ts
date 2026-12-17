@@ -37,15 +37,21 @@ export function buildIceServers(env?: TurnEnvInput): BuiltIceConfig {
   const parsedUrls = rawUrls
     .split(/[\s,;]+/)
     .map((u) => u.trim())
-    .filter((u) => /^turns?:[a-zA-Z0-9.-]+(:\d+)?(\?transport=(udp|tcp))?$/i.test(u));
+    .filter((u) => /^(?:turns?|stun):[a-zA-Z0-9.-]+(:\d+)?(\?transport=(udp|tcp))?$/i.test(u));
 
-  const iceServers: RTCIceServer[] = [...DEFAULT_STUN_SERVERS];
+  const turnUrls = parsedUrls.filter((u) => /^turns?:/i.test(u));
+  const extraStunUrls = parsedUrls.filter((u) => /^stun:/i.test(u));
+
+  const iceServers: RTCIceServer[] = [
+    ...DEFAULT_STUN_SERVERS,
+    ...(extraStunUrls.length > 0 ? [{ urls: extraStunUrls }] : []),
+  ];
   let hasTurn = false;
 
-  if (parsedUrls.length > 0) {
+  if (turnUrls.length > 0) {
     hasTurn = true;
     iceServers.push({
-      urls: parsedUrls,
+      urls: turnUrls,
       ...(username.trim() ? { username: username.trim() } : {}),
       ...(credential.trim() ? { credential: credential.trim() } : {}),
     });
@@ -58,6 +64,25 @@ export function buildIceServers(env?: TurnEnvInput): BuiltIceConfig {
     },
     hasTurn,
   };
+}
+
+export async function detectMissingMicrophone(): Promise<boolean> {
+  if (
+    typeof navigator === 'undefined' ||
+    !navigator.mediaDevices ||
+    typeof navigator.mediaDevices.enumerateDevices !== 'function'
+  ) {
+    return false;
+  }
+  try {
+    const devices = await navigator.mediaDevices.enumerateDevices();
+    if (!Array.isArray(devices) || devices.length === 0) {
+      return false;
+    }
+    return !devices.some((d) => d.kind === 'audioinput');
+  } catch {
+    return false;
+  }
 }
 
 export interface SerializedIceCandidate {
@@ -90,12 +115,26 @@ export function formatCallDuration(totalSeconds: number): string {
 }
 
 export function mapCallMediaError(
-  err: unknown
-): { message: string; isPermissionError: boolean } {
+  err: unknown,
+  platform: 'android' | 'windows' | 'web' = 'web'
+): { message: string; isPermissionError: boolean; isPermanentlyDenied?: boolean } {
   const name =
     err && typeof err === 'object' && 'name' in err ? String((err as { name?: string }).name) : '';
+  const code =
+    err && typeof err === 'object' && 'code' in err ? String((err as { code?: string }).code) : '';
   const rawMsg = err instanceof Error ? err.message : String(err || '');
   const lower = rawMsg.toLowerCase();
+
+  if (code === 'PERMANENTLY_DENIED' || lower.includes('permanently')) {
+    return {
+      message:
+        platform === 'android'
+          ? 'Microphone access is permanently disabled. Tap Open App Settings -> Permissions -> Microphone, then retry.'
+          : 'Microphone access is blocked. Enable microphone access in system settings and retry.',
+      isPermissionError: true,
+      isPermanentlyDenied: true,
+    };
+  }
 
   if (
     name === 'NotAllowedError' ||
@@ -104,14 +143,18 @@ export function mapCallMediaError(
     lower.includes('not allowed')
   ) {
     return {
-      message: 'Microphone access was denied. Allow microphone permission and tap Retry.',
+      message:
+        platform === 'windows'
+          ? 'Microphone access was denied. Enable Microphone in Windows Privacy Settings and WebView permissions, then tap Retry.'
+          : 'Microphone access was denied. Allow microphone permission and tap Retry.',
       isPermissionError: true,
+      isPermanentlyDenied: false,
     };
   }
 
-  if (name === 'NotFoundError' || name === 'DevicesNotFoundError' || lower.includes('not found')) {
+  if (name === 'NotFoundError' || name === 'DevicesNotFoundError' || lower.includes('not found') || lower.includes('no microphone')) {
     return {
-      message: 'No microphone was detected on this device.',
+      message: 'No microphone was detected on this device. Connect a microphone and try again.',
       isPermissionError: false,
     };
   }
@@ -119,6 +162,13 @@ export function mapCallMediaError(
   if (name === 'NotReadableError' || name === 'TrackStartError' || lower.includes('in use')) {
     return {
       message: 'Your microphone is currently busy in another app. Close it and retry.',
+      isPermissionError: false,
+    };
+  }
+
+  if (lower.includes('already ended') || lower.includes('cancelled')) {
+    return {
+      message: 'This call has already ended or was cancelled.',
       isPermissionError: false,
     };
   }

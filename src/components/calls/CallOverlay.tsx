@@ -11,16 +11,21 @@ import {
   Wifi,
 } from 'lucide-react';
 import { useVibe } from '../../context/VibeContext';
+import { isTauriDesktopApp } from '../../lib/appVersion';
 import { formatCallDuration, mapCallMediaError } from '../../lib/callUtils';
 import { playNotificationChime, triggerHaptic } from '../../lib/media';
 import {
-  ensureAndroidCallMediaPermissions,
   isNativeAndroidApp,
   openAndroidAppSettings,
+  requestAndroidCallMicPermission,
   setAndroidCallAudioRoute,
+  setAndroidCallForegroundService,
   setAndroidCallKeepScreenOn,
 } from '../../lib/nativeAuth';
-import { dismissIncomingCallAlert } from '../../lib/notifications';
+import {
+  dismissIncomingCallAlert,
+  openWindowsMicPrivacySettings,
+} from '../../lib/notifications';
 import { getUserProfile } from '../../lib/vibeService';
 import {
   answerIncomingCall,
@@ -185,6 +190,8 @@ export const ActiveCallModal: React.FC<{
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [isPermissionError, setIsPermissionError] = useState(false);
   const [attempt, setAttempt] = useState(0);
+  const [sessionCallId, setSessionCallId] = useState(config.callId);
+  const [micPermissionReady, setMicPermissionReady] = useState(() => !isNativeAndroidApp());
 
   const { photoURL: resolvedPeerPhoto, loading: peerPhotoLoading } = useLivePeerPhoto(
     config.targetUid,
@@ -201,9 +208,16 @@ export const ActiveCallModal: React.FC<{
   const speakerRef = useRef<boolean>(speakerOn);
   const cachedTokenRef = useRef<string | null>(null);
   const closedRef = useRef(false);
+  const sessionCallIdRef = useRef(sessionCallId);
+  const audioUnlockCleanupRef = useRef<(() => void) | null>(null);
 
   stageRef.current = stage;
   speakerRef.current = speakerOn;
+  sessionCallIdRef.current = sessionCallId;
+
+  useEffect(() => {
+    setSessionCallId(config.callId);
+  }, [config.callId]);
 
   const scheduleClose = useCallback(
     (delayMs: number) => {
@@ -221,11 +235,61 @@ export const ActiveCallModal: React.FC<{
   );
 
   const attachRemoteMedia = useCallback((stream: MediaStream) => {
-    if (remoteAudioRef.current) {
-      remoteAudioRef.current.srcObject = stream;
-      remoteAudioRef.current.muted = false;
-      void remoteAudioRef.current.play().catch(() => {});
+    if (audioUnlockCleanupRef.current) {
+      audioUnlockCleanupRef.current();
+      audioUnlockCleanupRef.current = null;
     }
+    const audioEl = remoteAudioRef.current;
+    if (!audioEl) return;
+
+    audioEl.srcObject = stream;
+    audioEl.muted = false;
+    audioEl.volume = 1;
+
+    const tryPlay = () => {
+      const el = remoteAudioRef.current;
+      if (!el) return;
+      el.muted = false;
+      el.volume = 1;
+      void el.play().catch((err: unknown) => {
+        const name =
+          err && typeof err === 'object' && 'name' in err
+            ? String((err as { name?: string }).name)
+            : '';
+        if (name === 'NotAllowedError' && !audioUnlockCleanupRef.current) {
+          const resume = () => {
+            audioUnlockCleanupRef.current?.();
+            audioUnlockCleanupRef.current = null;
+            const target = remoteAudioRef.current;
+            if (target) {
+              target.muted = false;
+              target.volume = 1;
+              void target.play().catch(() => {});
+            }
+          };
+          window.addEventListener('pointerdown', resume, { once: true });
+          window.addEventListener('keydown', resume, { once: true });
+          audioUnlockCleanupRef.current = () => {
+            window.removeEventListener('pointerdown', resume);
+            window.removeEventListener('keydown', resume);
+          };
+        }
+      });
+    };
+
+    stream.getAudioTracks().forEach((track) => {
+      track.onunmute = () => tryPlay();
+    });
+    tryPlay();
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (audioUnlockCleanupRef.current) {
+        audioUnlockCleanupRef.current();
+        audioUnlockCleanupRef.current = null;
+      }
+    };
   }, []);
 
   // Keep auth token cached for unload keepalive cleanup
@@ -254,6 +318,24 @@ export const ActiveCallModal: React.FC<{
     };
   }, [speakerOn]);
 
+  // Manage Android microphone ForegroundService only after permission is granted and while call is live
+  useEffect(() => {
+    if (!isNativeAndroidApp()) return;
+    const activeStage =
+      stage === 'ringing' ||
+      stage === 'connecting' ||
+      stage === 'connected' ||
+      stage === 'reconnecting';
+    if (micPermissionReady && activeStage) {
+      setAndroidCallForegroundService(true, config.peerName);
+    } else {
+      setAndroidCallForegroundService(false, '');
+    }
+    return () => {
+      setAndroidCallForegroundService(false, '');
+    };
+  }, [micPermissionReady, stage, config.peerName]);
+
   // Ensure window/app close doesn't leave peer stuck in calling/ringing state
   useEffect(() => {
     const onPageHide = () => {
@@ -264,7 +346,7 @@ export const ActiveCallModal: React.FC<{
         config.mode === 'outgoing' && (st === 'initializing' || st === 'ringing')
           ? 'missed'
           : 'ended';
-      endCallKeepalive(config.callId, finalStatus, cachedTokenRef.current);
+      endCallKeepalive(sessionCallIdRef.current, finalStatus, cachedTokenRef.current);
     };
     window.addEventListener('pagehide', onPageHide);
     window.addEventListener('beforeunload', onPageHide);
@@ -272,11 +354,13 @@ export const ActiveCallModal: React.FC<{
       window.removeEventListener('pagehide', onPageHide);
       window.removeEventListener('beforeunload', onPageHide);
     };
-  }, [config.callId, config.mode]);
+  }, [config.mode]);
 
   useEffect(() => {
-    dismissIncomingCallAlert(config.callId);
+    dismissIncomingCallAlert(sessionCallId);
     let cancelled = false;
+    const abortController = new AbortController();
+    let createdDoc = false;
 
     const clearTimers = () => {
       if (closeTimerRef.current !== null) window.clearTimeout(closeTimerRef.current);
@@ -395,6 +479,18 @@ export const ActiveCallModal: React.FC<{
       }
     };
 
+    const handleLocalTrackEnded = () => {
+      if (cancelled) return;
+      const st = stageRef.current;
+      if (st === 'ended' || st === 'declined' || st === 'missed' || st === 'error') {
+        return;
+      }
+      clearTimers();
+      controllerRef.current?.cleanup(false);
+      setStage('error');
+      setErrorMsg('Your microphone disconnected. Tap Retry to reconnect audio.');
+    };
+
     const init = async () => {
       setErrorMsg(null);
       setIsPermissionError(false);
@@ -402,40 +498,61 @@ export const ActiveCallModal: React.FC<{
 
       try {
         if (isNativeAndroidApp()) {
-          const granted = await ensureAndroidCallMediaPermissions();
-          if (!granted) {
+          const perm = await requestAndroidCallMicPermission();
+          if (cancelled) return;
+          if (!perm.granted) {
+            setMicPermissionReady(false);
             throw Object.assign(
-              new Error('Microphone permission is required for voice calls.'),
-              { name: 'NotAllowedError' }
+              new Error(
+                perm.permanentlyDenied
+                  ? 'Microphone permission permanently denied.'
+                  : 'Microphone permission is required for voice calls.'
+              ),
+              {
+                name: 'NotAllowedError',
+                code: perm.permanentlyDenied ? 'PERMANENTLY_DENIED' : 'DENIED',
+              }
             );
           }
+          setMicPermissionReady(true);
         }
 
         const ctrl =
           config.mode === 'outgoing'
             ? await startOutgoingCall({
-                callId: config.callId,
+                callId: sessionCallId,
                 conversationId: config.conversationId,
                 callerId: config.myUid,
                 calleeId: config.targetUid,
                 callerName: config.myName,
                 callerPhotoURL: config.myPhotoURL,
                 calleeName: config.peerName,
+                signal: abortController.signal,
                 onRemoteStream: attachRemoteMedia,
                 onConnectionState: handleConnectionState,
                 onStatusChange: handleRemoteStatus,
+                onLocalTrackEnded: handleLocalTrackEnded,
               })
             : await answerIncomingCall({
-                callId: config.callId,
+                callId: sessionCallId,
                 calleeId: config.myUid,
                 offer: config.incomingOffer!,
+                signal: abortController.signal,
                 onRemoteStream: attachRemoteMedia,
                 onConnectionState: handleConnectionState,
                 onStatusChange: handleRemoteStatus,
+                onLocalTrackEnded: handleLocalTrackEnded,
               });
+
+        if (config.mode === 'outgoing') {
+          createdDoc = true;
+        }
 
         if (cancelled) {
           ctrl.cleanup(false);
+          if (createdDoc) {
+            void endCallSession(sessionCallId, 'missed', true);
+          }
           return;
         }
         controllerRef.current = ctrl;
@@ -450,14 +567,27 @@ export const ActiveCallModal: React.FC<{
             ) {
               setStage('missed');
               ctrl.cleanup(true);
-              void endCallSession(config.callId, 'missed', true);
+              void endCallSession(sessionCallId, 'missed', true);
               scheduleClose(1600);
             }
           }, RING_TIMEOUT_MS);
         }
       } catch (err) {
-        if (cancelled) return;
-        const mapped = mapCallMediaError(err);
+        if (
+          cancelled ||
+          (err &&
+            typeof err === 'object' &&
+            'name' in err &&
+            (err as { name?: string }).name === 'AbortError')
+        ) {
+          return;
+        }
+        const platform = isNativeAndroidApp()
+          ? 'android'
+          : isTauriDesktopApp()
+            ? 'windows'
+            : 'web';
+        const mapped = mapCallMediaError(err, platform);
         setErrorMsg(mapped.message);
         setIsPermissionError(mapped.isPermissionError);
         setStage('error');
@@ -467,12 +597,13 @@ export const ActiveCallModal: React.FC<{
     void init();
     return () => {
       cancelled = true;
+      abortController.abort();
       clearTimers();
       controllerRef.current?.cleanup(false);
       controllerRef.current = null;
-      dismissIncomingCallAlert(config.callId);
+      dismissIncomingCallAlert(sessionCallId);
     };
-  }, [config.callId, attempt, attachRemoteMedia, scheduleClose]);
+  }, [sessionCallId, attempt, attachRemoteMedia, scheduleClose]);
 
   const toggleMute = () => {
     const stream = controllerRef.current?.localStream;
@@ -490,17 +621,30 @@ export const ActiveCallModal: React.FC<{
     setAndroidCallAudioRoute(next, true);
   };
 
+  const handleRetry = () => {
+    if (config.mode === 'outgoing') {
+      const oldCallId = sessionCallIdRef.current;
+      controllerRef.current?.cleanup(false);
+      controllerRef.current = null;
+      void endCallSession(oldCallId, 'missed', true);
+      setSessionCallId(`call_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`);
+    }
+    setAttempt((a) => a + 1);
+  };
+
   const handleHangup = async () => {
     closedRef.current = true;
+    const activeId = sessionCallIdRef.current;
     const finalStatus =
       config.mode === 'outgoing' && (stage === 'initializing' || stage === 'ringing')
         ? 'missed'
         : 'ended';
     controllerRef.current?.cleanup(true);
-    dismissIncomingCallAlert(config.callId);
+    dismissIncomingCallAlert(activeId);
+    setAndroidCallForegroundService(false, '');
     setAndroidCallAudioRoute(false, false);
     setAndroidCallKeepScreenOn(false);
-    await endCallSession(config.callId, finalStatus, true);
+    await endCallSession(activeId, finalStatus, true);
     onEnded();
   };
 
@@ -566,7 +710,7 @@ export const ActiveCallModal: React.FC<{
             <div className="flex items-center justify-center gap-2">
               <button
                 type="button"
-                onClick={() => setAttempt((a) => a + 1)}
+                onClick={handleRetry}
                 className="h-8 px-3 rounded-xl bg-white/15 hover:bg-white/25 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
               >
                 <RefreshCw className="w-3.5 h-3.5" />
@@ -580,6 +724,16 @@ export const ActiveCallModal: React.FC<{
                 >
                   <Settings className="w-3.5 h-3.5" />
                   Open App Settings
+                </button>
+              )}
+              {isPermissionError && isTauriDesktopApp() && (
+                <button
+                  type="button"
+                  onClick={() => void openWindowsMicPrivacySettings()}
+                  className="h-8 px-3 rounded-xl bg-sky-500/20 hover:bg-sky-500/30 border border-sky-400/30 text-sky-200 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Settings className="w-3.5 h-3.5" />
+                  Open Mic Settings
                 </button>
               )}
             </div>

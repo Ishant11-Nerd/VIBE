@@ -97,12 +97,12 @@ export const Avatar: React.FC<AvatarProps> = ({
         </div>
       )}
 
-      {showOnlineDot && isOnline && (
+      {showOnlineDot && isOnline && kind === 'user' && (
         <span
           title="Online"
           aria-label="Online"
-          className="absolute bottom-0 right-0 w-3 h-3 rounded-full ring-2 ring-[var(--vibe-surface)]"
-          style={{ backgroundColor: 'var(--vibe-online)' }}
+          className="block absolute bottom-0 right-0 z-10 w-3 h-3 rounded-full ring-2 ring-[var(--vibe-surface)] pointer-events-none"
+          style={{ backgroundColor: 'var(--vibe-online, #22c55e)' }}
         />
       )}
     </div>

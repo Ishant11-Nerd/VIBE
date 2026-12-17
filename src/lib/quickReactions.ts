@@ -11,7 +11,11 @@ export type QuickReactionCategoryId =
 export interface QuickReactionCategory {
   id: QuickReactionCategoryId;
   label: string;
+  emoji: string;
   accentHex: string;
+  borderColor: string;
+  haloColor: string;
+  tintColor: string;
   items: readonly string[];
 }
 
@@ -19,7 +23,11 @@ export const QUICK_REACTION_CATEGORIES: readonly QuickReactionCategory[] = [
   {
     id: 'love',
     label: 'Love',
+    emoji: '❤️',
     accentHex: '#e11d48',
+    borderColor: 'rgba(251, 113, 133, 0.85)',
+    haloColor: 'rgba(253, 164, 175, 0.24)',
+    tintColor: 'rgba(251, 113, 133, 0.11)',
     items: [
       'Miss you',
       'Love you',
@@ -46,7 +54,11 @@ export const QUICK_REACTION_CATEGORIES: readonly QuickReactionCategory[] = [
   {
     id: 'sad',
     label: 'Sad',
+    emoji: '😢',
     accentHex: '#3b82f6',
+    borderColor: 'rgba(56, 189, 248, 0.85)',
+    haloColor: 'rgba(56, 189, 248, 0.24)',
+    tintColor: 'rgba(56, 189, 248, 0.10)',
     items: [
       'Feeling down today',
       'Rough day tbh',
@@ -73,7 +85,11 @@ export const QUICK_REACTION_CATEGORIES: readonly QuickReactionCategory[] = [
   {
     id: 'funny',
     label: 'Funny',
+    emoji: '😂',
     accentHex: '#f59e0b',
+    borderColor: 'rgba(245, 158, 11, 0.86)',
+    haloColor: 'rgba(251, 191, 36, 0.24)',
+    tintColor: 'rgba(245, 158, 11, 0.10)',
     items: [
       'LMAO',
       'No way',
@@ -100,7 +116,11 @@ export const QUICK_REACTION_CATEGORIES: readonly QuickReactionCategory[] = [
   {
     id: 'angry',
     label: 'Angry',
+    emoji: '😡',
     accentHex: '#ef4444',
+    borderColor: 'rgba(239, 68, 68, 0.86)',
+    haloColor: 'rgba(239, 68, 68, 0.24)',
+    tintColor: 'rgba(239, 68, 68, 0.10)',
     items: [
       'So mad rn',
       'Ugh why',
@@ -127,7 +147,11 @@ export const QUICK_REACTION_CATEGORIES: readonly QuickReactionCategory[] = [
   {
     id: 'happy',
     label: 'Happy',
+    emoji: '😊',
     accentHex: '#10b981',
+    borderColor: 'rgba(16, 185, 129, 0.85)',
+    haloColor: 'rgba(52, 211, 153, 0.24)',
+    tintColor: 'rgba(16, 185, 129, 0.10)',
     items: [
       'So happy rn!',
       'Best news ever',
@@ -154,7 +178,11 @@ export const QUICK_REACTION_CATEGORIES: readonly QuickReactionCategory[] = [
   {
     id: 'excited',
     label: 'Excited',
+    emoji: '🤩',
     accentHex: '#8b5cf6',
+    borderColor: 'rgba(139, 92, 246, 0.86)',
+    haloColor: 'rgba(167, 139, 250, 0.24)',
+    tintColor: 'rgba(139, 92, 246, 0.10)',
     items: [
       'LET’S GOOO!',
       'Can’t wait!!',
@@ -181,7 +209,11 @@ export const QUICK_REACTION_CATEGORIES: readonly QuickReactionCategory[] = [
   {
     id: 'supportive',
     label: 'Supportive',
+    emoji: '🤗',
     accentHex: '#06b6d4',
+    borderColor: 'rgba(20, 184, 166, 0.86)',
+    haloColor: 'rgba(45, 212, 191, 0.24)',
+    tintColor: 'rgba(20, 184, 166, 0.10)',
     items: [
       'You got this',
       'I’m here',
@@ -208,7 +240,11 @@ export const QUICK_REACTION_CATEGORIES: readonly QuickReactionCategory[] = [
   {
     id: 'surprise',
     label: 'Surprise',
+    emoji: '😮',
     accentHex: '#ec4899',
+    borderColor: 'rgba(236, 72, 153, 0.85)',
+    haloColor: 'rgba(244, 114, 182, 0.24)',
+    tintColor: 'rgba(236, 72, 153, 0.10)',
     items: [
       'WHAT?!',
       'Wait a second…',
@@ -233,3 +269,14 @@ export const QUICK_REACTION_CATEGORIES: readonly QuickReactionCategory[] = [
     ],
   },
 ];
+
+const QUICK_REACTION_BY_ID = new Map<QuickReactionCategoryId, QuickReactionCategory>(
+  QUICK_REACTION_CATEGORIES.map((category) => [category.id, category])
+);
+
+export function getQuickReactionCategory(
+  categoryId?: string | null
+): QuickReactionCategory | null {
+  if (!categoryId) return null;
+  return QUICK_REACTION_BY_ID.get(categoryId as QuickReactionCategoryId) || null;
+}

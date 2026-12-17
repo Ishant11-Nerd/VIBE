@@ -203,8 +203,13 @@ export const ChatInfoDrawer: React.FC<ChatInfoDrawerProps> = ({
         notify(`Unblocked ${label}`, 'success');
         setConfirmBlockAction(null);
       }
-    } catch {
-      notify('Could not update block setting. Please try again.', 'error');
+    } catch (err) {
+      const msg =
+        err instanceof Error &&
+        (err.message.includes('yourself') || err.message.includes('Invalid user'))
+          ? err.message
+          : 'Could not update block setting. Please try again.';
+      notify(msg, 'error');
     } finally {
       setProcessingBlock(false);
     }

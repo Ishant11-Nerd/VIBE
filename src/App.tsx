@@ -17,6 +17,8 @@ import { useVibe } from './context/VibeContext';
 import { useAppUpdater } from './hooks/useAppUpdater';
 import { useMobileViewport } from './hooks/useMobileViewport';
 import { AuthOnboarding } from './components/auth/AuthOnboarding';
+import { isCallSessionFresh } from './lib/callUtils';
+import { getServerNowMs } from './lib/dateUtils';
 import { db } from './lib/firebase';
 import { useResolvedMediaUrl } from './lib/media';
 import { computeTotalUnreadCount } from './lib/messagingUtils';
@@ -41,6 +43,7 @@ import {
   ActiveCallModal,
   IncomingCallBanner,
 } from './components/calls/CallOverlay';
+import { ArchivedChatsView } from './components/chat/ArchivedChatsView';
 import { ChatWindow } from './components/chat/ChatWindow';
 import { ConversationList } from './components/chat/ConversationList';
 import { NewGroupModal } from './components/chat/NewGroupModal';
@@ -115,12 +118,14 @@ export default function App() {
     return 'chats';
   });
   const [selectedChatId, setSelectedChatId] = useState<string | null>(null);
+  const [showArchived, setShowArchived] = useState(false);
   const [inSettingsSubView, setInSettingsSubView] = useState(false);
   const [showNewGroup, setShowNewGroup] = useState(false);
   const [showStarred, setShowStarred] = useState(false);
   const [showStatusCreator, setShowStatusCreator] = useState(false);
   const [viewingStatusGroup, setViewingStatusGroup] = useState<GroupedAuthorStatuses | null>(null);
   const [activeCall, setActiveCall] = useState<ActiveCallConfig | null>(null);
+  const [openedNotificationCall, setOpenedNotificationCall] = useState<CallSession | null>(null);
   const [pendingSharedText, setPendingSharedText] = useState<string>(() => consumePendingSharedText());
   const [notifStatus, setNotifStatus] = useState<AppNotificationStatus>(() => getNotificationStatus());
   const [notifDismissed, setNotifDismissed] = useState<boolean>(() => isNotificationPromptDismissed());
@@ -129,6 +134,8 @@ export default function App() {
   incomingCallRef.current = incomingCall;
   const activeCallRef = useRef<ActiveCallConfig | null>(null);
   activeCallRef.current = activeCall;
+  const blockedIdsRef = useRef<string[]>(blockedIds);
+  blockedIdsRef.current = blockedIds;
 
   useEffect(() => {
     const timer = window.setTimeout(() => setSplashDone(true), 1050);
@@ -138,12 +145,14 @@ export default function App() {
   // Reset chat/modal/call UI state whenever the active user changes or signs out
   useEffect(() => {
     setSelectedChatId(null);
+    setShowArchived(false);
     setInSettingsSubView(false);
     setShowNewGroup(false);
     setShowStarred(false);
     setShowStatusCreator(false);
     setViewingStatusGroup(null);
     setActiveCall(null);
+    setOpenedNotificationCall(null);
     setPendingSharedText('');
   }, [firebaseUser?.uid]);
 
@@ -268,7 +277,8 @@ export default function App() {
       if (call.kind !== 'voice') return;
       if (activeCallRef.current) return;
       dismissIncomingCallAlert(call.id);
-      setActiveCall({
+      setOpenedNotificationCall(null);
+      const nextConfig: ActiveCallConfig = {
         mode: 'incoming',
         callId: call.id,
         conversationId: call.conversationId,
@@ -280,12 +290,26 @@ export default function App() {
         myPhotoURL: profile.photoURL,
         targetUid: call.callerId,
         incomingOffer: call.offer,
-      });
+      };
+      activeCallRef.current = nextConfig;
+      setActiveCall(nextConfig);
     },
     [profile, profilesCache]
   );
 
-  // Handle Accept / Decline tapped directly from Android incoming call notification
+  // Sync openedNotificationCall once live Firestore listener resolves or clears
+  useEffect(() => {
+    if (!openedNotificationCall) return;
+    if (incomingCall && incomingCall.id === openedNotificationCall.id) {
+      setOpenedNotificationCall(null);
+      return;
+    }
+    if (activeCall && activeCall.callId === openedNotificationCall.id) {
+      setOpenedNotificationCall(null);
+    }
+  }, [incomingCall, activeCall, openedNotificationCall]);
+
+  // Handle Accept / Decline / Open tapped directly from Android incoming call notification
   useEffect(() => {
     if (!profile) return;
 
@@ -293,14 +317,15 @@ export default function App() {
       const payload = consumePendingNativeCallAction();
       if (!payload) return;
       const { callId, action } = payload;
-      dismissIncomingCallAlert(callId);
 
       if (action === 'decline') {
+        dismissIncomingCallAlert(callId);
+        setOpenedNotificationCall(null);
         await endCallSession(callId, 'declined');
         return;
       }
 
-      if (action === 'accept') {
+      if (action === 'accept' || action === 'open') {
         let targetCall =
           incomingCallRef.current && incomingCallRef.current.id === callId
             ? incomingCallRef.current
@@ -310,7 +335,13 @@ export default function App() {
             const snap = await getDoc(doc(db, 'calls', callId));
             if (snap.exists()) {
               const data = snap.data() as Omit<CallSession, 'id'>;
-              if (data.status === 'ringing' && data.offer && data.kind === 'voice') {
+              const createdMs = data.createdAt?.toMillis?.() || 0;
+              if (
+                data.status === 'ringing' &&
+                data.offer &&
+                data.kind === 'voice' &&
+                isCallSessionFresh(createdMs, getServerNowMs(), 90_000)
+              ) {
                 targetCall = { id: snap.id, ...data };
               }
             }
@@ -318,8 +349,20 @@ export default function App() {
             // Ignore stale call lookup error
           }
         }
-        if (targetCall) {
+        if (!targetCall) {
+          dismissIncomingCallAlert(callId);
+          notify('This call has already ended.', 'info');
+          return;
+        }
+        if (blockedIdsRef.current.includes(targetCall.callerId)) {
+          dismissIncomingCallAlert(callId);
+          return;
+        }
+        if (action === 'accept') {
+          dismissIncomingCallAlert(callId);
           acceptCallSession(targetCall);
+        } else if (!incomingCallRef.current && !activeCallRef.current) {
+          setOpenedNotificationCall(targetCall);
         }
       }
     };
@@ -332,7 +375,7 @@ export default function App() {
       window.removeEventListener('vibe-native-call-action', onNativeCallAction);
       window.removeEventListener('focus', onNativeCallAction);
     };
-  }, [profile, acceptCallSession]);
+  }, [profile, acceptCallSession, notify]);
 
   // Android predictive back button / swipe-back coordination
   const canNavigateBack = Boolean(
@@ -343,6 +386,7 @@ export default function App() {
       showStarred ||
       showNewGroup ||
       selectedChatId ||
+      (activeTab === 'chats' && showArchived) ||
       (activeTab === 'settings' && inSettingsSubView) ||
       activeTab !== 'chats'
   );
@@ -402,14 +446,20 @@ export default function App() {
         return;
       }
 
-      // 4. Inside a Settings sub-view (e.g., Themes): pop back to Settings root
+      // 4. Inside Archived Chats view: return to main Chats list
+      if (activeTab === 'chats' && showArchived) {
+        setShowArchived(false);
+        return;
+      }
+
+      // 5. Inside a Settings sub-view (e.g., Themes): pop back to Settings root
       if (activeTab === 'settings' && inSettingsSubView) {
         const ev = new CustomEvent('vibe-settings-back', { cancelable: true });
         window.dispatchEvent(ev);
         return;
       }
 
-      // 5. Return from secondary tabs to Chats home
+      // 6. Return from secondary tabs to Chats home
       if (activeTab !== 'chats') {
         setActiveTab('chats');
       }
@@ -428,6 +478,7 @@ export default function App() {
     showStarred,
     showNewGroup,
     selectedChatId,
+    showArchived,
     activeTab,
     inSettingsSubView,
   ]);
@@ -464,12 +515,13 @@ export default function App() {
 
   const openChat = (convId: string) => {
     setSelectedChatId(convId);
+    setShowArchived(Boolean(memberStates[convId]?.archived));
     setActiveTab('chats');
   };
 
   const handleStartCall = (targetUid: string, targetName: string) => {
     if (!profile || !selectedConversation) return;
-    if (activeCallRef.current) {
+    if (activeCallRef.current || incomingCallRef.current) {
       notify('A call is already in progress.', 'info');
       return;
     }
@@ -477,7 +529,7 @@ export default function App() {
       notify('Calling is disabled for blocked contacts.', 'error');
       return;
     }
-    setActiveCall({
+    const nextConfig: ActiveCallConfig = {
       mode: 'outgoing',
       callId: `call_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
       conversationId: selectedConversation.id,
@@ -488,7 +540,9 @@ export default function App() {
       myName: profile.displayName,
       myPhotoURL: profile.photoURL,
       targetUid,
-    });
+    };
+    activeCallRef.current = nextConfig;
+    setActiveCall(nextConfig);
   };
 
   if (!authReady || !splashDone || (firebaseUser && !profileLoaded)) {
@@ -596,7 +650,7 @@ export default function App() {
               src={profile.photoURL}
               name={profile.displayName}
               size="sm"
-              isOnline={profile.showOnlineStatus && isNetworkOnline}
+              isOnline={profile.showOnlineStatus && isNetworkOnline && profile.isOnline !== false}
               showOnlineDot
             />
             <div className="hidden xl:block text-left min-w-0">
@@ -667,14 +721,23 @@ export default function App() {
                   selectedConversation ? 'hidden lg:block' : 'block'
                 } w-full lg:w-80 xl:w-96 shrink-0 h-full`}
               >
-                <ConversationList
-                  selectedId={selectedChatId}
-                  onSelect={(id) => setSelectedChatId(id)}
-                  onOpenNewGroup={() => setShowNewGroup(true)}
-                  onOpenStarred={() => setShowStarred(true)}
-                  onOpenStatusCreator={() => setShowStatusCreator(true)}
-                  onViewStatus={(group) => setViewingStatusGroup(group)}
-                />
+                {showArchived ? (
+                  <ArchivedChatsView
+                    selectedId={selectedChatId}
+                    onSelect={(id) => setSelectedChatId(id)}
+                    onBack={() => setShowArchived(false)}
+                  />
+                ) : (
+                  <ConversationList
+                    selectedId={selectedChatId}
+                    onSelect={(id) => setSelectedChatId(id)}
+                    onOpenNewGroup={() => setShowNewGroup(true)}
+                    onOpenStarred={() => setShowStarred(true)}
+                    onOpenArchived={() => setShowArchived(true)}
+                    onOpenStatusCreator={() => setShowStatusCreator(true)}
+                    onViewStatus={(group) => setViewingStatusGroup(group)}
+                  />
+                )}
               </div>
 
               {/* Right Active Chat Panel */}
@@ -893,18 +956,28 @@ export default function App() {
         />
       )}
 
-      {incomingCall && !activeCall && (
+      {(incomingCall || openedNotificationCall) && !activeCall && (
         <IncomingCallBanner
-          call={incomingCall}
+          call={(incomingCall || openedNotificationCall)!}
           onDecline={() => {
-            dismissIncomingCallAlert(incomingCall.id);
-            void endCallSession(incomingCall.id, 'declined');
+            const target = (incomingCall || openedNotificationCall)!;
+            setOpenedNotificationCall(null);
+            dismissIncomingCallAlert(target.id);
+            void endCallSession(target.id, 'declined');
           }}
-          onAccept={() => acceptCallSession(incomingCall)}
+          onAccept={() => acceptCallSession((incomingCall || openedNotificationCall)!)}
         />
       )}
 
-      {activeCall && <ActiveCallModal config={activeCall} onEnded={() => setActiveCall(null)} />}
+      {activeCall && (
+        <ActiveCallModal
+          config={activeCall}
+          onEnded={() => {
+            activeCallRef.current = null;
+            setActiveCall(null);
+          }}
+        />
+      )}
 
       {pendingSharedText && (
         <ShareTargetModal

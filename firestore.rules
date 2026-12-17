@@ -131,6 +131,18 @@ service cloud.firestore {
         && incoming().updatedAt is timestamp;
     }
 
+
+    function isValidDeviceToken(deviceId) {
+      return incoming().keys().hasAll(['deviceId', 'token', 'platform', 'updatedAt'])
+        && incoming().keys().hasOnly(['deviceId', 'token', 'platform', 'appVersion', 'updatedAt'])
+        && incoming().deviceId == deviceId
+        && deviceId.matches('^[a-zA-Z0-9_-]{3,64}$')
+        && isNonEmptyString(incoming().token, 512)
+        && incoming().platform in ['android', 'windows', 'web']
+        && (!('appVersion' in incoming()) || isOptionalString(incoming().appVersion, 40))
+        && incoming().updatedAt is timestamp;
+    }
+
     function convDoc(convId) {
       return get(/databases/$(database)/documents/conversations/$(convId));
     }
@@ -241,8 +253,8 @@ service cloud.firestore {
           'conversationId', 'senderId', 'senderName', 'type', 'text',
           'mediaURL', 'mediaName', 'mediaSize', 'mediaMime', 'mediaDuration',
           'replyTo', 'forwarded', 'edited', 'deleted', 'reactions', 'readBy',
-          'deliveredTo', 'deliveredAt', 'readAt', 'effect', 'status', 'scheduledFor',
-          'expiresAt', 'createdAt', 'updatedAt'
+          'deliveredTo', 'deliveredAt', 'readAt', 'effect', 'reactionCategory', 'status',
+          'scheduledFor', 'expiresAt', 'createdAt', 'updatedAt'
         ])
         && incoming().conversationId == convId
         && isNonEmptyString(incoming().senderName, 60)
@@ -267,11 +279,39 @@ service cloud.firestore {
         && (!('deliveredAt' in incoming()) || incoming().deliveredAt is map)
         && (!('readAt' in incoming()) || incoming().readAt is map)
         && incoming().effect in ['none', 'love_burst', 'sparkle']
+        && (!('reactionCategory' in incoming())
+            || incoming().reactionCategory in ['love', 'sad', 'funny', 'angry', 'happy', 'excited', 'supportive', 'surprise'])
         && incoming().status in ['sent', 'scheduled', 'cancelled']
         && (!('scheduledFor' in incoming()) || incoming().scheduledFor is timestamp)
         && (!('expiresAt' in incoming()) || incoming().expiresAt is timestamp)
         && incoming().createdAt is timestamp
         && incoming().updatedAt is timestamp;
+    }
+
+
+    function isValidMessageReceiptMap(fieldName) {
+      return !(fieldName in incoming().diff(existing()).affectedKeys())
+        || (
+          existing().get(fieldName, {}) is map
+          && incoming()[fieldName] is map
+          && incoming()[fieldName].diff(existing().get(fieldName, {})).affectedKeys().hasOnly([request.auth.uid])
+          && request.auth.uid in incoming()[fieldName]
+          && incoming()[fieldName][request.auth.uid] == request.time
+        );
+    }
+
+    function isValidMessageReceiptUpdate(convId) {
+      return existing().senderId != request.auth.uid
+        && !isBlockedInDirectConvData(convDoc(convId).data)
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'readBy', 'readAt', 'deliveredTo', 'deliveredAt', 'updatedAt'
+        ])
+        && incoming().deliveredTo.hasAll(existing().deliveredTo)
+        && incoming().deliveredTo.toSet().difference(existing().deliveredTo.toSet()).hasOnly([request.auth.uid])
+        && incoming().readBy.hasAll(existing().readBy)
+        && incoming().readBy.toSet().difference(existing().readBy.toSet()).hasOnly([request.auth.uid])
+        && isValidMessageReceiptMap('deliveredAt')
+        && isValidMessageReceiptMap('readAt');
     }
 
     function isValidMemory() {
@@ -514,6 +554,17 @@ service cloud.firestore {
         allow delete: if isOwner(userId);
       }
 
+
+      // Registered FCM & Web Push device tokens (strict owner-only access)
+      match /devices/{deviceId} {
+        allow get: if isOwner(userId) && deviceId.matches('^[a-zA-Z0-9_-]{3,64}$');
+        allow list: if isOwner(userId);
+        allow create, update: if isOwner(userId)
+          && isValidDeviceToken(deviceId)
+          && incoming().updatedAt == request.time;
+        allow delete: if isOwner(userId) && deviceId.matches('^[a-zA-Z0-9_-]{3,64}$');
+      }
+
       // Starred messages (private to user)
       match /starredMessages/{starId} {
         allow get, list: if isOwner(userId);
@@ -725,6 +776,7 @@ service cloud.firestore {
           && incoming().conversationId == existing().conversationId
           && incoming().senderId == existing().senderId
           && incoming().senderName == existing().senderName
+          && incoming().get('reactionCategory', '') == existing().get('reactionCategory', '')
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
           && (
@@ -739,7 +791,7 @@ service cloud.firestore {
               && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
               && incoming().status in ['sent', 'cancelled'])
             || incoming().diff(existing()).affectedKeys().hasOnly(['reactions', 'updatedAt'])
-            || incoming().diff(existing()).affectedKeys().hasOnly(['readBy', 'readAt', 'deliveredTo', 'deliveredAt', 'updatedAt'])
+            || isValidMessageReceiptUpdate(conversationId)
           );
 
         allow delete: if isConversationMember(conversationId)
@@ -928,17 +980,22 @@ service cloud.firestore {
       allow update: if isVerified()
         && (existing().callerId == request.auth.uid || existing().calleeId == request.auth.uid)
         && incoming().status in ['ringing', 'active', 'ended', 'declined', 'missed']
+        && (!(existing().status in ['ended', 'declined', 'missed'])
+            || incoming().status in ['ended', 'declined', 'missed'])
         && incoming().updatedAt == request.time
         && (
           incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
-          || (existing().calleeId == request.auth.uid
+          || (!(existing().status in ['ended', 'declined', 'missed'])
+              && existing().calleeId == request.auth.uid
+              && incoming().status == 'active'
               && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'answer', 'updatedAt'])
               && incoming().answer is map
               && incoming().answer.keys().hasAll(['type', 'sdp'])
               && incoming().answer.keys().hasOnly(['type', 'sdp'])
               && incoming().answer.type == 'answer'
               && isNonEmptyString(incoming().answer.sdp, 25000))
-          || (existing().callerId == request.auth.uid
+          || (!(existing().status in ['ended', 'declined', 'missed'])
+              && existing().callerId == request.auth.uid
               && incoming().diff(existing()).affectedKeys().hasOnly(['offer', 'updatedAt'])
               && incoming().offer is map
               && incoming().offer.keys().hasAll(['type', 'sdp'])

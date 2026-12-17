@@ -37,3 +37,7 @@ src-tauri/target/
 google-services.json
 *firebase-adminsdk*.json
 *service-account*.json
+
+# Cloud Functions build & dependencies
+functions/lib/
+functions/node_modules/

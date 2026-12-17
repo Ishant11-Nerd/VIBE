@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {
   buildIceServers,
+  detectMissingMicrophone,
   formatCallDuration,
   isCallSessionFresh,
   mapCallMediaError,
@@ -65,7 +66,20 @@ function testIceCandidateSerializationAndHelpers() {
 
   const permDenied = mapCallMediaError({ name: 'NotAllowedError', message: 'Permission denied' });
   assert.equal(permDenied.isPermissionError, true);
+  assert.equal(permDenied.isPermanentlyDenied, false);
   assert.match(permDenied.message, /Microphone access was denied/i);
+
+  const permPermanent = mapCallMediaError(
+    { name: 'NotAllowedError', code: 'PERMANENTLY_DENIED', message: 'Permission permanently denied' },
+    'android'
+  );
+  assert.equal(permPermanent.isPermissionError, true);
+  assert.equal(permPermanent.isPermanentlyDenied, true);
+  assert.match(permPermanent.message, /Open App Settings/i);
+
+  const winDenied = mapCallMediaError({ name: 'NotAllowedError', message: 'Permission denied' }, 'windows');
+  assert.equal(winDenied.isPermissionError, true);
+  assert.match(winDenied.message, /Windows Privacy Settings/i);
 
   const micMissing = mapCallMediaError({ name: 'NotFoundError', message: 'Requested device not found' });
   assert.equal(micMissing.isPermissionError, false);
@@ -74,6 +88,12 @@ function testIceCandidateSerializationAndHelpers() {
   const busy = mapCallMediaError({ name: 'NotReadableError', message: 'Could not start audio source' });
   assert.equal(busy.isPermissionError, false);
   assert.match(busy.message, /microphone is currently busy/i);
+
+  const alreadyEnded = mapCallMediaError(new Error('This call has already ended.'));
+  assert.equal(alreadyEnded.isPermissionError, false);
+  assert.match(alreadyEnded.message, /already ended/i);
+
+  assert.equal(typeof detectMissingMicrophone, 'function');
 
   const now = 1_700_000_000_000;
   assert.equal(isCallSessionFresh(now - 10_000, now), true);
@@ -152,6 +172,13 @@ function testNativeBridgeWiring() {
     'setCallKeepScreenOn',
     'getCallMediaPermissionStatus',
     'requestCallMediaPermissions',
+    'hasMicrophoneHardware',
+    'setCallForegroundService',
+    'VibeCallForegroundService',
+    'VibeCallActionReceiver',
+    'FOREGROUND_SERVICE_MICROPHONE',
+    'AUDIOFOCUS_GAIN_TRANSIENT',
+    'permanently_denied',
     'openAppSettings',
     'setMediaPlaybackRequiresUserGesture(false)',
     'REQ_CALL_MEDIA',
@@ -161,16 +188,31 @@ function testNativeBridgeWiring() {
 
   const tauriLib = fs.readFileSync(path.join(rootDir, 'src-tauri', 'src', 'lib.rs'), 'utf8');
   assert.ok(tauriLib.includes('fn open_external_url'), 'Missing Tauri open_external_url command');
+  assert.ok(tauriLib.includes('fn open_windows_mic_settings'), 'Missing Tauri open_windows_mic_settings command');
+  assert.ok(tauriLib.includes('UserAttentionType::Informational'), 'Missing Tauri incoming call attention');
   assert.ok(
-    /invoke_handler\(tauri::generate_handler!\[[\s\S]*open_external_url[\s\S]*\]\)/.test(tauriLib),
-    'open_external_url must be registered in invoke_handler'
+    /invoke_handler\(tauri::generate_handler!\[[\s\S]*open_external_url[\s\S]*clear_windows_attention[\s\S]*open_windows_mic_settings[\s\S]*\]\)/.test(tauriLib),
+    'Windows call and link commands must be registered in invoke_handler'
   );
+
+  const webrtcSrc = fs.readFileSync(path.join(rootDir, 'src', 'lib', 'webrtc.ts'), 'utf8');
+  assert.ok(webrtcSrc.includes('runTransaction'), 'answerIncomingCall must validate ringing state transactionally');
+
+  const appSrc = fs.readFileSync(path.join(rootDir, 'src', 'App.tsx'), 'utf8');
+  assert.ok(appSrc.includes("action === 'accept' || action === 'open'"), 'App.tsx must handle open action from call notification');
+
+  const vibeCtxSrc = fs.readFileSync(path.join(rootDir, 'src', 'context', 'VibeContext.tsx'), 'utf8');
+  assert.ok(vibeCtxSrc.includes('isCallSessionFresh(createdMs, nowMs, 75_000)'), 'VibeContext must use clock-skew adjusted freshness check');
 
   const rules = fs.readFileSync(path.join(rootDir, 'firestore.rules'), 'utf8');
   assert.ok(rules.includes('match /calls/{callId}'), 'Missing /calls/{callId} rules');
   assert.ok(
     rules.includes("incoming().kind == 'voice'") && !rules.includes("incoming().kind in ['voice', 'video']"),
     'Firestore rules must restrict calls to voice-only'
+  );
+  assert.ok(
+    rules.includes("!(existing().status in ['ended', 'declined', 'missed'])"),
+    'Firestore rules must block resurrecting terminal calls'
   );
   assert.ok(
     !androidScript.includes('android.permission.CAMERA'),
