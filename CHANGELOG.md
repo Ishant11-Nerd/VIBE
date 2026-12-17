@@ -4,6 +4,20 @@ All notable changes to **VIBE** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/). Official releases are published through [GitHub Releases](https://github.com/Ishant11-Nerd/VIBE/releases) with Android APK, Windows Desktop Installer (`.exe`), and verified `SHA256SUMS.txt`.
 
+## [1.1.1] - 2026-12-17
+
+### What's New
+- Official **VIBE 1.1.1** (`v1.1.1`) patch release for **Windows Desktop** (`1.1.1`), **Android** (`1.1.1`, `versionCode 10102`), and **Web**—resolving the Windows auto-update loop and broken external release links while preserving all VIBE 1.1 messaging features.
+- **Reliable Windows Self-Updater:** Verified installers now hand off cleanly to an external supervisor process that waits for `VIBE.exe` to exit and release file locks, runs the NSIS update, checks the installed binary version on disk before relaunching, and clears or reports update state accurately without triggering repeat update popups.
+- **Working External Release & GitHub Links:** Added native Tauri external URL handling (`open_external_url`) and Android intent handling so tapping **Open Release**, **Download in Browser**, or GitHub links opens directly in your default browser.
+- **Authoritative Native Version & No Stale Offline Cache:** Windows now queries the compiled binary's embedded version (`get_windows_app_version`) and disables VitePWA/Workbox caching inside native Android/Windows shells so updated releases never load cached older JS bundles.
+
+### Bug Fixes
+- Fixed Windows update loop where relaunching `VIBE.exe` could run while the old executable held file locks or re-execute cached `1.0.0` Service Worker bundles.
+- Fixed Windows marking an update as installed prematurely when launching the installer instead of waiting for verified on-disk completion.
+- Fixed **What's New** post-update popup so it appears strictly after verified installation and is suppressed when an update fails or is cancelled.
+- Fixed **GitHub Release** and **Download in Browser** links inside Update and Release Announcement modals not opening on Windows Desktop.
+
 ## [1.1.0] - 2026-12-15
 
 ### What's New

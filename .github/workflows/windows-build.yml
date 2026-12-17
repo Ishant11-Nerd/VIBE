@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Semantic version for the Windows installer (leave blank to use version.json, e.g. 1.0.0)"
+        description: "Semantic version for the Windows installer (leave blank to use version.json, e.g. 1.1.1)"
         required: false
         default: ""
 

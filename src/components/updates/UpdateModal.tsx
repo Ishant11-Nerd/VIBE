@@ -60,11 +60,12 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
   const selection = getPlatformAssetSelection(release, installed.platform);
   const isDownloading = progress.stage === 'downloading';
   const isVerifying = progress.stage === 'verifying';
+  const isInstalling = progress.stage === 'installing';
   const isPermissionRequired = progress.stage === 'permission_required';
   const isReadyToInstall = progress.stage === 'ready_to_install';
   const isInstallerLaunched = progress.stage === 'installer_launched';
   const isError = progress.stage === 'error';
-  const isBusy = isDownloading || isVerifying;
+  const isBusy = isDownloading || isVerifying || isInstalling;
 
   const { whatsNew, newFeatures, improvements, bugFixes, rawNotes } = release.changelog;
   const hasStructuredNotes =
@@ -207,12 +208,16 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
           </div>
 
           {/* Live Download & Verification Progress */}
-          {(isDownloading || isVerifying) && (
+          {(isDownloading || isVerifying || isInstalling) && (
             <div className="rounded-2xl p-3.5 bg-[var(--vibe-app-bg)] border border-[var(--vibe-border)] space-y-2">
               <div className="flex items-center justify-between text-xs font-semibold">
                 <span className="flex items-center gap-2">
                   <Loader2 className="w-3.5 h-3.5 animate-spin" style={{ color: 'var(--vibe-accent)' }} />
-                  {isVerifying ? 'Verifying SHA-256 & package signature...' : progress.message || 'Downloading update...'}
+                  {isInstalling
+                    ? progress.message || 'Installing verified update & restarting...'
+                    : isVerifying
+                      ? 'Verifying SHA-256 & package signature...'
+                      : progress.message || 'Downloading update...'}
                 </span>
                 <span className="tabular-nums font-bold">{progress.progress}%</span>
               </div>
@@ -308,6 +313,7 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
                   'package_mismatch',
                   'downgrade_blocked',
                   'untrusted_url',
+                  'already_installed',
                 ].includes(progress.errorCode || '') && (
                   <button
                     type="button"
@@ -334,7 +340,13 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
             {isBusy ? (
               <>
                 <Loader2 className="w-4 h-4 animate-spin" />
-                <span>{isVerifying ? 'VERIFYING...' : `DOWNLOADING ${progress.progress}%`}</span>
+                <span>
+                  {isInstalling
+                    ? 'INSTALLING...'
+                    : isVerifying
+                      ? 'VERIFYING...'
+                      : `DOWNLOADING ${progress.progress}%`}
+                </span>
               </>
             ) : (
               <>

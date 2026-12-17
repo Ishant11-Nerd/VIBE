@@ -777,7 +777,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onSubViewChange, upd
             WebRTC P2P voice calling, Android Capacitor, and Windows Tauri Desktop.
           </p>
           <p className="text-[11px] font-mono text-[var(--vibe-text-muted)]">
-            Version: {updater?.installed.releaseLabel || 'VIBE 1.1'} (v{updater?.installed.versionName || '1.1.0'}) · Project:{' '}
+            Version: {updater?.installed.releaseLabel || 'VIBE 1.1'} (v{updater?.installed.versionName || '1.1.1'}) · Project:{' '}
             {firebaseProjectConfig.projectId}
           </p>
         </section>

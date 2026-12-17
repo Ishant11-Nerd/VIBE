@@ -322,8 +322,8 @@ test('Release announcements support platform separation, dismissal, snoozing, an
   assert.equal(macWebAction.downloadUrl, 'https://ishant11-nerd.github.io/VIBE/');
 });
 
-// 6. VIBE 1.1.0 Version Bump & Package Integrity
-test('App manifests are bumped cleanly to VIBE 1.1 (1.1.0 / Android 1.1) with com.vibe.messaging package IDs preserved', () => {
+// 6. VIBE 1.1.1 Version Bump & Package Integrity
+test('App manifests are bumped cleanly to VIBE 1.1 (1.1.1 / Android 1.1.1, versionCode 10102) with com.vibe.messaging package IDs preserved', () => {
   const versionJson = JSON.parse(fs.readFileSync(path.join(ROOT, 'version.json'), 'utf8'));
   const pkgJson = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
   const tauriConf = JSON.parse(
@@ -331,16 +331,16 @@ test('App manifests are bumped cleanly to VIBE 1.1 (1.1.0 / Android 1.1) with co
   );
   const cargoToml = fs.readFileSync(path.join(ROOT, 'src-tauri', 'Cargo.toml'), 'utf8');
 
-  assert.equal(versionJson.versionName, '1.1.0');
-  assert.equal(versionJson.androidVersionName, '1.1');
+  assert.equal(versionJson.versionName, '1.1.1');
+  assert.equal(versionJson.androidVersionName, '1.1.1');
   assert.equal(versionJson.releaseLabel, 'VIBE 1.1');
-  assert.equal(versionJson.versionCode, 10101);
+  assert.equal(versionJson.versionCode, 10102);
   assert.equal(versionJson.androidPackageId, 'com.vibe.messaging');
   assert.equal(versionJson.windowsIdentifier, 'com.vibe.messaging');
-  assert.equal(pkgJson.version, '1.1.0');
-  assert.equal(tauriConf.version, '1.1.0');
+  assert.equal(pkgJson.version, '1.1.1');
+  assert.equal(tauriConf.version, '1.1.1');
   assert.equal(tauriConf.identifier, 'com.vibe.messaging');
-  assert.match(cargoToml, /^version\s*=\s*"1\.1\.0"/m);
+  assert.match(cargoToml, /^version\s*=\s*"1\.1\.1"/m);
 });
 
 console.log(`\nAll ${passed} VIBE 1.1 verification tests passed!`);

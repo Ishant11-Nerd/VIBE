@@ -90,6 +90,7 @@ export interface UpdateDownloadProgress {
     | 'idle'
     | 'downloading'
     | 'verifying'
+    | 'installing'
     | 'permission_required'
     | 'ready_to_install'
     | 'installer_launched'
@@ -100,6 +101,14 @@ export interface UpdateDownloadProgress {
   totalBytes: number;
   message: string;
   errorCode?: string;
+}
+
+export interface WindowsUpdateReconciliation {
+  outcome: 'none' | 'succeeded' | 'failed' | 'in_progress';
+  installedVersion: string;
+  targetVersion?: string | null;
+  previousVersion?: string | null;
+  errorMessage?: string | null;
 }
 
 const STORAGE_AUTO_CHECK_KEY = 'vibe_auto_update_check';
@@ -714,17 +723,51 @@ export function getPlatformAssetSelection(
   return release.androidAsset;
 }
 
+export async function reconcileWindowsUpdateState(): Promise<WindowsUpdateReconciliation> {
+  const fallback = getInstalledAppInfo();
+  if (!isTauriDesktopApp() || typeof window === 'undefined') {
+    return {
+      outcome: 'none',
+      installedVersion: fallback.versionName,
+    };
+  }
+  try {
+    const tauriInternals = (
+      window as unknown as {
+        __TAURI_INTERNALS__?: {
+          invoke: <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
+        };
+      }
+    ).__TAURI_INTERNALS__;
+    if (tauriInternals?.invoke) {
+      const res = await tauriInternals.invoke<WindowsUpdateReconciliation>(
+        'reconcile_windows_update_state'
+      );
+      if (res && typeof res.outcome === 'string' && typeof res.installedVersion === 'string') {
+        return res;
+      }
+    }
+  } catch {
+    // Fallback cleanly if older binary lacks reconcile command
+  }
+  const authoritative = await fetchAuthoritativeAppInfo();
+  return {
+    outcome: 'none',
+    installedVersion: authoritative.versionName,
+  };
+}
+
 /**
  * Starts downloading and installing an update on the active platform:
  * - Android APK: Native Java downloader with live progress, SHA-256 verification, package & signing cert checks, and Android Package Installer
- * - Windows Desktop (Tauri): Native Rust downloader/updater with SHA-256 verification & NSIS installer launch
+ * - Windows Desktop (Tauri): Native Rust downloader with SHA-256 verification & detached NSIS supervisor that closes VIBE, installs, verifies EXE version, and relaunches
  * - Web PWA: Opens the verified GitHub Release asset download cleanly
  */
 export async function startPlatformUpdateDownload(
   release: VibeReleaseInfo,
   onProgress: (ev: UpdateDownloadProgress) => void
 ): Promise<void> {
-  const installed = getInstalledAppInfo();
+  const installed = await fetchAuthoritativeAppInfo();
   let activeRelease = release;
 
   if (isNativeAndroidApp() || isTauriDesktopApp()) {
@@ -752,6 +795,18 @@ export async function startPlatformUpdateDownload(
       }
     } catch {
       // Fall back cleanly to the provided release snapshot if refresh fails
+    }
+
+    if (!isNewerStableVersion(activeRelease.version, installed.versionName)) {
+      onProgress({
+        stage: 'error',
+        progress: 0,
+        bytesDownloaded: 0,
+        totalBytes: 0,
+        message: `VIBE v${installed.versionName} is already installed and up to date.`,
+        errorCode: 'already_installed',
+      });
+      return;
     }
   }
 
@@ -907,21 +962,20 @@ export async function startPlatformUpdateDownload(
         message: 'Downloading VIBE Windows installer...',
       });
 
-      markPendingPostUpdateVersion(activeRelease.version);
-
       await tauriInternals.invoke('download_and_install_windows_update', {
         downloadUrl: sel.asset.browser_download_url,
         expectedSha256: verifiedWinSha256,
         fileName: sel.asset.name,
+        targetVersion: activeRelease.version,
       });
 
       onProgress({
-        stage: 'installer_launched',
+        stage: 'installing',
         progress: 100,
         bytesDownloaded: sel.asset.size || 0,
         totalBytes: sel.asset.size || 0,
         message:
-          'Verified installer launched. VIBE will close automatically so setup can complete cleanly—follow the installer prompt, then reopen VIBE.',
+          'Verified update ready. Closing VIBE to apply the update and restart automatically...',
       });
     } catch (err) {
       onProgress({

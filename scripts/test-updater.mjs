@@ -373,11 +373,92 @@ test('detectPostUpdateWhatsNew triggers on Android and Windows upgrades includin
 
   // Web platform does not auto-pop native post-update modal
   const webUpgrade = whatsNew.detectPostUpdateWhatsNew({
-    installedVersion: '1.1.0',
+    installedVersion: '1.1.1',
     platform: 'web',
     storage: createMemoryStorage({ [whatsNew.LAST_SEEN_APP_VERSION_KEY]: '1.0.0' }),
   });
   assert.equal(webUpgrade.shouldShow, false);
+});
+
+// 8. VIBE 1.1.1 Windows Auto-Update Loop Prevention & Lifecycle Guarantees
+test('Version progression handles 1.0.0/1.1.0 -> 1.1.1 upgrades and blocks equal/downgrade installs', () => {
+  assert.equal(appVersion.isNewerStableVersion('v1.1.1', '1.0.0'), true);
+  assert.equal(appVersion.isNewerStableVersion('v1.1.1', '1.1'), true);
+  assert.equal(appVersion.isNewerStableVersion('v1.1.1', '1.1.0'), true);
+  assert.equal(appVersion.isNewerStableVersion('v1.1.1', '1.1.1'), false);
+  assert.equal(appVersion.isNewerStableVersion('v1.1.1', '1.2.0'), false);
+  assert.equal(appVersion.isNewerStableVersion('v1.1.2-rc.1', '1.1.1'), false);
+});
+
+test('1.1.1 What\'s New entry and failed-update suppression behave cleanly across restarts', () => {
+  const entry111 = whatsNew.getWhatsNewForVersion('1.1.1');
+  assert.equal(entry111.version, '1.1.1');
+  assert.ok(entry111.highlights.length >= 3);
+
+  // Simulate an update attempt that failed before completion: pending key is cleared, LAST_SEEN stays 1.0.0 -> no false What's New
+  const failedStorage = createMemoryStorage({
+    [whatsNew.LAST_SEEN_APP_VERSION_KEY]: '1.0.0',
+    [whatsNew.PENDING_POST_UPDATE_VERSION_KEY]: '1.1.1',
+  });
+  whatsNew.clearPendingPostUpdateVersion(failedStorage);
+  const onFailedRestart = whatsNew.detectPostUpdateWhatsNew({
+    installedVersion: '1.0.0',
+    platform: 'windows',
+    storage: failedStorage,
+  });
+  assert.equal(onFailedRestart.shouldShow, false);
+  assert.equal(failedStorage.getItem(whatsNew.PENDING_POST_UPDATE_VERSION_KEY), null);
+
+  // Simulate verified upgrade 1.0.0 -> 1.1.1: shows once, then stays hidden across future restarts
+  const successStorage = createMemoryStorage({
+    [whatsNew.LAST_SEEN_APP_VERSION_KEY]: '1.0.0',
+  });
+  const onSuccess = whatsNew.detectPostUpdateWhatsNew({
+    installedVersion: '1.1.1',
+    platform: 'windows',
+    storage: successStorage,
+  });
+  assert.equal(onSuccess.shouldShow, true);
+  assert.equal(onSuccess.previousVersion, '1.0.0');
+  assert.equal(onSuccess.entry.version, '1.1.1');
+
+  whatsNew.acknowledgeWhatsNew('1.1.1', successStorage);
+  const onSecondLaunch = whatsNew.detectPostUpdateWhatsNew({
+    installedVersion: '1.1.1',
+    platform: 'windows',
+    storage: successStorage,
+  });
+  assert.equal(onSecondLaunch.shouldShow, false);
+});
+
+test('Windows Tauri updater and frontend enforce exit-before-install, disk version check, state reconciliation, and SW cache purge', () => {
+  const libRs = fs.readFileSync(path.join(ROOT, 'src-tauri', 'src', 'lib.rs'), 'utf8');
+  const updaterTs = fs.readFileSync(path.join(ROOT, 'src', 'lib', 'updater.ts'), 'utf8');
+  const hookTs = fs.readFileSync(path.join(ROOT, 'src', 'hooks', 'useAppUpdater.ts'), 'utf8');
+  const mainTsx = fs.readFileSync(path.join(ROOT, 'src', 'main.tsx'), 'utf8');
+
+  // Rust security + lifecycle invariants
+  assert.match(libRs, /fn get_windows_app_version\(/);
+  assert.match(libRs, /fn reconcile_windows_update_state\(/);
+  assert.match(libRs, /fn open_external_url\(/);
+  assert.match(libRs, /constant_time_eq/);
+  assert.match(libRs, /is_allowed_github_host/);
+  assert.match(libRs, /\[b'M', b'Z'\]/);
+  assert.match(libRs, /PENDING_STATE_FILENAME/);
+  assert.match(libRs, /app_for_exit\.exit\(0\)/);
+  assert.match(libRs, /Start-Process -FilePath \$installerPath -ArgumentList @\('\/S'\) -Wait -PassThru/);
+  assert.match(libRs, /Compare-VersionTriplet \$diskTriplet \$targetTriplet/);
+
+  // Frontend never marks What's New on Windows before install, awaits authoritative version, and reconciles failures
+  assert.match(updaterTs, /export async function reconcileWindowsUpdateState\(/);
+  assert.match(updaterTs, /fetchAuthoritativeAppInfo\(\)/);
+  assert.match(updaterTs, /errorCode: 'already_installed'/);
+  assert.match(hookTs, /reconcile\.outcome === 'failed'/);
+  assert.match(hookTs, /reconcile\.outcome === 'succeeded'/);
+
+  // Native shells unregister stale Workbox SWs so old cached bundles never mask a binary upgrade
+  assert.match(mainTsx, /isNativeAndroidApp\(\) \|\| isTauriDesktopApp\(\)/);
+  assert.match(mainTsx, /k\.startsWith\('workbox-'\)/);
 });
 
 console.log(`\nAll ${passed} tests passed!`);

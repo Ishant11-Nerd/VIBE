@@ -73,7 +73,8 @@ export const ApplicationUpdatesSection: React.FC<ApplicationUpdatesSectionProps>
   const hasUpdate = (status === 'update_available' && Boolean(latestRelease)) || hasAnnouncementUpdate;
   const isDownloading = downloadProgress.stage === 'downloading';
   const isVerifying = downloadProgress.stage === 'verifying';
-  const isBusy = isDownloading || isVerifying;
+  const isInstalling = downloadProgress.stage === 'installing';
+  const isBusy = isDownloading || isVerifying || isInstalling;
 
   const assetSel = latestRelease
     ? getPlatformAssetSelection(latestRelease, installed.platform)
@@ -345,7 +346,7 @@ export const ApplicationUpdatesSection: React.FC<ApplicationUpdatesSectionProps>
           )}
 
           {/* Live Download Progress inside Settings */}
-          {(isDownloading || isVerifying) && (
+          {(isDownloading || isVerifying || isInstalling) && (
             <div className="space-y-1.5 pt-1">
               <div className="flex items-center justify-between text-xs font-semibold">
                 <span className="flex items-center gap-1.5">
@@ -419,6 +420,7 @@ export const ApplicationUpdatesSection: React.FC<ApplicationUpdatesSectionProps>
                   'package_mismatch',
                   'downgrade_blocked',
                   'untrusted_url',
+                  'already_installed',
                 ].includes(downloadProgress.errorCode || '') && (
                   <button
                     type="button"
@@ -445,9 +447,11 @@ export const ApplicationUpdatesSection: React.FC<ApplicationUpdatesSectionProps>
                 <Download className="w-3.5 h-3.5" />
                 <span>
                   {isBusy
-                    ? isVerifying
-                      ? 'Verifying...'
-                      : `Downloading ${downloadProgress.progress}%`
+                    ? isInstalling
+                      ? 'Installing...'
+                      : isVerifying
+                        ? 'Verifying...'
+                        : `Downloading ${downloadProgress.progress}%`
                     : 'Download & Update'}
                 </span>
               </button>

@@ -16,6 +16,19 @@ export interface ReleaseWhatsNewEntry {
 }
 
 const RELEASE_WHATS_NEW_BY_VERSION: Record<string, ReleaseWhatsNewEntry> = {
+  '1.1.1': {
+    version: '1.1.1',
+    releaseLabel: 'VIBE 1.1',
+    title: "Welcome to VIBE 1.1.1 — What's New",
+    subtitle: 'Your update is installed! Here is what changed in this release:',
+    highlights: [
+      'Reliable Windows Self-Updater: Updates now wait for VIBE to close cleanly, verify the updated executable on disk before restarting, and prevent repeated update loops.',
+      'Working Release & GitHub Links: Tapping Release or GitHub inside update screens now opens GitHub Releases directly in your browser on Android and Windows.',
+      'Clean Post-Update Experience: Verified updates trigger this What\'s New summary once on launch without stale offline cache overrides.',
+      'Includes All VIBE 1.1 Features: 3-state chevron delivery/read ticks, multiple 24-hour statuses with fullscreen uncropped viewer, Quick Reactions, expanded Love Mode, and rich link previews.',
+    ],
+    note: 'Note: Video calling remains postponed for a future release while WebRTC voice calling, voice messages, photos, and video attachments stay fully supported.',
+  },
   '1.1.0': {
     version: '1.1.0',
     releaseLabel: 'VIBE 1.1',
@@ -126,6 +139,17 @@ export function markPendingPostUpdateVersion(
   const normalized = parseSemver(targetVersion)?.raw || targetVersion;
   try {
     storage.setItem(PENDING_POST_UPDATE_VERSION_KEY, normalized);
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function clearPendingPostUpdateVersion(
+  storage: Pick<Storage, 'removeItem'> | null = defaultStorage()
+): void {
+  if (!storage) return;
+  try {
+    storage.removeItem(PENDING_POST_UPDATE_VERSION_KEY);
   } catch {
     // ignore storage errors
   }

@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Semantic version (leave blank to use version.json, e.g. 1.1.0)"
+        description: "Semantic version (leave blank to use version.json, e.g. 1.1.1)"
         required: false
         default: ""
       release_label:
@@ -57,7 +57,7 @@ jobs:
             const minor = Number(match[2]);
             const patch = Number(match[3]);
             const prerelease = match[4] || "";
-            const versionCode = Math.max(Number(cfg.versionCode || 10101), major * 10000 + minor * 100 + patch);
+            const versionCode = Math.max(Number(cfg.versionCode || 10102), major * 10000 + minor * 100 + patch);
             const androidVersionName = patch === 0 && !prerelease ? `${major}.${minor}` : clean;
             const releaseLabel = (process.env.INPUT_RELEASE_LABEL || "").trim() || cfg.releaseLabel || `VIBE ${major}.${minor}`;
             const tag = `v${clean}`;

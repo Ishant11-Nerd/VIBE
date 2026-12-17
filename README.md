@@ -46,12 +46,12 @@
 
 ## Downloads
 
-**Latest Stable Version:** `v1.1.0` (*VIBE 1.1*)
+**Latest Stable Version:** `v1.1.1` (*VIBE 1.1*)
 
 | Platform | Package | Download |
 | --- | --- | --- |
-| **Android** (Android 8.0+, App Version `1.1`) | Signed APK (`VIBE-v1.1.0-android.apk`) | **[Download Latest Android APK](https://github.com/Ishant11-Nerd/VIBE/releases/latest)** |
-| **Windows Desktop** (Windows 10 / 11 64-bit, Version `1.1.0`) | NSIS Installer (`VIBE-v1.1.0-windows-setup.exe`) | **[Download Latest Windows Installer](https://github.com/Ishant11-Nerd/VIBE/releases/latest)** |
+| **Android** (Android 8.0+, App Version `1.1.1`) | Signed APK (`VIBE-v1.1.1-android.apk`) | **[Download Latest Android APK](https://github.com/Ishant11-Nerd/VIBE/releases/latest)** |
+| **Windows Desktop** (Windows 10 / 11 64-bit, Version `1.1.1`) | NSIS Installer (`VIBE-v1.1.1-windows-setup.exe`) | **[Download Latest Windows Installer](https://github.com/Ishant11-Nerd/VIBE/releases/latest)** |
 | **Checksums** | Integrity Manifest (`SHA256SUMS.txt`) | **[Verify Release Checksums](https://github.com/Ishant11-Nerd/VIBE/releases/latest)** |
 | **All Versions** | Archive of Previous Releases | **[Browse Previous Releases](https://github.com/Ishant11-Nerd/VIBE/releases)** |
 
@@ -89,6 +89,7 @@
 
 | Version | Release Label | Platforms | Highlights | Release Link |
 | --- | --- | --- | --- | --- |
+| `v1.1.1` | **VIBE 1.1** | Android (`1.1.1`), Windows (`1.1.1`), Web | Fixed Windows auto-update loop (exit-before-install supervisor, on-disk version verification, Service Worker cache purge), fixed external GitHub Release links, and refined post-update What's New state reconciliation. | [View v1.1.1](https://github.com/Ishant11-Nerd/VIBE/releases/tag/v1.1.1) |
 | `v1.1.0` | **VIBE 1.1** | Android (`1.1`), Windows (`1.1.0`), Web | 3-state chevron delivery & read receipts, multiple statuses & uncropped fullscreen viewer, Quick Reactions, reliable UID identity, mobile keyboard & media viewer fixes, WebRTC voice calling (video calling postponed). | [View v1.1.0](https://github.com/Ishant11-Nerd/VIBE/releases/tag/v1.1.0) |
 | `v1.0.0` | **VIBE V1** | Android, Windows, Web | Initial public multi-platform release with native Android/Windows auto-updater, Tauri v2 desktop app, full custom theme engine, and automated release pipeline. | [View v1.0.0](https://github.com/Ishant11-Nerd/VIBE/releases/tag/v1.0.0) |
 

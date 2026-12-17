@@ -11,17 +11,17 @@
   const RELEASE_CONFIG = {
     owner: 'Ishant11-Nerd',
     repo: 'VIBE',
-    tag: 'v1.1.0',
-    releasePageUrl: 'https://github.com/Ishant11-Nerd/VIBE/releases/tag/v1.1.0',
+    tag: 'v1.1.1',
+    releasePageUrl: 'https://github.com/Ishant11-Nerd/VIBE/releases/tag/v1.1.1',
     android: {
-      filename: 'VIBE-v1.1.0-android.apk',
+      filename: 'VIBE-v1.1.1-android.apk',
       sizeText: '15.4 MB',
-      url: 'https://github.com/Ishant11-Nerd/VIBE/releases/download/v1.1.0/VIBE-v1.1.0-android.apk',
+      url: 'https://github.com/Ishant11-Nerd/VIBE/releases/download/v1.1.1/VIBE-v1.1.1-android.apk',
     },
     windows: {
-      filename: 'VIBE-v1.1.0-windows-setup.exe',
+      filename: 'VIBE-v1.1.1-windows-setup.exe',
       sizeText: '8.1 MB',
-      url: 'https://github.com/Ishant11-Nerd/VIBE/releases/download/v1.1.0/VIBE-v1.1.0-windows-setup.exe',
+      url: 'https://github.com/Ishant11-Nerd/VIBE/releases/download/v1.1.1/VIBE-v1.1.1-windows-setup.exe',
     },
   };
 

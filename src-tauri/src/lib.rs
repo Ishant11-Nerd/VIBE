@@ -1,15 +1,22 @@
 use futures_util::StreamExt;
 use reqwest::redirect::Policy;
-use serde::Serialize;
+use reqwest::Url;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fs::{self, File};
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::{Emitter, Manager, WebviewWindow};
-use reqwest::Url;
 
 const TRUSTED_RELEASE_PREFIX: &str = "https://github.com/Ishant11-Nerd/VIBE/releases/download/";
+const PENDING_STATE_FILENAME: &str = "pending-update-state.json";
+
+#[cfg(target_os = "windows")]
+use std::os::windows::process::CommandExt;
+#[cfg(target_os = "windows")]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -19,6 +26,85 @@ struct DesktopUpdateProgress {
     bytes_downloaded: u64,
     total_bytes: u64,
     message: String,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PendingWindowsUpdateState {
+    from_version: String,
+    target_version: String,
+    expected_sha256: String,
+    installer_path: String,
+    target_exe_path: String,
+    status: String,
+    error_message: Option<String>,
+    updated_at_ms: u64,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct WindowsUpdateReconciliation {
+    outcome: String,
+    installed_version: String,
+    target_version: Option<String>,
+    previous_version: Option<String>,
+    error_message: Option<String>,
+}
+
+fn now_epoch_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn parse_semver_triplet(raw: &str) -> Option<(u64, u64, u64)> {
+    let cleaned = raw.trim().trim_start_matches(['v', 'V']);
+    let core = cleaned.split(['-', '+']).next()?.trim();
+    if core.is_empty() {
+        return None;
+    }
+    let mut parts = core.split('.');
+    let major: u64 = parts.next()?.parse().ok()?;
+    let minor: u64 = parts.next().unwrap_or("0").parse().ok()?;
+    let patch: u64 = parts.next().unwrap_or("0").parse().ok()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    Some((major, minor, patch))
+}
+
+fn compare_semver_triplets(a: &str, b: &str) -> Option<std::cmp::Ordering> {
+    let pa = parse_semver_triplet(a)?;
+    let pb = parse_semver_triplet(b)?;
+    Some(pa.cmp(&pb))
+}
+
+fn pending_update_state_path(app: &tauri::AppHandle) -> PathBuf {
+    if let Ok(local_dir) = app.path().app_local_data_dir() {
+        let _ = fs::create_dir_all(&local_dir);
+        return local_dir.join(PENDING_STATE_FILENAME);
+    }
+    std::env::temp_dir()
+        .join("vibe-updates")
+        .join(PENDING_STATE_FILENAME)
+}
+
+fn cleanup_temp_updates_dir(keep_installer_for_in_progress: bool) {
+    let updates_dir = std::env::temp_dir().join("vibe-updates");
+    if !updates_dir.exists() {
+        return;
+    }
+    if !keep_installer_for_in_progress {
+        if let Ok(entries) = fs::read_dir(&updates_dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_file() {
+                    let _ = fs::remove_file(path);
+                }
+            }
+        }
+    }
 }
 
 fn emit_progress(window: &WebviewWindow, payload: &DesktopUpdateProgress) {
@@ -69,9 +155,319 @@ fn sanitize_installer_filename(raw: &str) -> Result<String, String> {
     Ok(cleaned)
 }
 
+#[cfg(target_os = "windows")]
+fn write_windows_apply_script(script_path: &Path) -> Result<(), String> {
+    // Reads parameters strictly from pending-update-state.json so paths containing spaces or special characters are never interpolated into script code.
+    let ps_script = r#"param(
+  [Parameter(Mandatory=$true)][string]$StateFile,
+  [Parameter(Mandatory=$true)][int]$AppPid
+)
+
+$ErrorActionPreference = 'Stop'
+
+function Read-UpdateState([string]$Path) {
+  if (-not (Test-Path -LiteralPath $Path)) { return $null }
+  $raw = Get-Content -LiteralPath $Path -Raw -Encoding UTF8
+  return $raw | ConvertFrom-Json
+}
+
+function Write-UpdateState([string]$Path, $StateObj) {
+  $json = $StateObj | ConvertTo-Json -Depth 6
+  $utf8NoBom = New-Object System.Text.UTF8Encoding $false
+  [System.IO.File]::WriteAllText($Path, $json, $utf8NoBom)
+}
+
+function Parse-VersionTriplet([string]$Raw) {
+  if ([string]::IsNullOrWhiteSpace($Raw)) { return $null }
+  $clean = ($Raw.Trim() -replace '^[vV]', '')
+  $core = ($clean -split '[-+ ]')[0].Trim()
+  if ($core -match '^(\d+)\.(\d+)(?:\.(\d+))?(?:\.\d+)?$') {
+    $maj = [int]$Matches[1]
+    $min = [int]$Matches[2]
+    $pat = if ($Matches[3]) { [int]$Matches[3] } else { 0 }
+    return @($maj, $min, $pat)
+  }
+  return $null
+}
+
+function Compare-VersionTriplet($A, $B) {
+  if ($null -eq $A -or $null -eq $B) { return $null }
+  for ($i = 0; $i -lt 3; $i++) {
+    if ($A[$i] -gt $B[$i]) { return 1 }
+    if ($A[$i] -lt $B[$i]) { return -1 }
+  }
+  return 0
+}
+
+function Resolve-InstalledExePath([string]$PreferredPath) {
+  $candidates = New-Object System.Collections.Generic.List[string]
+  if (-not [string]::IsNullOrWhiteSpace($PreferredPath)) {
+    $candidates.Add($PreferredPath)
+  }
+  if ($env:LOCALAPPDATA) {
+    $candidates.Add((Join-Path $env:LOCALAPPDATA 'VIBE\VIBE.exe'))
+  }
+  foreach ($regPath in @(
+    'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\VIBE',
+    'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\com.vibe.messaging',
+    'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\VIBE',
+    'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\com.vibe.messaging'
+  )) {
+    try {
+      if (Test-Path $regPath) {
+        $props = Get-ItemProperty -Path $regPath -ErrorAction SilentlyContinue
+        if ($props.InstallLocation) {
+          $candidates.Add((Join-Path $props.InstallLocation 'VIBE.exe'))
+        }
+        if ($props.DisplayIcon) {
+          $iconExe = ($props.DisplayIcon -split ',')[0].Trim('"').Trim()
+          if ($iconExe.ToLowerInvariant().EndsWith('.exe')) {
+            $candidates.Add($iconExe)
+          }
+        }
+      }
+    } catch {}
+  }
+
+  foreach ($c in $candidates) {
+    if (-not [string]::IsNullOrWhiteSpace($c) -and (Test-Path -LiteralPath $c)) {
+      return $c
+    }
+  }
+  return $PreferredPath
+}
+
+$state = $null
+try {
+  $state = Read-UpdateState -Path $StateFile
+  if ($null -eq $state) { exit 1 }
+
+  $installerPath = [string]$state.installerPath
+  $preferredExe = [string]$state.targetExePath
+  $targetVersion = [string]$state.targetVersion
+
+  # 1. Wait for current VIBE.exe PID and any residual VIBE processes holding locks to exit completely
+  $deadline = (Get-Date).AddSeconds(25)
+  while ((Get-Date) -lt $deadline) {
+    $stillRunning = $false
+    try {
+      $p = Get-Process -Id $AppPid -ErrorAction SilentlyContinue
+      if ($p -and -not $p.HasExited) { $stillRunning = $true }
+    } catch {}
+    if (-not $stillRunning -and -not [string]::IsNullOrWhiteSpace($preferredExe)) {
+      try {
+        $samePathProcs = Get-Process -Name 'VIBE' -ErrorAction SilentlyContinue | Where-Object {
+          $_.Path -and ($_.Path -ieq $preferredExe)
+        }
+        if ($samePathProcs) { $stillRunning = $true }
+      } catch {}
+    }
+    if (-not $stillRunning) { break }
+    Start-Sleep -Milliseconds 250
+  }
+
+  # Allow Windows filesystem & child msedgewebview2.exe handles to flush cleanly
+  Start-Sleep -Milliseconds 900
+
+  if (-not (Test-Path -LiteralPath $installerPath)) {
+    $state.status = 'failed'
+    $state.errorMessage = 'Verified installer file disappeared before installation could begin.'
+    $state.updatedAtMs = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+    Write-UpdateState -Path $StateFile -StateObj $state
+    if (Test-Path -LiteralPath $preferredExe) { Start-Process -FilePath $preferredExe }
+    exit 1
+  }
+
+  # 2. Run the verified Windows installer cleanly after VIBE.exe locks are gone
+  $ext = [System.IO.Path]::GetExtension($installerPath).ToLowerInvariant()
+  $exitCode = -1
+
+  if ($ext -eq '.msi') {
+    $proc = Start-Process -FilePath 'msiexec.exe' -ArgumentList @('/i', $installerPath, '/passive', '/norestart') -Wait -PassThru
+    $exitCode = $proc.ExitCode
+  } else {
+    $proc = Start-Process -FilePath $installerPath -ArgumentList @('/S') -Wait -PassThru
+    $exitCode = $proc.ExitCode
+    if ($exitCode -ne 0) {
+      # Retry interactively once if elevation/UAC or a prompt is required
+      $procInteractive = Start-Process -FilePath $installerPath -Wait -PassThru
+      $exitCode = $procInteractive.ExitCode
+    }
+  }
+
+  Start-Sleep -Milliseconds 600
+  $resolvedExe = Resolve-InstalledExePath -PreferredPath $preferredExe
+
+  if ($exitCode -ne 0) {
+    $state.status = 'failed'
+    $state.errorMessage = "Windows installer did not complete (exit code $exitCode). Your previous VIBE installation was preserved."
+    $state.updatedAtMs = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+    Write-UpdateState -Path $StateFile -StateObj $state
+    if ($resolvedExe -and (Test-Path -LiteralPath $resolvedExe)) {
+      Start-Process -FilePath $resolvedExe
+    }
+    exit 1
+  }
+
+  # 3. Verify the installed VIBE.exe binary on disk actually carries the target version
+  $targetTriplet = Parse-VersionTriplet -Raw $targetVersion
+  $diskTriplet = $null
+  $diskVersionText = ''
+  if ($resolvedExe -and (Test-Path -LiteralPath $resolvedExe)) {
+    try {
+      $vi = (Get-Item -LiteralPath $resolvedExe).VersionInfo
+      $diskVersionText = if ($vi.ProductVersion) { $vi.ProductVersion } else { $vi.FileVersion }
+      $diskTriplet = Parse-VersionTriplet -Raw $diskVersionText
+    } catch {}
+  }
+
+  $versionConfirmed = $false
+  if ($null -ne $targetTriplet -and $null -ne $diskTriplet) {
+    $cmp = Compare-VersionTriplet $diskTriplet $targetTriplet
+    if ($cmp -ge 0) { $versionConfirmed = $true }
+  } elseif (-not $resolvedExe -or -not (Test-Path -LiteralPath $resolvedExe)) {
+    $versionConfirmed = $false
+  }
+
+  if (-not $versionConfirmed) {
+    $foundLabel = if ($diskVersionText) { $diskVersionText } else { 'unknown version' }
+    $state.status = 'failed'
+    $state.errorMessage = "Installer finished, but VIBE on disk is still $foundLabel instead of v$targetVersion. Please close VIBE completely and run the installer manually."
+    $state.updatedAtMs = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+    Write-UpdateState -Path $StateFile -StateObj $state
+    if ($resolvedExe -and (Test-Path -LiteralPath $resolvedExe)) {
+      Start-Process -FilePath $resolvedExe
+    }
+    exit 1
+  }
+
+  # 4. Mark update as installed only after exit code == 0 and on-disk binary version matches, then clean temp installer and relaunch updated VIBE.exe
+  $state.status = 'installed'
+  $state.errorMessage = $null
+  $state.targetExePath = $resolvedExe
+  $state.updatedAtMs = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+  Write-UpdateState -Path $StateFile -StateObj $state
+
+  try { Remove-Item -LiteralPath $installerPath -Force -ErrorAction SilentlyContinue } catch {}
+  Start-Process -FilePath $resolvedExe
+  exit 0
+} catch {
+  $errMsg = $_.Exception.Message
+  if ($state) {
+    try {
+      $state.status = 'failed'
+      $state.errorMessage = "Windows update helper failed: $errMsg"
+      $state.updatedAtMs = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+      Write-UpdateState -Path $StateFile -StateObj $state
+    } catch {}
+  }
+  try {
+    $fallbackExe = if ($state -and $state.targetExePath) { [string]$state.targetExePath } else { '' }
+    if ($fallbackExe -and (Test-Path -LiteralPath $fallbackExe)) {
+      Start-Process -FilePath $fallbackExe
+    }
+  } catch {}
+  exit 1
+}
+"#;
+
+    fs::write(script_path, ps_script.as_bytes())
+        .map_err(|e| format!("Could not write Windows update supervisor script: {}", e))
+}
+
 #[tauri::command]
 fn get_windows_app_version(app: tauri::AppHandle) -> String {
     app.package_info().version.to_string()
+}
+
+#[tauri::command]
+fn reconcile_windows_update_state(app: tauri::AppHandle) -> Result<WindowsUpdateReconciliation, String> {
+    let installed_version = app.package_info().version.to_string();
+    let state_path = pending_update_state_path(&app);
+
+    if !state_path.exists() {
+        return Ok(WindowsUpdateReconciliation {
+            outcome: "none".to_string(),
+            installed_version,
+            target_version: None,
+            previous_version: None,
+            error_message: None,
+        });
+    }
+
+    let raw = match fs::read_to_string(&state_path) {
+        Ok(s) => s,
+        Err(_) => {
+            let _ = fs::remove_file(&state_path);
+            cleanup_temp_updates_dir(false);
+            return Ok(WindowsUpdateReconciliation {
+                outcome: "none".to_string(),
+                installed_version,
+                target_version: None,
+                previous_version: None,
+                error_message: None,
+            });
+        }
+    };
+
+    let state: PendingWindowsUpdateState = match serde_json::from_str(&raw) {
+        Ok(parsed) => parsed,
+        Err(_) => {
+            let _ = fs::remove_file(&state_path);
+            cleanup_temp_updates_dir(false);
+            return Ok(WindowsUpdateReconciliation {
+                outcome: "none".to_string(),
+                installed_version,
+                target_version: None,
+                previous_version: None,
+                error_message: None,
+            });
+        }
+    };
+
+    let reached_target = compare_semver_triplets(&installed_version, &state.target_version)
+        .map(|ord| ord != std::cmp::Ordering::Less)
+        .unwrap_or(false);
+
+    if reached_target {
+        let _ = fs::remove_file(&state_path);
+        cleanup_temp_updates_dir(false);
+        return Ok(WindowsUpdateReconciliation {
+            outcome: "succeeded".to_string(),
+            installed_version,
+            target_version: Some(state.target_version),
+            previous_version: Some(state.from_version),
+            error_message: None,
+        });
+    }
+
+    // Check if an installer failure was recorded OR if the user reopened the old binary after launching an update > 2s ago
+    let age_ms = now_epoch_ms().saturating_sub(state.updated_at_ms);
+    if state.status == "failed" || state.status == "installed" || age_ms > 2_000 {
+        let _ = fs::remove_file(&state_path);
+        cleanup_temp_updates_dir(false);
+        let msg = state.error_message.unwrap_or_else(|| {
+            format!(
+                "Update to v{} did not complete (installed version is still v{}). Please try again or download the installer from GitHub Releases.",
+                state.target_version, installed_version
+            )
+        });
+        return Ok(WindowsUpdateReconciliation {
+            outcome: "failed".to_string(),
+            installed_version,
+            target_version: Some(state.target_version),
+            previous_version: Some(state.from_version),
+            error_message: Some(msg),
+        });
+    }
+
+    Ok(WindowsUpdateReconciliation {
+        outcome: "in_progress".to_string(),
+        installed_version,
+        target_version: Some(state.target_version),
+        previous_version: Some(state.from_version),
+        error_message: None,
+    })
 }
 
 #[tauri::command]
@@ -81,7 +477,26 @@ async fn download_and_install_windows_update(
     download_url: String,
     expected_sha256: String,
     file_name: String,
+    target_version: Option<String>,
 ) -> Result<String, String> {
+    let installed_version = app.package_info().version.to_string();
+    let clean_target = target_version
+        .unwrap_or_default()
+        .trim()
+        .trim_start_matches(['v', 'V'])
+        .to_string();
+
+    if !clean_target.is_empty() {
+        if let Some(ord) = compare_semver_triplets(&clean_target, &installed_version) {
+            if ord != std::cmp::Ordering::Greater {
+                return Err(format!(
+                    "VIBE v{} is already installed and up to date.",
+                    installed_version
+                ));
+            }
+        }
+    }
+
     let clean_url = download_url.trim().to_string();
     let clean_sha = expected_sha256.trim().to_ascii_lowercase();
 
@@ -213,6 +628,11 @@ async fn download_and_install_windows_update(
     let _ = file.flush();
     drop(file);
 
+    if downloaded == 0 {
+        let _ = fs::remove_file(&part_path);
+        return Err("Downloaded Windows installer was empty.".to_string());
+    }
+
     emit_progress(
         &window,
         &DesktopUpdateProgress {
@@ -220,7 +640,7 @@ async fn download_and_install_windows_update(
             progress: 100,
             bytes_downloaded: downloaded,
             total_bytes: if total_bytes > 0 { total_bytes } else { downloaded },
-            message: "Verifying SHA-256 checksum...".to_string(),
+            message: "Verifying SHA-256 checksum & package integrity...".to_string(),
         },
     );
 
@@ -246,20 +666,79 @@ async fn download_and_install_windows_update(
         format!("Could not finalize installer file: {}", e)
     })?;
 
-    // Launch the verified NSIS installer; WebView2 profile & Firebase Auth stay preserved in %LOCALAPPDATA%\com.vibe.messaging
     #[cfg(target_os = "windows")]
     {
-        let launch_result = if safe_name.to_ascii_lowercase().ends_with(".msi") {
-            Command::new("msiexec").arg("/i").arg(&final_path).spawn()
-        } else {
-            Command::new(&final_path).spawn()
-        };
-        launch_result.map_err(|e| format!("Could not launch Windows installer: {}", e))?;
+        let current_exe = std::env::current_exe()
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_default();
+        let state_path = pending_update_state_path(&app);
+        let script_path = updates_dir.join("vibe-apply-update.ps1");
 
-        // Close the running VIBE.exe process shortly after spawning the setup wizard so Windows releases its file lock cleanly.
+        let pending_state = PendingWindowsUpdateState {
+            from_version: installed_version.clone(),
+            target_version: if clean_target.is_empty() {
+                installed_version.clone()
+            } else {
+                clean_target
+            },
+            expected_sha256: clean_sha,
+            installer_path: final_path.to_string_lossy().to_string(),
+            target_exe_path: current_exe,
+            status: "installing".to_string(),
+            error_message: None,
+            updated_at_ms: now_epoch_ms(),
+        };
+
+        let serialized_state = serde_json::to_string_pretty(&pending_state)
+            .map_err(|e| format!("Failed preparing update state: {}", e))?;
+        fs::write(&state_path, serialized_state)
+            .map_err(|e| format!("Failed saving pending update state: {}", e))?;
+
+        if let Err(e) = write_windows_apply_script(&script_path) {
+            let _ = fs::remove_file(&state_path);
+            return Err(e);
+        }
+
+        let current_pid = std::process::id().to_string();
+        let spawn_res = Command::new("powershell.exe")
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-WindowStyle",
+                "Hidden",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+                &script_path.to_string_lossy(),
+                "-StateFile",
+                &state_path.to_string_lossy(),
+                "-AppPid",
+                &current_pid,
+            ])
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn();
+
+        if let Err(e) = spawn_res {
+            let _ = fs::remove_file(&state_path);
+            return Err(format!("Could not start Windows update supervisor: {}", e));
+        }
+
+        emit_progress(
+            &window,
+            &DesktopUpdateProgress {
+                stage: "installing".to_string(),
+                progress: 100,
+                bytes_downloaded: downloaded,
+                total_bytes: if total_bytes > 0 { total_bytes } else { downloaded },
+                message: "Closing VIBE to install the verified update and restart cleanly..."
+                    .to_string(),
+            },
+        );
+
+        // Exit VIBE cleanly after IPC resolves so all Windows file locks release before NSIS overwrites VIBE.exe
         let app_for_exit = app.clone();
         std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_millis(900));
+            std::thread::sleep(std::time::Duration::from_millis(650));
             app_for_exit.exit(0);
         });
     }
@@ -327,7 +806,10 @@ async fn fetch_trusted_release_text(download_url: String) -> Result<String, Stri
 #[tauri::command]
 fn open_external_url(url: String) -> Result<(), String> {
     let trimmed = url.trim();
-    if trimmed.is_empty() || trimmed.len() > 2048 || trimmed.chars().any(|c| c.is_control() || c.is_whitespace()) {
+    if trimmed.is_empty()
+        || trimmed.len() > 2048
+        || trimmed.chars().any(|c| c.is_control() || c.is_whitespace())
+    {
         return Err("Invalid external URL.".to_string());
     }
     let parsed = Url::parse(trimmed).map_err(|_| "Malformed URL.".to_string())?;
@@ -370,6 +852,7 @@ pub fn run() {
         .plugin(tauri_plugin_notification::init())
         .invoke_handler(tauri::generate_handler![
             get_windows_app_version,
+            reconcile_windows_update_state,
             download_and_install_windows_update,
             fetch_trusted_release_text,
             open_external_url

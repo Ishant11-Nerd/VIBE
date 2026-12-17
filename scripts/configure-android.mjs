@@ -757,7 +757,7 @@ ${aliasMapInit}
         try {
             PackageInfo pkgInfo = getCurrentPackageInfoWithCert();
             info.put("packageName", getPackageName());
-            info.put("versionName", pkgInfo != null && pkgInfo.versionName != null ? pkgInfo.versionName : "1.1");
+            info.put("versionName", pkgInfo != null && pkgInfo.versionName != null ? pkgInfo.versionName : "1.1.1");
             info.put("versionCode", getInstalledVersionCode(pkgInfo));
             JSONArray abis = new JSONArray();
             if (Build.SUPPORTED_ABIS != null) {
@@ -1958,8 +1958,8 @@ function patchBuildGradle() {
   }
   let gradle = fs.readFileSync(buildGradlePath, 'utf8');
 
-  let defaultVersionName = '1.1';
-  let defaultVersionCode = '10101';
+  let defaultVersionName = '1.1.1';
+  let defaultVersionCode = '10102';
   try {
     const vCfg = JSON.parse(fs.readFileSync(path.join(rootDir, 'version.json'), 'utf8'));
     if (vCfg.androidVersionName || vCfg.versionName) {
@@ -1974,7 +1974,7 @@ function patchBuildGradle() {
     process.env.VIBE_VERSION_CODE || process.env.GITHUB_RUN_NUMBER || defaultVersionCode,
     10
   );
-  const versionCode = Number.isFinite(parsedCode) && parsedCode >= 1 ? parsedCode : 10101;
+  const versionCode = Number.isFinite(parsedCode) && parsedCode >= 1 ? parsedCode : 10102;
   const versionName = (
     process.env.VIBE_ANDROID_VERSION_NAME ||
     process.env.VIBE_VERSION_NAME ||

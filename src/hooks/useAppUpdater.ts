@@ -24,6 +24,7 @@ import {
   isUpdateDismissedForSession,
   mapNativeEventToProgress,
   promptAndroidInstallPermission,
+  reconcileWindowsUpdateState,
   retryAndroidInstallAfterPermission,
   setAutoUpdateCheckEnabled,
   shouldRunPeriodicAutoCheck,
@@ -34,6 +35,7 @@ import {
 } from '../lib/updater';
 import {
   acknowledgeWhatsNew,
+  clearPendingPostUpdateVersion,
   detectPostUpdateWhatsNew,
   getWhatsNewForVersion,
   ReleaseWhatsNewEntry,
@@ -158,6 +160,9 @@ export function useAppUpdater(active: boolean): AppUpdaterState {
           if (opts?.openModalIfAvailable || (!opts?.silent && !dismissed)) {
             setModalOpen(true);
           }
+        } else if (result.status === 'up_to_date') {
+          setModalOpen(false);
+          setAnnouncementOpen(false);
         }
       } finally {
         checkingRef.current = false;
@@ -166,31 +171,67 @@ export function useAppUpdater(active: boolean): AppUpdaterState {
     []
   );
 
-  // Sync authoritative native Windows version & show post-update What's New once after upgrading on Android or Windows
+  // Sync authoritative native Windows version, reconcile pending Windows update state, and show What's New strictly after verified upgrade
   useEffect(() => {
     if (!active || whatsNewCheckedRef.current) return;
     whatsNewCheckedRef.current = true;
     let cancelled = false;
     let timerId: number | null = null;
 
-    void fetchAuthoritativeAppInfo().then((info) => {
-      if (cancelled) return;
-      setInstalled(info);
-      const detection = detectPostUpdateWhatsNew({
-        installedVersion: info.versionName,
-        platform: info.platform,
-        fallbackChangelog: latestRelease?.changelog,
-      });
-      setWhatsNewEntry(detection.entry);
-      if (detection.shouldShow) {
-        setWhatsNewPreviousVersion(detection.previousVersion);
-        timerId = window.setTimeout(() => {
-          if (!cancelled) {
-            setWhatsNewOpen(true);
-          }
-        }, 700);
+    void Promise.all([fetchAuthoritativeAppInfo(), reconcileWindowsUpdateState()]).then(
+      ([info, reconcile]) => {
+        if (cancelled) return;
+        setInstalled(info);
+
+        if (reconcile.outcome === 'failed') {
+          clearPendingPostUpdateVersion();
+          const failMsg =
+            reconcile.errorMessage ||
+            `Update to v${reconcile.targetVersion || ''} did not complete. Your previous VIBE installation was preserved.`;
+          setErrorMessage(failMsg);
+          setDownloadProgress({
+            stage: 'error',
+            progress: 0,
+            bytesDownloaded: 0,
+            totalBytes: 0,
+            message: failMsg,
+            errorCode: 'installer_failed',
+          });
+          setWhatsNewOpen(false);
+          return;
+        }
+
+        if (reconcile.outcome === 'succeeded') {
+          setModalOpen(false);
+          setAnnouncementOpen(false);
+          clearPendingPostUpdateVersion();
+          const entry = getWhatsNewForVersion(info.versionName, latestRelease?.changelog);
+          setWhatsNewEntry(entry);
+          setWhatsNewPreviousVersion(reconcile.previousVersion || null);
+          timerId = window.setTimeout(() => {
+            if (!cancelled) {
+              setWhatsNewOpen(true);
+            }
+          }, 600);
+          return;
+        }
+
+        const detection = detectPostUpdateWhatsNew({
+          installedVersion: info.versionName,
+          platform: info.platform,
+          fallbackChangelog: latestRelease?.changelog,
+        });
+        setWhatsNewEntry(detection.entry);
+        if (detection.shouldShow) {
+          setWhatsNewPreviousVersion(detection.previousVersion);
+          timerId = window.setTimeout(() => {
+            if (!cancelled) {
+              setWhatsNewOpen(true);
+            }
+          }, 700);
+        }
       }
-    });
+    );
 
     return () => {
       cancelled = true;
