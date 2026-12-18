@@ -19,7 +19,8 @@
     "test:calling": "npx tsx scripts/test-calling-and-links.ts",
     "test:v11": "npx tsx scripts/test-vibe-11.ts",
     "test:bugfixes": "npx tsx scripts/test-bugfixes.ts",
-    "test:features111": "npx tsx scripts/test-features-111.ts"
+    "test:features111": "npx tsx scripts/test-features-111.ts",
+    "test:reads": "npx tsx scripts/test-read-optimization.ts"
   },
   "dependencies": {
     "@capacitor/android": "7",

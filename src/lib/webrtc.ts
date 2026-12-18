@@ -4,7 +4,10 @@ import {
   deleteDoc,
   doc,
   getDocs,
+  limit,
   onSnapshot,
+  orderBy,
+  query,
   runTransaction,
   serverTimestamp,
   setDoc,
@@ -14,6 +17,7 @@ import { detectRuntimePlatform } from './appVersion';
 import {
   buildIceServers,
   CallRuntimePlatform,
+  extractErrorDetails,
   mapCallMediaError,
   MicrophoneDiagnostics,
   sanitizeCallAvatarUrl,
@@ -27,6 +31,12 @@ import {
   handleFirestoreError,
   OperationType,
 } from './firebase';
+import {
+  trackFirestoreRead,
+  trackListenerCreated,
+  trackListenerRemoved,
+} from './firestoreDiagnostics';
+import { closePendingNotificationChimes } from './media';
 import {
   getAndroidCallAudioDiagnostics,
   isNativeAndroidApp,
@@ -111,6 +121,47 @@ export function stopMediaStreamSafely(stream: MediaStream | null | undefined): b
 
 function createAbortError(): Error {
   return Object.assign(new Error('Call setup cancelled.'), { name: 'AbortError' });
+}
+
+export function preserveFirestoreCallError(
+  err: unknown,
+  operationType: OperationType,
+  path: string
+): Error {
+  const details = extractErrorDetails(err);
+  const info = handleFirestoreError(err, operationType, path, false);
+  const wrapped = new Error(JSON.stringify(info)) as Error & { code?: string };
+  if (details.code) {
+    wrapped.code = details.code;
+  }
+  if (details.name) {
+    wrapped.name = details.name;
+  }
+  return wrapped;
+}
+
+export function logSanitizedCallDiagnostic(params: {
+  callId: string;
+  phase: string;
+  err: unknown;
+  path?: string;
+}): void {
+  const details = extractErrorDetails(params.err);
+  console.error('[VIBE Call Diagnostic]', {
+    callId: params.callId,
+    phase: params.phase,
+    platform: detectRuntimePlatform(),
+    code: details.code || undefined,
+    name: details.name || undefined,
+    message: details.message.slice(0, 240),
+    path: params.path || undefined,
+  });
+}
+
+export async function releaseWindowsCallMicConsent(): Promise<void> {
+  if (detectRuntimePlatform() === 'windows') {
+    await confirmWindowsMicConsent(false);
+  }
 }
 
 export async function collectMicrophoneDiagnostics(
@@ -223,6 +274,7 @@ export async function acquireVoiceCallMedia(options: AcquireMicOptions = {}): Pr
       );
     }
 
+    let enabledWindowsConsent = false;
     if (platform === 'windows') {
       const winDiag = await getWindowsMicPermissionDiagnostics();
       if (winDiag && winDiag.osMicAllowed === false) {
@@ -234,51 +286,66 @@ export async function acquireVoiceCallMedia(options: AcquireMicOptions = {}): Pr
       }
       if (options.withConsent) {
         await confirmWindowsMicConsent(true);
+        enabledWindowsConsent = true;
       }
     }
 
-    if (options.signal?.aborted) {
-      throw createAbortError();
-    }
-
-    let stream: MediaStream;
     try {
-      stream = await navigator.mediaDevices.getUserMedia({
-        audio: DEFAULT_AUDIO_CONSTRAINTS,
-        video: false,
-      });
-    } catch (err) {
-      const errName =
-        err && typeof err === 'object' && 'name' in err ? String((err as { name?: string }).name) : '';
-      if (errName === 'OverconstrainedError' || errName === 'ConstraintNotSatisfiedError') {
+      if (options.signal?.aborted) {
+        throw createAbortError();
+      }
+
+      // Ensure any ringing/notification chime AudioContext is closed before capture starts
+      await closePendingNotificationChimes();
+
+      if (options.signal?.aborted) {
+        throw createAbortError();
+      }
+
+      let stream: MediaStream;
+      try {
         stream = await navigator.mediaDevices.getUserMedia({
-          audio: true,
+          audio: DEFAULT_AUDIO_CONSTRAINTS,
           video: false,
         });
-      } else {
-        throw err;
+      } catch (err) {
+        const errName =
+          err && typeof err === 'object' && 'name' in err ? String((err as { name?: string }).name) : '';
+        if (errName === 'OverconstrainedError' || errName === 'ConstraintNotSatisfiedError') {
+          stream = await navigator.mediaDevices.getUserMedia({
+            audio: true,
+            video: false,
+          });
+        } else {
+          throw err;
+        }
       }
-    }
 
-    if (options.signal?.aborted) {
-      stopMediaStreamSafely(stream);
-      throw createAbortError();
-    }
+      if (options.signal?.aborted) {
+        stopMediaStreamSafely(stream);
+        throw createAbortError();
+      }
 
-    const audioTracks = stream.getAudioTracks();
-    const hasLiveTrack = audioTracks.some((t) => t.readyState === 'live');
-    if (audioTracks.length === 0 || !hasLiveTrack) {
-      stopMediaStreamSafely(stream);
-      throw Object.assign(new Error('No active microphone audio track could be initialized.'), {
-        name: 'NotReadableError',
+      const audioTracks = stream.getAudioTracks();
+      const hasLiveTrack = audioTracks.some((t) => t.readyState === 'live');
+      if (audioTracks.length === 0 || !hasLiveTrack) {
+        stopMediaStreamSafely(stream);
+        throw Object.assign(new Error('No active microphone audio track could be initialized.'), {
+          name: 'NotReadableError',
+        });
+      }
+
+      audioTracks.forEach((t) => {
+        t.enabled = true;
       });
+
+      return stream;
+    } catch (err) {
+      if (enabledWindowsConsent) {
+        await confirmWindowsMicConsent(false);
+      }
+      throw err;
     }
-
-    audioTracks.forEach((t) => {
-      t.enabled = true;
-    });
-
-    return stream;
   });
 }
 
@@ -372,7 +439,8 @@ export async function runMicrophoneDiagnosticTest(): Promise<MicrophoneDiagnosti
 
 async function deleteCallCandidates(callId: string): Promise<void> {
   try {
-    const snap = await getDocs(collection(db, 'calls', callId, 'candidates'));
+    const snap = await getDocs(query(collection(db, 'calls', callId, 'candidates'), limit(100)));
+    trackFirestoreRead('call_candidates', snap.size, `calls/${callId}/candidates:cleanup`);
     if (snap.empty) return;
     await Promise.allSettled(snap.docs.map((d) => deleteDoc(d.ref)));
   } catch {
@@ -436,6 +504,7 @@ export async function startOutgoingCall(params: {
   onConnectionState: (state: RTCPeerConnectionState, iceState: RTCIceConnectionState) => void;
   onStatusChange: (status: CallProgressStatus) => void;
   onLocalTrackEnded?: () => void;
+  onSignalingError?: (err: unknown) => void;
 }): Promise<WebRTCController> {
   if (params.signal?.aborted) {
     throw createAbortError();
@@ -519,6 +588,7 @@ export async function startOutgoingCall(params: {
 
   const sendLocalCandidate = async (candidate: RTCIceCandidate) => {
     if (cleanedUp) return;
+    const candidatePath = `calls/${params.callId}/candidates`;
     try {
       await addDoc(candidatesRef, {
         senderId: params.callerId,
@@ -526,7 +596,17 @@ export async function startOutgoingCall(params: {
         createdAt: serverTimestamp(),
       });
     } catch (err) {
-      handleFirestoreError(err, OperationType.CREATE, `calls/${params.callId}/candidates`, false);
+      const wrapped = preserveFirestoreCallError(err, OperationType.CREATE, candidatePath);
+      logSanitizedCallDiagnostic({
+        callId: params.callId,
+        phase: 'signaling',
+        err: wrapped,
+        path: candidatePath,
+      });
+      const code = (wrapped as { code?: string }).code || '';
+      if (!cleanedUp && (code === 'permission-denied' || code === 'failed-precondition' || code === 'not-found')) {
+        params.onSignalingError?.(tagCallPhaseError(wrapped, 'signaling'));
+      }
     }
   };
 
@@ -595,11 +675,15 @@ export async function startOutgoingCall(params: {
   } catch (err) {
     stopMediaStreamSafely(localStream);
     pc.close();
-    try {
-      handleFirestoreError(err, OperationType.CREATE, `calls/${params.callId}`);
-    } catch (wrappedErr) {
-      throw tagCallPhaseError(wrappedErr, 'signaling');
-    }
+    const callPath = `calls/${params.callId}`;
+    const wrappedErr = preserveFirestoreCallError(err, OperationType.CREATE, callPath);
+    logSanitizedCallDiagnostic({
+      callId: params.callId,
+      phase: 'signaling',
+      err: wrappedErr,
+      path: callPath,
+    });
+    throw tagCallPhaseError(wrappedErr, 'signaling');
   }
 
   const flushPendingRemoteCandidates = async () => {
@@ -614,9 +698,11 @@ export async function startOutgoingCall(params: {
     }
   };
 
+  const outgoingCallLsnId = trackListenerCreated('calls', `calls/${params.callId}`);
   const unsubCall = onSnapshot(
     callRef,
     async (snap) => {
+      trackFirestoreRead('calls', snap.exists() ? 1 : 0, `calls/${params.callId}`);
       if (cleanedUp) return;
       const data = snap.data();
       if (!data) {
@@ -642,12 +728,32 @@ export async function startOutgoingCall(params: {
         }
       }
     },
-    (err) => handleFirestoreError(err, OperationType.GET, `calls/${params.callId}`, false)
+    (err) => {
+      const callPath = `calls/${params.callId}`;
+      const wrapped = preserveFirestoreCallError(err, OperationType.GET, callPath);
+      logSanitizedCallDiagnostic({
+        callId: params.callId,
+        phase: 'signaling',
+        err: wrapped,
+        path: callPath,
+      });
+      if (!cleanedUp) {
+        params.onSignalingError?.(tagCallPhaseError(wrapped, 'signaling'));
+      }
+    }
   );
 
+  const outgoingCandidatesLsnId = trackListenerCreated(
+    'call_candidates',
+    `calls/${params.callId}/candidates`
+  );
   const unsubCandidates = onSnapshot(
-    candidatesRef,
+    query(candidatesRef, orderBy('createdAt', 'asc'), limit(100)),
     (snapshot) => {
+      const changed = snapshot.docChanges().length;
+      if (changed > 0) {
+        trackFirestoreRead('call_candidates', changed, `calls/${params.callId}/candidates`);
+      }
       if (cleanedUp) return;
       snapshot.docChanges().forEach((change) => {
         if (change.type !== 'added') return;
@@ -666,7 +772,19 @@ export async function startOutgoingCall(params: {
         }
       });
     },
-    (err) => handleFirestoreError(err, OperationType.LIST, `calls/${params.callId}/candidates`, false)
+    (err) => {
+      const candidatesPath = `calls/${params.callId}/candidates`;
+      const wrapped = preserveFirestoreCallError(err, OperationType.LIST, candidatesPath);
+      logSanitizedCallDiagnostic({
+        callId: params.callId,
+        phase: 'signaling',
+        err: wrapped,
+        path: candidatesPath,
+      });
+      if (!cleanedUp) {
+        params.onSignalingError?.(tagCallPhaseError(wrapped, 'signaling'));
+      }
+    }
   );
 
   const restartIce = async () => {
@@ -712,7 +830,9 @@ export async function startOutgoingCall(params: {
       iceRestartCooldownTimer = null;
     }
     unsubCall();
+    trackListenerRemoved(outgoingCallLsnId);
     unsubCandidates();
+    trackListenerRemoved(outgoingCandidatesLsnId);
     localStream.getTracks().forEach((t) => {
       t.onended = null;
       t.stop();
@@ -748,6 +868,7 @@ export async function answerIncomingCall(params: {
   onConnectionState: (state: RTCPeerConnectionState, iceState: RTCIceConnectionState) => void;
   onStatusChange: (status: CallProgressStatus) => void;
   onLocalTrackEnded?: () => void;
+  onSignalingError?: (err: unknown) => void;
 }): Promise<WebRTCController> {
   if (params.signal?.aborted) {
     throw createAbortError();
@@ -829,6 +950,7 @@ export async function answerIncomingCall(params: {
 
   const sendLocalCandidate = async (candidate: RTCIceCandidate) => {
     if (cleanedUp) return;
+    const candidatePath = `calls/${params.callId}/candidates`;
     try {
       await addDoc(candidatesRef, {
         senderId: params.calleeId,
@@ -836,7 +958,17 @@ export async function answerIncomingCall(params: {
         createdAt: serverTimestamp(),
       });
     } catch (err) {
-      handleFirestoreError(err, OperationType.CREATE, `calls/${params.callId}/candidates`, false);
+      const wrapped = preserveFirestoreCallError(err, OperationType.CREATE, candidatePath);
+      logSanitizedCallDiagnostic({
+        callId: params.callId,
+        phase: 'signaling',
+        err: wrapped,
+        path: candidatePath,
+      });
+      const code = (wrapped as { code?: string }).code || '';
+      if (!cleanedUp && (code === 'permission-denied' || code === 'failed-precondition' || code === 'not-found')) {
+        params.onSignalingError?.(tagCallPhaseError(wrapped, 'signaling'));
+      }
     }
   };
 
@@ -879,6 +1011,7 @@ export async function answerIncomingCall(params: {
     }
     await runTransaction(db, async (tx) => {
       const snap = await tx.get(callRef);
+      trackFirestoreRead('calls', snap.exists() ? 1 : 0, `calls/${params.callId}:tx`);
       if (!snap.exists()) {
         throw new Error('This call has already ended.');
       }
@@ -912,13 +1045,23 @@ export async function answerIncomingCall(params: {
         err.message.includes('cancelled') ||
         err.message.includes('no longer valid'))
     ) {
+      logSanitizedCallDiagnostic({
+        callId: params.callId,
+        phase: 'signaling',
+        err,
+        path: `calls/${params.callId}`,
+      });
       throw tagCallPhaseError(err, 'signaling');
     }
-    try {
-      handleFirestoreError(err, OperationType.UPDATE, `calls/${params.callId}`);
-    } catch (wrappedErr) {
-      throw tagCallPhaseError(wrappedErr, 'signaling');
-    }
+    const callPath = `calls/${params.callId}`;
+    const wrappedErr = preserveFirestoreCallError(err, OperationType.UPDATE, callPath);
+    logSanitizedCallDiagnostic({
+      callId: params.callId,
+      phase: 'signaling',
+      err: wrappedErr,
+      path: callPath,
+    });
+    throw tagCallPhaseError(wrappedErr, 'signaling');
   }
 
   const flushPendingRemoteCandidates = async () => {
@@ -933,9 +1076,11 @@ export async function answerIncomingCall(params: {
     }
   };
 
+  const incomingCallLsnId = trackListenerCreated('calls', `calls/${params.callId}`);
   const unsubCall = onSnapshot(
     callRef,
     async (snap) => {
+      trackFirestoreRead('calls', snap.exists() ? 1 : 0, `calls/${params.callId}`);
       if (cleanedUp) return;
       const data = snap.data();
       if (!data) {
@@ -969,12 +1114,32 @@ export async function answerIncomingCall(params: {
         }
       }
     },
-    (err) => handleFirestoreError(err, OperationType.GET, `calls/${params.callId}`, false)
+    (err) => {
+      const callPath = `calls/${params.callId}`;
+      const wrapped = preserveFirestoreCallError(err, OperationType.GET, callPath);
+      logSanitizedCallDiagnostic({
+        callId: params.callId,
+        phase: 'signaling',
+        err: wrapped,
+        path: callPath,
+      });
+      if (!cleanedUp) {
+        params.onSignalingError?.(tagCallPhaseError(wrapped, 'signaling'));
+      }
+    }
   );
 
+  const incomingCandidatesLsnId = trackListenerCreated(
+    'call_candidates',
+    `calls/${params.callId}/candidates`
+  );
   const unsubCandidates = onSnapshot(
-    candidatesRef,
+    query(candidatesRef, orderBy('createdAt', 'asc'), limit(100)),
     (snapshot) => {
+      const changed = snapshot.docChanges().length;
+      if (changed > 0) {
+        trackFirestoreRead('call_candidates', changed, `calls/${params.callId}/candidates`);
+      }
       if (cleanedUp) return;
       snapshot.docChanges().forEach((change) => {
         if (change.type !== 'added') return;
@@ -993,14 +1158,28 @@ export async function answerIncomingCall(params: {
         }
       });
     },
-    (err) => handleFirestoreError(err, OperationType.LIST, `calls/${params.callId}/candidates`, false)
+    (err) => {
+      const candidatesPath = `calls/${params.callId}/candidates`;
+      const wrapped = preserveFirestoreCallError(err, OperationType.LIST, candidatesPath);
+      logSanitizedCallDiagnostic({
+        callId: params.callId,
+        phase: 'signaling',
+        err: wrapped,
+        path: candidatesPath,
+      });
+      if (!cleanedUp) {
+        params.onSignalingError?.(tagCallPhaseError(wrapped, 'signaling'));
+      }
+    }
   );
 
   const cleanup = (deleteRemoteCandidates = false) => {
     if (cleanedUp) return;
     cleanedUp = true;
     unsubCall();
+    trackListenerRemoved(incomingCallLsnId);
     unsubCandidates();
+    trackListenerRemoved(incomingCandidatesLsnId);
     localStream.getTracks().forEach((t) => {
       t.onended = null;
       t.stop();

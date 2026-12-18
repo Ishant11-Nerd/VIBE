@@ -1,5 +1,4 @@
 import React, { useEffect, useState } from 'react';
-import { doc, getDoc } from 'firebase/firestore';
 import {
   Award,
   Check,
@@ -13,9 +12,8 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import { useVibe } from '../../context/VibeContext';
+import { usePresenceNow, useVibe } from '../../context/VibeContext';
 import { formatLastSeen, isUserActuallyOnline } from '../../lib/dateUtils';
-import { db } from '../../lib/firebase';
 import {
   lookupUserByUsername,
   openOrCreateDirectConversation,
@@ -23,7 +21,7 @@ import {
   respondToFriendRequest,
   sendFriendRequest,
 } from '../../lib/vibeService';
-import { ReferralRecord, UserProfile } from '../../types/vibe';
+import { UserProfile } from '../../types/vibe';
 import { Avatar } from '../common/Avatar';
 
 interface FriendsViewProps {
@@ -52,15 +50,17 @@ export const FriendsView: React.FC<FriendsViewProps> = ({ onOpenChat }) => {
     profilesCache,
     missingProfileUids,
     ensureProfilesLoaded,
-    presenceNow,
     incomingRequests,
     outgoingRequests,
     referrals,
+    myReferral,
+    ensureReferralsLoaded,
     blockedIds,
     notify,
     inviteUsername,
     clearInviteUsername,
   } = useVibe();
+  const presenceNow = usePresenceNow();
 
   const [activeSubTab, setActiveSubTab] = useState<FriendsSubTab>(() =>
     inviteUsername ? 'discover' : 'friends'
@@ -75,7 +75,6 @@ export const FriendsView: React.FC<FriendsViewProps> = ({ onOpenChat }) => {
   const [inviteLoading, setInviteLoading] = useState(false);
   const [inviteNotFound, setInviteNotFound] = useState(false);
   const [sendingUid, setSendingUid] = useState<string | null>(null);
-  const [myReferral, setMyReferral] = useState<ReferralRecord | null>(null);
 
   const inviteUrl = profile
     ? `${getPublicInviteOrigin()}/?invite=${encodeURIComponent(profile.username)}`
@@ -88,27 +87,9 @@ export const FriendsView: React.FC<FriendsViewProps> = ({ onOpenChat }) => {
   }, [inviteUsername, profile]);
 
   useEffect(() => {
-    if (!profile?.uid) {
-      setMyReferral(null);
-      return;
-    }
-    let cancelled = false;
-    void getDoc(doc(db, 'referrals', profile.uid))
-      .then((snap) => {
-        if (cancelled) return;
-        if (snap.exists()) {
-          setMyReferral({ id: snap.id, ...(snap.data() as Omit<ReferralRecord, 'id'>) });
-        } else {
-          setMyReferral(null);
-        }
-      })
-      .catch(() => {
-        if (!cancelled) setMyReferral(null);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [profile?.uid]);
+    if (!profile?.uid) return;
+    void ensureReferralsLoaded();
+  }, [profile?.uid, ensureReferralsLoaded]);
 
   useEffect(() => {
     if (!inviteUsername || !profile) {

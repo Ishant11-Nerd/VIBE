@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { collection, onSnapshot, orderBy, query } from 'firebase/firestore';
+import { collection, limit, onSnapshot, orderBy, query } from 'firebase/firestore';
 import {
   Calendar,
   ChevronLeft,
@@ -17,6 +17,11 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import { db } from '../../lib/firebase';
+import {
+  trackFirestoreRead,
+  trackListenerCreated,
+  trackListenerRemoved,
+} from '../../lib/firestoreDiagnostics';
 import { formatConversationTime } from '../../lib/dateUtils';
 import { useResolvedMediaUrl } from '../../lib/media';
 import {
@@ -155,22 +160,31 @@ export const MemoryDetailLightbox: React.FC<MemoryDetailLightboxProps> = ({
     'VIBE Member';
 
   useEffect(() => {
+    const path = `memories/${memory.id}/comments`;
+    const listenerId = trackListenerCreated('memory_comments', path);
     const q = query(
       collection(db, 'memories', memory.id, 'comments'),
-      orderBy('createdAt', 'asc')
+      orderBy('createdAt', 'desc'),
+      limit(50)
     );
     const unsub = onSnapshot(
       q,
       (snap) => {
+        trackFirestoreRead('memory_comments', snap.size, path);
         setComments(
-          snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<MemoryComment, 'id'>) }))
+          [...snap.docs]
+            .reverse()
+            .map((d) => ({ id: d.id, ...(d.data() as Omit<MemoryComment, 'id'>) }))
         );
       },
       () => {
         setComments([]);
       }
     );
-    return () => unsub();
+    return () => {
+      trackListenerRemoved(listenerId);
+      unsub();
+    };
   }, [memory.id]);
 
   useEffect(() => {

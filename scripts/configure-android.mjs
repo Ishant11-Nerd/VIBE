@@ -248,6 +248,7 @@ import android.media.RingtoneManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Looper;
 import android.os.PowerManager;
 import android.provider.Settings;
 import android.view.WindowManager;
@@ -286,8 +287,10 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.json.JSONArray;
@@ -358,6 +361,7 @@ ${aliasMapInit}
     private volatile String presenceUid = null;
     private volatile String presenceIdToken = null;
     private volatile AudioFocusRequest activeCallAudioFocusRequest = null;
+    private volatile boolean isInCallAudioMode = false;
     private final AudioManager.OnAudioFocusChangeListener callFocusChangeListener = focusChange -> {};
     private final Set<PermissionRequest> pendingWebViewMicRequests = Collections.newSetFromMap(new ConcurrentHashMap<>());
 
@@ -550,7 +554,7 @@ ${aliasMapInit}
 
         @JavascriptInterface
         public void setCallForegroundService(final boolean active, final String peerName) {
-            runOnUiThread(() -> {
+            runOnUiThreadSync(() -> {
                 try {
                     Intent svcIntent = new Intent(MainActivity.this, VibeCallForegroundService.class);
                     if (active) {
@@ -596,7 +600,12 @@ ${aliasMapInit}
 
         @JavascriptInterface
         public void setCallAudioRoute(final boolean speakerOn, final boolean inCall) {
-            runOnUiThread(() -> applyCallAudioRoute(speakerOn, inCall));
+            runOnUiThreadSync(() -> applyCallAudioRoute(speakerOn, inCall));
+        }
+
+        @JavascriptInterface
+        public void setCallSpeakerRoute(final boolean speakerOn) {
+            runOnUiThread(() -> applyCallSpeakerRouteOnly(speakerOn));
         }
 
         @JavascriptInterface
@@ -1864,6 +1873,92 @@ ${aliasMapInit}
         });
     }
 
+    private void runOnUiThreadSync(final Runnable action) {
+        if (action == null || isFinishing() || isDestroyed()) {
+            return;
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            action.run();
+            return;
+        }
+        final CountDownLatch latch = new CountDownLatch(1);
+        runOnUiThread(() -> {
+            try {
+                if (!isFinishing() && !isDestroyed()) {
+                    action.run();
+                }
+            } finally {
+                latch.countDown();
+            }
+        });
+        try {
+            latch.await(450L, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException ignored) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private void applyCallSpeakerDevice(final AudioManager am, final boolean speakerOn) {
+        if (am == null) {
+            return;
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            List<AudioDeviceInfo> devices = am.getAvailableCommunicationDevices();
+            AudioDeviceInfo matched = null;
+            if (speakerOn) {
+                for (AudioDeviceInfo dev : devices) {
+                    if (dev.getType() == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER) {
+                        matched = dev;
+                        break;
+                    }
+                }
+            } else {
+                // Prefer connected Bluetooth or wired/USB headset before falling back to earpiece
+                for (AudioDeviceInfo dev : devices) {
+                    int t = dev.getType();
+                    if (t == AudioDeviceInfo.TYPE_BLE_HEADSET
+                        || t == AudioDeviceInfo.TYPE_BLUETOOTH_SCO
+                        || t == AudioDeviceInfo.TYPE_WIRED_HEADSET
+                        || t == AudioDeviceInfo.TYPE_USB_HEADSET) {
+                        matched = dev;
+                        break;
+                    }
+                }
+                if (matched == null) {
+                    for (AudioDeviceInfo dev : devices) {
+                        if (dev.getType() == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE) {
+                            matched = dev;
+                            break;
+                        }
+                    }
+                }
+            }
+            if (matched != null) {
+                am.setCommunicationDevice(matched);
+            } else {
+                am.setSpeakerphoneOn(speakerOn);
+            }
+        } else {
+            am.setSpeakerphoneOn(speakerOn);
+        }
+    }
+
+    private void applyCallSpeakerRouteOnly(final boolean speakerOn) {
+        try {
+            if (!isInCallAudioMode) {
+                return;
+            }
+            AudioManager am = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+            if (am == null) {
+                return;
+            }
+            applyCallSpeakerDevice(am, speakerOn);
+        } catch (Exception ignored) {
+            // Audio device routing unavailable on this emulator/device
+        }
+    }
+
     @SuppressWarnings("deprecation")
     private void applyCallAudioRoute(final boolean speakerOn, final boolean inCall) {
         try {
@@ -1872,6 +1967,7 @@ ${aliasMapInit}
                 return;
             }
             if (!inCall) {
+                isInCallAudioMode = false;
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                     am.clearCommunicationDevice();
                 } else {
@@ -1889,68 +1985,33 @@ ${aliasMapInit}
                 return;
             }
 
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                if (activeCallAudioFocusRequest == null) {
-                    AudioAttributes focusAttrs = new AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                        .build();
-                    activeCallAudioFocusRequest = new AudioFocusRequest.Builder(
+            if (!isInCallAudioMode || am.getMode() != AudioManager.MODE_IN_COMMUNICATION) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    if (activeCallAudioFocusRequest == null) {
+                        AudioAttributes focusAttrs = new AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                            .build();
+                        activeCallAudioFocusRequest = new AudioFocusRequest.Builder(
+                            AudioManager.AUDIOFOCUS_GAIN_TRANSIENT
+                        )
+                            .setAudioAttributes(focusAttrs)
+                            .setOnAudioFocusChangeListener(callFocusChangeListener)
+                            .build();
+                    }
+                    am.requestAudioFocus(activeCallAudioFocusRequest);
+                } else {
+                    am.requestAudioFocus(
+                        callFocusChangeListener,
+                        AudioManager.STREAM_VOICE_CALL,
                         AudioManager.AUDIOFOCUS_GAIN_TRANSIENT
-                    )
-                        .setAudioAttributes(focusAttrs)
-                        .setOnAudioFocusChangeListener(callFocusChangeListener)
-                        .build();
+                    );
                 }
-                am.requestAudioFocus(activeCallAudioFocusRequest);
-            } else {
-                am.requestAudioFocus(
-                    callFocusChangeListener,
-                    AudioManager.STREAM_VOICE_CALL,
-                    AudioManager.AUDIOFOCUS_GAIN_TRANSIENT
-                );
+                am.setMode(AudioManager.MODE_IN_COMMUNICATION);
+                isInCallAudioMode = true;
             }
 
-            am.setMode(AudioManager.MODE_IN_COMMUNICATION);
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                List<AudioDeviceInfo> devices = am.getAvailableCommunicationDevices();
-                AudioDeviceInfo matched = null;
-                if (speakerOn) {
-                    for (AudioDeviceInfo dev : devices) {
-                        if (dev.getType() == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER) {
-                            matched = dev;
-                            break;
-                        }
-                    }
-                } else {
-                    // Prefer connected Bluetooth or wired/USB headset before falling back to earpiece
-                    for (AudioDeviceInfo dev : devices) {
-                        int t = dev.getType();
-                        if (t == AudioDeviceInfo.TYPE_BLE_HEADSET
-                            || t == AudioDeviceInfo.TYPE_BLUETOOTH_SCO
-                            || t == AudioDeviceInfo.TYPE_WIRED_HEADSET
-                            || t == AudioDeviceInfo.TYPE_USB_HEADSET) {
-                            matched = dev;
-                            break;
-                        }
-                    }
-                    if (matched == null) {
-                        for (AudioDeviceInfo dev : devices) {
-                            if (dev.getType() == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE) {
-                                matched = dev;
-                                break;
-                            }
-                        }
-                    }
-                }
-                if (matched != null) {
-                    am.setCommunicationDevice(matched);
-                } else {
-                    am.setSpeakerphoneOn(speakerOn);
-                }
-            } else {
-                am.setSpeakerphoneOn(speakerOn);
-            }
+            applyCallSpeakerDevice(am, speakerOn);
         } catch (Exception ignored) {
             // Audio device routing unavailable on this emulator/device
         }
@@ -2041,6 +2102,11 @@ ${aliasMapInit}
             try { req.deny(); } catch (Exception ignored) {}
         }
         pendingWebViewMicRequests.clear();
+        try {
+            stopService(new Intent(this, VibeCallForegroundService.class));
+        } catch (Exception ignored) {
+            // Ignore service stop error on destroy
+        }
         applyCallAudioRoute(false, false);
         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         sendNativePresenceSync(false);
@@ -2619,24 +2685,48 @@ public class VibeCallForegroundService extends Service {
             .setContentIntent(returnPending)
             .build();
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            startForeground(
-                FGS_NOTIFICATION_ID,
-                notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
-            );
-        } else {
-            startForeground(FGS_NOTIFICATION_ID, notification);
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                startForeground(
+                    FGS_NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+                );
+            } else {
+                startForeground(FGS_NOTIFICATION_ID, notification);
+            }
+        } catch (Exception ignored) {
+            stopSelf();
+            return START_NOT_STICKY;
         }
         return START_NOT_STICKY;
     }
 
     @Override
+    public void onTaskRemoved(final Intent rootIntent) {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                stopForeground(STOP_FOREGROUND_REMOVE);
+            } else {
+                stopForeground(true);
+            }
+        } catch (Exception ignored) {
+            // ignore
+        }
+        stopSelf();
+        super.onTaskRemoved(rootIntent);
+    }
+
+    @Override
     public void onDestroy() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-            stopForeground(STOP_FOREGROUND_REMOVE);
-        } else {
-            stopForeground(true);
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                stopForeground(STOP_FOREGROUND_REMOVE);
+            } else {
+                stopForeground(true);
+            }
+        } catch (Exception ignored) {
+            // ignore
         }
         super.onDestroy();
     }

@@ -17,7 +17,12 @@ import { useVibe } from './context/VibeContext';
 import { useAppUpdater } from './hooks/useAppUpdater';
 import { useMobileViewport } from './hooks/useMobileViewport';
 import { AuthOnboarding } from './components/auth/AuthOnboarding';
-import { isCallSessionFresh } from './lib/callUtils';
+import { detectRuntimePlatform } from './lib/appVersion';
+import {
+  CALL_RING_TIMEOUT_MS,
+  canAcceptIncomingCallSession,
+  extractErrorDetails,
+} from './lib/callUtils';
 import { getServerNowMs } from './lib/dateUtils';
 import { db } from './lib/firebase';
 import { useResolvedMediaUrl } from './lib/media';
@@ -136,6 +141,8 @@ export default function App() {
   activeCallRef.current = activeCall;
   const blockedIdsRef = useRef<string[]>(blockedIds);
   blockedIdsRef.current = blockedIds;
+  const profilesCacheRef = useRef(profilesCache);
+  profilesCacheRef.current = profilesCache;
 
   useEffect(() => {
     const timer = window.setTimeout(() => setSplashDone(true), 1050);
@@ -273,9 +280,46 @@ export default function App() {
 
   const acceptCallSession = useCallback(
     (call: CallSession) => {
-      if (!profile || !call.offer) return;
-      if (call.kind !== 'voice') return;
+      if (!profile) return;
       if (activeCallRef.current) return;
+      const createdMs = call.createdAt?.toMillis?.() || 0;
+      const validation = canAcceptIncomingCallSession(
+        {
+          status: call.status,
+          kind: call.kind,
+          calleeId: call.calleeId,
+          offer: call.offer,
+          createdAtMs: createdMs,
+        },
+        profile.uid,
+        getServerNowMs(),
+        CALL_RING_TIMEOUT_MS
+      );
+      if (!validation.ok) {
+        dismissIncomingCallAlert(call.id);
+        setOpenedNotificationCall(null);
+        console.error('[VIBE Call Diagnostic]', {
+          callId: call.id,
+          phase: 'accept_incoming',
+          platform: detectRuntimePlatform(),
+          reason: validation.reason,
+          message:
+            validation.reason === 'missing_offer'
+              ? 'Incoming call offer is missing'
+              : validation.reason === 'expired'
+                ? 'Incoming call invitation expired'
+                : 'Incoming call session invalid',
+        });
+        notify(
+          validation.reason === 'missing_offer'
+            ? 'Could not answer call because the invitation offer was missing or incomplete.'
+            : validation.reason === 'expired'
+              ? 'This call invitation has expired.'
+              : 'This call has already ended.',
+          validation.reason === 'missing_offer' ? 'error' : 'info'
+        );
+        return;
+      }
       dismissIncomingCallAlert(call.id);
       setOpenedNotificationCall(null);
       const nextConfig: ActiveCallConfig = {
@@ -284,18 +328,24 @@ export default function App() {
         conversationId: call.conversationId,
         kind: 'voice',
         peerName: call.callerName,
-        peerPhotoURL: call.callerPhotoURL || profilesCache[call.callerId]?.photoURL || '',
+        peerPhotoURL:
+          call.callerPhotoURL || profilesCacheRef.current[call.callerId]?.photoURL || '',
         myUid: profile.uid,
         myName: profile.displayName,
         myPhotoURL: profile.photoURL,
         targetUid: call.callerId,
-        incomingOffer: call.offer,
+        incomingOffer: call.offer!,
       };
       activeCallRef.current = nextConfig;
       setActiveCall(nextConfig);
     },
-    [profile, profilesCache]
+    [profile, notify]
   );
+
+  const handleActiveCallEnded = useCallback(() => {
+    activeCallRef.current = null;
+    setActiveCall(null);
+  }, []);
 
   // Sync openedNotificationCall once live Firestore listener resolves or clears
   useEffect(() => {
@@ -336,17 +386,61 @@ export default function App() {
             if (snap.exists()) {
               const data = snap.data() as Omit<CallSession, 'id'>;
               const createdMs = data.createdAt?.toMillis?.() || 0;
-              if (
-                data.status === 'ringing' &&
-                data.offer &&
-                data.kind === 'voice' &&
-                isCallSessionFresh(createdMs, getServerNowMs(), 90_000)
-              ) {
+              const check = canAcceptIncomingCallSession(
+                {
+                  status: data.status,
+                  kind: data.kind,
+                  calleeId: data.calleeId,
+                  offer: data.offer,
+                  createdAtMs: createdMs,
+                },
+                profile.uid,
+                getServerNowMs(),
+                CALL_RING_TIMEOUT_MS
+              );
+              if (check.ok) {
                 targetCall = { id: snap.id, ...data };
+              } else {
+                dismissIncomingCallAlert(callId);
+                console.error('[VIBE Call Diagnostic]', {
+                  callId,
+                  phase: 'native_call_action',
+                  platform: detectRuntimePlatform(),
+                  reason: check.reason,
+                  message: `Call validation failed (${check.reason})`,
+                });
+                notify(
+                  check.reason === 'missing_offer'
+                    ? 'Could not answer call because the invitation offer was missing or incomplete.'
+                    : check.reason === 'expired'
+                      ? 'This call invitation has expired.'
+                      : 'This call has already ended.',
+                  check.reason === 'missing_offer' ? 'error' : 'info'
+                );
+                return;
               }
             }
-          } catch {
-            // Ignore stale call lookup error
+          } catch (err) {
+            const details = extractErrorDetails(err);
+            const code = details.code.toLowerCase();
+            console.error('[VIBE Call Diagnostic]', {
+              callId,
+              phase: 'native_call_action',
+              platform: detectRuntimePlatform(),
+              code: details.code || undefined,
+              name: details.name || undefined,
+              message: details.message.slice(0, 240),
+              path: `calls/${callId}`,
+            });
+            dismissIncomingCallAlert(callId);
+            if (code === 'permission-denied') {
+              notify('Could not open call due to Firestore permissions.', 'error');
+            } else if (code === 'unavailable' || code === 'deadline-exceeded') {
+              notify('Could not load call because you appear offline.', 'error');
+            } else {
+              notify('Could not load call details right now.', 'error');
+            }
+            return;
           }
         }
         if (!targetCall) {
@@ -970,13 +1064,7 @@ export default function App() {
       )}
 
       {activeCall && (
-        <ActiveCallModal
-          config={activeCall}
-          onEnded={() => {
-            activeCallRef.current = null;
-            setActiveCall(null);
-          }}
-        />
+        <ActiveCallModal config={activeCall} onEnded={handleActiveCallEnded} />
       )}
 
       {pendingSharedText && (

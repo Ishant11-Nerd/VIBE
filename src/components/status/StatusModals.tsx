@@ -22,6 +22,11 @@ import { useVibe } from '../../context/VibeContext';
 import { formatLastSeen, formatMessageTime } from '../../lib/dateUtils';
 import { db, handleFirestoreError, OperationType } from '../../lib/firebase';
 import {
+  trackFirestoreRead,
+  trackListenerCreated,
+  trackListenerRemoved,
+} from '../../lib/firestoreDiagnostics';
+import {
   compressImage,
   isVideoFile,
   uploadMediaToStorage,
@@ -35,11 +40,10 @@ import {
 import {
   createDailyStatus,
   deleteDailyStatus,
-  fetchUserProfilesBatch,
   markStatusViewed,
   unstarMessage,
 } from '../../lib/vibeService';
-import { DailyStatus, StatusViewRecord, UserProfile } from '../../types/vibe';
+import { DailyStatus, StatusViewRecord } from '../../types/vibe';
 import { Avatar } from '../common/Avatar';
 
 const STATUS_COLORS = ['#2563eb', '#e11d48', '#7c3aed', '#0891b2', '#15803d', '#18181b'];
@@ -460,7 +464,15 @@ export const StatusViewerModal: React.FC<{
   group: GroupedAuthorStatuses;
   onClose: () => void;
 }> = ({ group, onClose }) => {
-  const { profile, statuses, profilesCache, markLocalStatusSeen, notify } = useVibe();
+  const {
+    profile,
+    statuses,
+    profilesCache,
+    missingProfileUids,
+    ensureProfilesLoaded,
+    markLocalStatusSeen,
+    notify,
+  } = useVibe();
 
   // Keep author's active statuses synced live in chronological order (oldest -> newest)
   const authorStatuses = useMemo(() => {
@@ -488,7 +500,6 @@ export const StatusViewerModal: React.FC<{
   const resolvedMediaURL = useResolvedMediaUrl(liveStatus?.mediaURL || '');
 
   const [viewerRecords, setViewerRecords] = useState<StatusViewRecord[]>([]);
-  const [legacyProfiles, setLegacyProfiles] = useState<Record<string, UserProfile>>({});
   const [showViewersSheet, setShowViewersSheet] = useState(false);
   const [loadingViewers, setLoadingViewers] = useState(false);
   const [isPaused, setIsPaused] = useState(false);
@@ -615,6 +626,8 @@ export const StatusViewerModal: React.FC<{
       return;
     }
     setLoadingViewers(true);
+    const path = `statuses/${liveStatus.id}/views`;
+    const listenerId = trackListenerCreated('status_views', path);
     const q = query(
       collection(db, 'statuses', liveStatus.id, 'views'),
       orderBy('viewedAt', 'desc'),
@@ -623,6 +636,7 @@ export const StatusViewerModal: React.FC<{
     const unsub = onSnapshot(
       q,
       (snap) => {
+        trackFirestoreRead('status_views', snap.size, path);
         const list = snap.docs
           .map((d) => d.data() as StatusViewRecord)
           .filter((v) => v.viewerId && v.viewerId !== liveStatus.authorId);
@@ -631,10 +645,13 @@ export const StatusViewerModal: React.FC<{
       },
       (err) => {
         setLoadingViewers(false);
-        handleFirestoreError(err, OperationType.LIST, `statuses/${liveStatus.id}/views`, false);
+        handleFirestoreError(err, OperationType.LIST, path, false);
       }
     );
-    return unsub;
+    return () => {
+      trackListenerRemoved(listenerId);
+      unsub();
+    };
   }, [isOwner, liveStatus?.id, liveStatus?.authorId]);
 
   const uniqueNonOwnerIds = useMemo(
@@ -653,19 +670,11 @@ export const StatusViewerModal: React.FC<{
     if (!isOwner) return;
     const recordIds = new Set(viewerRecords.map((v) => v.viewerId));
     const missing = uniqueNonOwnerIds.filter(
-      (uid) => !recordIds.has(uid) && !profilesCache[uid] && !legacyProfiles[uid]
+      (uid) => !recordIds.has(uid) && !profilesCache[uid] && !missingProfileUids[uid]
     );
     if (missing.length === 0) return;
-    let active = true;
-    void fetchUserProfilesBatch(missing).then((fetched) => {
-      if (active && Object.keys(fetched).length > 0) {
-        setLegacyProfiles((prev) => ({ ...prev, ...fetched }));
-      }
-    });
-    return () => {
-      active = false;
-    };
-  }, [isOwner, uniqueNonOwnerIds, viewerRecords, profilesCache, legacyProfiles]);
+    void ensureProfilesLoaded(missing);
+  }, [isOwner, uniqueNonOwnerIds, viewerRecords, profilesCache, missingProfileUids, ensureProfilesLoaded]);
 
   const combinedViewers = useMemo<StatusViewRecord[]>(() => {
     if (!isOwner || !liveStatus) return [];
@@ -682,7 +691,7 @@ export const StatusViewerModal: React.FC<{
     }
     for (const uid of uniqueNonOwnerIds) {
       if (byUid.has(uid) || uid === liveStatus.authorId) continue;
-      const prof = profilesCache[uid] || legacyProfiles[uid];
+      const prof = profilesCache[uid];
       byUid.set(uid, {
         viewerId: uid,
         displayName: prof?.displayName || 'VIBE Friend',
@@ -692,7 +701,7 @@ export const StatusViewerModal: React.FC<{
       });
     }
     return Array.from(byUid.values());
-  }, [isOwner, viewerRecords, uniqueNonOwnerIds, profilesCache, legacyProfiles, liveStatus]);
+  }, [isOwner, viewerRecords, uniqueNonOwnerIds, profilesCache, liveStatus]);
 
   if (!liveStatus) return null;
 
@@ -1075,7 +1084,11 @@ export const StarredMessagesModal: React.FC<{
   onClose: () => void;
   onOpenChat: (convId: string) => void;
 }> = ({ onClose, onOpenChat }) => {
-  const { profile, starredMessages } = useVibe();
+  const { profile, starredMessages, ensureStarredLoaded } = useVibe();
+
+  useEffect(() => {
+    ensureStarredLoaded();
+  }, [ensureStarredLoaded]);
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm p-4">

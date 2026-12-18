@@ -90,4 +90,3 @@ export async function testConnection(): Promise<{ ok: boolean; error?: string }>
   }
 }
 
-void testConnection();

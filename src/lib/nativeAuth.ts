@@ -50,6 +50,7 @@ interface VibeAndroidBridgeApi {
   consumePendingSharedText?: () => string;
   openExternalUrl?: (url: string) => boolean;
   setCallAudioRoute?: (speakerOn: boolean, inCall: boolean) => void;
+  setCallSpeakerRoute?: (speakerOn: boolean) => void;
   setCallKeepScreenOn?: (keepOn: boolean) => void;
   getCallMediaPermissionStatus?: () => string;
   requestCallMediaPermissions?: () => void;
@@ -152,6 +153,21 @@ export function setAndroidCallAudioRoute(speakerOn: boolean, inCall: boolean): v
   if (typeof window === 'undefined') return;
   try {
     window.VibeAndroidBridge?.setCallAudioRoute?.(speakerOn, inCall);
+  } catch {
+    // ignore
+  }
+}
+
+export function setAndroidCallSpeakerRoute(speakerOn: boolean): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const bridge = window.VibeAndroidBridge;
+    if (!bridge) return;
+    if (typeof bridge.setCallSpeakerRoute === 'function') {
+      bridge.setCallSpeakerRoute(speakerOn);
+    } else {
+      bridge.setCallAudioRoute?.(speakerOn, true);
+    }
   } catch {
     // ignore
   }

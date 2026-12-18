@@ -7,6 +7,7 @@ import {
   RuntimePlatform,
 } from './appVersion';
 import { db } from './firebase';
+import { trackFirestoreRead } from './firestoreDiagnostics';
 
 /**
  * Firestore document location for remotely managed release announcements.
@@ -174,6 +175,11 @@ export async function fetchActiveReleaseAnnouncement(): Promise<RemoteReleaseAnn
   try {
     const snap = await getDoc(
       doc(db, RELEASE_ANNOUNCEMENT_COLLECTION, RELEASE_ANNOUNCEMENT_DOC_ID)
+    );
+    trackFirestoreRead(
+      'updates',
+      snap.exists() ? 1 : 0,
+      `${RELEASE_ANNOUNCEMENT_COLLECTION}/${RELEASE_ANNOUNCEMENT_DOC_ID}`
     );
     if (!snap.exists()) return null;
     return parseRemoteReleaseAnnouncement(snap.data() as Record<string, unknown>);

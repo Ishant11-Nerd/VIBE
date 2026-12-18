@@ -37,7 +37,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { useVibe } from '../../context/VibeContext';
+import { usePresenceNow, useVibe } from '../../context/VibeContext';
 import { useMobileViewport } from '../../hooks/useMobileViewport';
 import {
   daysBetween,
@@ -50,6 +50,11 @@ import {
   isUserActuallyOnline,
 } from '../../lib/dateUtils';
 import { db, handleFirestoreError, OperationType } from '../../lib/firebase';
+import {
+  trackFirestoreRead,
+  trackListenerCreated,
+  trackListenerRemoved,
+} from '../../lib/firestoreDiagnostics';
 import {
   compressImage,
   formatBytes,
@@ -68,6 +73,7 @@ import {
 import {
   formatReplyPreviewText,
   getMessageDeliveryState,
+  shouldMarkConversationReadOnOpen,
 } from '../../lib/messagingUtils';
 import { isNativeAndroidApp } from '../../lib/nativeAuth';
 import {
@@ -99,6 +105,7 @@ import {
   Message,
   MessageEffect,
   ThemeId,
+  UserProfile,
 } from '../../types/vibe';
 import { Avatar } from '../common/Avatar';
 import { ThemeDecorations } from '../themes/ThemeDecorations';
@@ -239,6 +246,98 @@ const ChatMessageMedia: React.FC<{
   return null;
 };
 
+const ChatHeaderAvatar = React.memo<{
+  conversationType: Conversation['type'];
+  avatarURL?: string;
+  otherProfile: UserProfile | null;
+  headerTitle: string;
+  isChatBlocked: boolean;
+}>(({ conversationType, avatarURL, otherProfile, headerTitle, isChatBlocked }) => {
+  const presenceNow = usePresenceNow();
+  const isOtherOnline = isChatBlocked ? false : isUserActuallyOnline(otherProfile, presenceNow);
+  return (
+    <Avatar
+      src={conversationType === 'group' ? avatarURL : otherProfile?.photoURL}
+      name={headerTitle}
+      size="sm"
+      kind={conversationType === 'self' ? 'self' : conversationType === 'group' ? 'group' : 'user'}
+      isOnline={isOtherOnline}
+      showOnlineDot={conversationType === 'direct' && !isChatBlocked}
+    />
+  );
+});
+
+const ChatHeaderSubline = React.memo<{
+  conversationType: Conversation['type'];
+  memberCount: number;
+  isChatBlocked: boolean;
+  isBlockedByMe: boolean;
+  typingNames: string[];
+  otherProfile: UserProfile | null;
+  isOtherProfileMissing: boolean;
+}>(({
+  conversationType,
+  memberCount,
+  isChatBlocked,
+  isBlockedByMe,
+  typingNames,
+  otherProfile,
+  isOtherProfileMissing,
+}) => {
+  const presenceNow = usePresenceNow();
+  const isOtherOnline = isChatBlocked ? false : isUserActuallyOnline(otherProfile, presenceNow);
+  return (
+    <p className="text-[11px] sm:text-xs text-[var(--vibe-text-muted)] truncate">
+      {isChatBlocked ? (
+        isBlockedByMe ? (
+          'Blocked · History preserved'
+        ) : (
+          'Unavailable'
+        )
+      ) : typingNames.length > 0 ? (
+        <span
+          style={{ color: 'var(--vibe-typing-color)' }}
+          className="font-medium inline-flex items-center gap-1.5"
+        >
+          <span className="truncate">
+            {conversationType === 'direct'
+              ? 'typing'
+              : `${typingNames.join(', ')} typing`}
+          </span>
+          <span className="inline-flex items-center gap-0.5 shrink-0" aria-hidden="true">
+            <span
+              className="w-1 h-1 rounded-full animate-vibe-typing-dot"
+              style={{ backgroundColor: 'var(--vibe-typing-color)', animationDelay: '0ms' }}
+            />
+            <span
+              className="w-1 h-1 rounded-full animate-vibe-typing-dot"
+              style={{ backgroundColor: 'var(--vibe-typing-color)', animationDelay: '160ms' }}
+            />
+            <span
+              className="w-1 h-1 rounded-full animate-vibe-typing-dot"
+              style={{ backgroundColor: 'var(--vibe-typing-color)', animationDelay: '320ms' }}
+            />
+          </span>
+        </span>
+      ) : conversationType === 'self' ? (
+        'Private space · Only visible to you'
+      ) : conversationType === 'group' ? (
+        `${memberCount} members`
+      ) : isOtherOnline ? (
+        'Online now'
+      ) : otherProfile?.showLastSeen && otherProfile?.lastSeen ? (
+        `Last seen ${formatLastSeen(otherProfile.lastSeen, presenceNow)}`
+      ) : otherProfile?.username ? (
+        `@${otherProfile.username}`
+      ) : isOtherProfileMissing ? (
+        'Profile unavailable · History preserved'
+      ) : (
+        'Syncing profile...'
+      )}
+    </p>
+  );
+});
+
 export const ChatWindow: React.FC<ChatWindowProps> = ({
   conversation,
   onBack,
@@ -249,10 +348,10 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
     settings,
     blockedIds,
     conversations,
+    memberStates,
     profilesCache,
     missingProfileUids,
     ensureProfilesLoaded,
-    presenceNow,
     isNetworkOnline,
     colorMode,
     setActiveThemeOverride,
@@ -267,7 +366,8 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [loadingInitial, setLoadingInitial] = useState(true);
   const [optimisticMessages, setOptimisticMessages] = useState<Message[]>([]);
-  const [membersMap, setMembersMap] = useState<Record<string, ConversationMember>>({});
+  const [otherMemberDoc, setOtherMemberDoc] = useState<ConversationMember | null>(null);
+  const [groupMembersMap, setGroupMembersMap] = useState<Record<string, ConversationMember>>({});
   const [typingTick, setTypingTick] = useState(0);
 
   // Composer & interactive states
@@ -402,12 +502,20 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
       setIsBlockedByOther(false);
       return;
     }
+    const path = `users/${otherUid}/blocked/${profile.uid}`;
+    const listenerId = trackListenerCreated('blocked', path);
     const unsub = onSnapshot(
       doc(db, 'users', otherUid, 'blocked', profile.uid),
-      (snap) => setIsBlockedByOther(snap.exists()),
+      (snap) => {
+        trackFirestoreRead('blocked', snap.exists() ? 1 : 0, path);
+        setIsBlockedByOther(snap.exists());
+      },
       () => setIsBlockedByOther(false)
     );
-    return unsub;
+    return () => {
+      trackListenerRemoved(listenerId);
+      unsub();
+    };
   }, [conversation.type, otherUid, profile?.uid]);
 
   // Track active focus & foreground visibility so backgrounded OR unfocused windows never prematurely mark messages read
@@ -471,6 +579,8 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
     initialScrollConvRef.current = null;
     lastTimelineTailIdRef.current = null;
 
+    const path = `conversations/${conversation.id}/messages`;
+    const listenerId = trackListenerCreated('messages', path);
     const q = query(
       collection(db, 'conversations', conversation.id, 'messages'),
       orderBy('createdAt', 'desc'),
@@ -481,6 +591,7 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
     const unsub = onSnapshot(
       q,
       (snap) => {
+        trackFirestoreRead('messages', snap.size, path);
         const baseNow = Date.now();
         const docs = snap.docs.map((d, idx) => {
           const data = d.data() as Omit<Message, 'id'>;
@@ -502,37 +613,104 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
       },
       (err) => {
         setLoadingInitial(false);
-        handleFirestoreError(err, OperationType.LIST, `conversations/${conversation.id}/messages`, false);
+        handleFirestoreError(err, OperationType.LIST, path, false);
       }
     );
 
-    return unsub;
+    return () => {
+      trackListenerRemoved(listenerId);
+      unsub();
+    };
   }, [conversation.id]);
 
-  // Live members listener (for typing indicators & self-healing missing member doc)
+  const myVibeMember = memberStates[conversation.id];
+
+  // Self-heal missing current-user member doc using VibeContext memberStates without an extra listener
   useEffect(() => {
+    if (
+      profile?.uid &&
+      !myVibeMember &&
+      !repairedMemberConvRef.current.has(conversation.id)
+    ) {
+      repairedMemberConvRef.current.add(conversation.id);
+      void ensureMemberStateDoc(
+        conversation.id,
+        profile.uid,
+        conversation.adminIds?.includes(profile.uid) ? 'admin' : 'member'
+      );
+    }
+  }, [conversation.id, conversation.adminIds, myVibeMember, profile?.uid]);
+
+  // Live peer/group member listener (avoids subscribing to the whole members subcollection in self/direct chats)
+  useEffect(() => {
+    setOtherMemberDoc(null);
+    setGroupMembersMap({});
+
+    if (conversation.type === 'self') {
+      return;
+    }
+
+    if (conversation.type === 'direct') {
+      if (!otherUid) return;
+      const path = `conversations/${conversation.id}/members/${otherUid}`;
+      const listenerId = trackListenerCreated('members', path);
+      const unsub = onSnapshot(
+        doc(db, 'conversations', conversation.id, 'members', otherUid),
+        (snap) => {
+          trackFirestoreRead('members', snap.exists() ? 1 : 0, path);
+          setOtherMemberDoc(snap.exists() ? (snap.data() as ConversationMember) : null);
+        },
+        (err) => handleFirestoreError(err, OperationType.GET, path, false)
+      );
+      return () => {
+        trackListenerRemoved(listenerId);
+        unsub();
+      };
+    }
+
+    const path = `conversations/${conversation.id}/members`;
+    const listenerId = trackListenerCreated('members', path);
+    const q = query(collection(db, 'conversations', conversation.id, 'members'), limit(50));
     const unsub = onSnapshot(
-      collection(db, 'conversations', conversation.id, 'members'),
+      q,
       (snap) => {
+        trackFirestoreRead('members', snap.size, path);
         const map: Record<string, ConversationMember> = {};
         snap.forEach((d) => {
           map[d.id] = d.data() as ConversationMember;
         });
-        setMembersMap(map);
-        if (profile?.uid && !map[profile.uid] && !repairedMemberConvRef.current.has(conversation.id)) {
-          repairedMemberConvRef.current.add(conversation.id);
-          void ensureMemberStateDoc(
-            conversation.id,
-            profile.uid,
-            conversation.adminIds?.includes(profile.uid) ? 'admin' : 'member'
-          );
-        }
+        setGroupMembersMap(map);
       },
-      (err) =>
-        handleFirestoreError(err, OperationType.LIST, `conversations/${conversation.id}/members`, false)
+      (err) => handleFirestoreError(err, OperationType.LIST, path, false)
     );
-    return unsub;
-  }, [conversation.id, profile?.uid]);
+    return () => {
+      trackListenerRemoved(listenerId);
+      unsub();
+    };
+  }, [conversation.id, conversation.type, otherUid]);
+
+  const membersMap = useMemo<Record<string, ConversationMember>>(() => {
+    if (conversation.type === 'group') {
+      const merged = { ...groupMembersMap };
+      if (profile?.uid && myVibeMember && !merged[profile.uid]) {
+        merged[profile.uid] = myVibeMember;
+      }
+      return merged;
+    }
+    const map: Record<string, ConversationMember> = {};
+    if (profile?.uid && myVibeMember) {
+      map[profile.uid] = myVibeMember;
+    }
+    if (conversation.type === 'direct' && otherUid && otherMemberDoc) {
+      map[otherUid] = otherMemberDoc;
+    }
+    return map;
+  }, [conversation.type, groupMembersMap, myVibeMember, otherMemberDoc, otherUid, profile?.uid]);
+
+  const knownMemberIds = useMemo(() => {
+    const ids = Object.keys(membersMap);
+    return ids.length > 0 ? ids : conversation.memberIds;
+  }, [membersMap, conversation.memberIds]);
 
   // Reset local receipt dedupe caches when switching conversations
   useEffect(() => {
@@ -542,13 +720,25 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
   }, [conversation.id]);
 
   // Mark conversation read + update granular delivered/read receipts (focus-aware, commit-verified & reconnect-safe)
-  const myMemberUnread = membersMap[profile?.uid || '']?.unreadCount || 0;
+  const myMember = profile?.uid ? membersMap[profile.uid] : undefined;
+  const myMemberUnread = myMember?.unreadCount || 0;
+  const myMemberLastReadMs = myMember?.lastReadAt?.toMillis?.() || 0;
+  const convLastMessageMs = conversation.lastMessageAt?.toMillis?.() || 0;
   useEffect(() => {
     if (!profile || !isNetworkOnline) return;
     let cancelled = false;
 
     if (isPageVisible) {
-      if (clearedUnreadConvRef.current !== conversation.id || myMemberUnread > 0) {
+      if (
+        shouldMarkConversationReadOnOpen({
+          memberUnreadCount: myMemberUnread,
+          memberLastReadMs: myMemberLastReadMs,
+          convLastMessageMs,
+          lastMessageSenderId: conversation.lastMessageSenderId,
+          myUid: profile.uid,
+          alreadyClearedInSession: clearedUnreadConvRef.current === conversation.id,
+        })
+      ) {
         void markConversationRead(conversation.id, profile.uid).then((ok) => {
           if (!cancelled && ok) {
             clearedUnreadConvRef.current = conversation.id;
@@ -588,12 +778,15 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
     };
   }, [
     conversation.id,
+    conversation.lastMessageSenderId,
+    convLastMessageMs,
     liveMessages,
     profile?.uid,
     profile?.showReadReceipts,
     isPageVisible,
     isNetworkOnline,
     myMemberUnread,
+    myMemberLastReadMs,
     isChatBlocked,
   ]);
 
@@ -923,8 +1116,6 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
     }
   }, [typingMembers.length]);
 
-  const isOtherOnline = isChatBlocked ? false : isUserActuallyOnline(otherProfile, presenceNow);
-
   const handleSendText = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     if (!profile) return;
@@ -1014,6 +1205,7 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
           : null,
         effect: currentEffect,
         scheduledFor: scheduledDate,
+        knownMemberIds,
       });
       if (scheduledDate) {
         notify(`Message scheduled for ${scheduledDate.toLocaleString()}`, 'success');
@@ -1065,6 +1257,7 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
         type: 'love',
         text: randomLine,
         effect: 'love_burst',
+        knownMemberIds,
       });
       scrollToBottom(true);
     } catch {
@@ -1095,6 +1288,7 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
         type: 'text',
         text: reactionText,
         reactionCategory: categoryId,
+        knownMemberIds,
       });
       scrollToBottom(true);
     } catch {
@@ -1147,6 +1341,7 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
         mediaName: rawName,
         mediaSize: payloadBlob.size,
         mediaMime: mime,
+        knownMemberIds,
       });
       notify(
         `${resolvedKind === 'image' ? 'Photo' : resolvedKind === 'video' ? 'Video' : 'File'} sent`,
@@ -1258,6 +1453,7 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
           mediaSize: audioBlob.size,
           mediaMime: resolvedMime,
           mediaDuration: Math.max(1, finalDuration),
+          knownMemberIds,
         });
         scrollToBottom(true);
       } catch (err) {
@@ -1417,13 +1613,12 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
               onClick={() => setShowInfo(true)}
               className="flex items-center gap-2.5 sm:gap-3 min-w-0 text-left py-1 cursor-pointer"
             >
-              <Avatar
-                src={conversation.type === 'group' ? conversation.avatarURL : otherProfile?.photoURL}
-                name={headerTitle}
-                size="sm"
-                kind={conversation.type === 'self' ? 'self' : conversation.type === 'group' ? 'group' : 'user'}
-                isOnline={isOtherOnline}
-                showOnlineDot={conversation.type === 'direct' && !isChatBlocked}
+              <ChatHeaderAvatar
+                conversationType={conversation.type}
+                avatarURL={conversation.avatarURL}
+                otherProfile={otherProfile}
+                headerTitle={headerTitle}
+                isChatBlocked={isChatBlocked}
               />
               <div className="min-w-0">
                 <div className="flex items-center gap-1.5">
@@ -1439,54 +1634,15 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
                     </span>
                   )}
                 </div>
-                <p className="text-[11px] sm:text-xs text-[var(--vibe-text-muted)] truncate">
-                  {isChatBlocked ? (
-                    isBlockedByMe ? (
-                      'Blocked · History preserved'
-                    ) : (
-                      'Unavailable'
-                    )
-                  ) : typingNames.length > 0 ? (
-                    <span
-                      style={{ color: 'var(--vibe-typing-color)' }}
-                      className="font-medium inline-flex items-center gap-1.5"
-                    >
-                      <span className="truncate">
-                        {conversation.type === 'direct'
-                          ? 'typing'
-                          : `${typingNames.join(', ')} typing`}
-                      </span>
-                      <span className="inline-flex items-center gap-0.5 shrink-0" aria-hidden="true">
-                        <span
-                          className="w-1 h-1 rounded-full animate-vibe-typing-dot"
-                          style={{ backgroundColor: 'var(--vibe-typing-color)', animationDelay: '0ms' }}
-                        />
-                        <span
-                          className="w-1 h-1 rounded-full animate-vibe-typing-dot"
-                          style={{ backgroundColor: 'var(--vibe-typing-color)', animationDelay: '160ms' }}
-                        />
-                        <span
-                          className="w-1 h-1 rounded-full animate-vibe-typing-dot"
-                          style={{ backgroundColor: 'var(--vibe-typing-color)', animationDelay: '320ms' }}
-                        />
-                      </span>
-                    </span>
-                  ) : conversation.type === 'self' ? (
-                    'Private space · Only visible to you'
-                  ) : conversation.type === 'group' ? (
-                    `${conversation.memberIds.length} members`
-                  ) : isOtherOnline ? (
-                    'Online now'
-                  ) : otherProfile?.showLastSeen && otherProfile?.lastSeen ? (
-                    `Last seen ${formatLastSeen(otherProfile.lastSeen, presenceNow)}`
-                  ) : otherProfile?.username ? (
-                    `@${otherProfile.username}`
-                  ) : isOtherProfileMissing ? (
-                    'Profile unavailable · History preserved'
-                  ) : (
-                    'Syncing profile...'
-                  )}
-                </p>
+                <ChatHeaderSubline
+                  conversationType={conversation.type}
+                  memberCount={conversation.memberIds.length}
+                  isChatBlocked={isChatBlocked}
+                  isBlockedByMe={isBlockedByMe}
+                  typingNames={typingNames}
+                  otherProfile={otherProfile}
+                  isOtherProfileMissing={isOtherProfileMissing}
+                />
               </div>
             </button>
           </div>

@@ -1,7 +1,8 @@
 import { Timestamp } from 'firebase/firestore';
 import { UserProfile } from '../types/vibe';
 
-export const ONLINE_FRESHNESS_MS = 28_000;
+// 75s freshness window gives >2.1x tolerance for the 35s foreground presence heartbeat
+export const ONLINE_FRESHNESS_MS = 75_000;
 
 let serverClockOffsetMs = 0;
 

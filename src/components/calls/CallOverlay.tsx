@@ -13,13 +13,22 @@ import {
 import { useVibe } from '../../context/VibeContext';
 import { isTauriDesktopApp } from '../../lib/appVersion';
 import {
+  CALL_RING_TIMEOUT_MS,
+  CallAudioLifecycleManager,
+  cleanupFailedCallSession,
+  createCallAudioLifecycleManager,
   formatCallDuration,
   getCallErrorPhase,
   mapCallMediaError,
   mapNonMicCallError,
+  shouldInitCallSession,
   tagCallPhaseError,
 } from '../../lib/callUtils';
-import { playNotificationChime, triggerHaptic } from '../../lib/media';
+import {
+  closePendingNotificationChimes,
+  playNotificationChime,
+  triggerHaptic,
+} from '../../lib/media';
 import {
   isNativeAndroidApp,
   openAndroidAppSettings,
@@ -27,6 +36,7 @@ import {
   setAndroidCallAudioRoute,
   setAndroidCallForegroundService,
   setAndroidCallKeepScreenOn,
+  setAndroidCallSpeakerRoute,
 } from '../../lib/nativeAuth';
 import {
   dismissIncomingCallAlert,
@@ -40,6 +50,8 @@ import {
   endCallKeepalive,
   endCallSession,
   getCurrentIdToken,
+  logSanitizedCallDiagnostic,
+  releaseWindowsCallMicConsent,
   startOutgoingCall,
   WebRTCController,
 } from '../../lib/webrtc';
@@ -71,7 +83,7 @@ type CallUiStage =
   | 'ended'
   | 'error';
 
-const RING_TIMEOUT_MS = 45_000;
+const RING_TIMEOUT_MS = CALL_RING_TIMEOUT_MS;
 const RECONNECT_FAIL_GRACE_MS = 10_000;
 
 function useLivePeerPhoto(uid: string | undefined, initialPhotoURL?: string): {
@@ -79,6 +91,9 @@ function useLivePeerPhoto(uid: string | undefined, initialPhotoURL?: string): {
   loading: boolean;
 } {
   const { profilesCache } = useVibe();
+  const hasCachedProfile = uid
+    ? Object.prototype.hasOwnProperty.call(profilesCache, uid)
+    : false;
   const cachedPhoto = uid ? profilesCache[uid]?.photoURL : undefined;
   const [fetchedPhoto, setFetchedPhoto] = useState<string>('');
   const [loading, setLoading] = useState(false);
@@ -86,7 +101,7 @@ function useLivePeerPhoto(uid: string | undefined, initialPhotoURL?: string): {
   const directPhoto = initialPhotoURL || cachedPhoto || fetchedPhoto;
 
   useEffect(() => {
-    if (!uid || initialPhotoURL || cachedPhoto) {
+    if (!uid || initialPhotoURL || hasCachedProfile) {
       setLoading(false);
       return;
     }
@@ -105,7 +120,7 @@ function useLivePeerPhoto(uid: string | undefined, initialPhotoURL?: string): {
     return () => {
       cancelled = true;
     };
-  }, [uid, initialPhotoURL, cachedPhoto]);
+  }, [uid, initialPhotoURL, hasCachedProfile]);
 
   return { photoURL: directPhoto, loading };
 }
@@ -130,11 +145,13 @@ export const IncomingCallBanner: React.FC<{
     const interval = window.setInterval(ring, 3200);
     return () => {
       window.clearInterval(interval);
+      void closePendingNotificationChimes();
     };
   }, [call.id, settings?.soundEnabled, settings?.vibrationEnabled]);
 
   const handleAccept = () => {
     dismissIncomingCallAlert(call.id);
+    void closePendingNotificationChimes();
     onAccept();
   };
 
@@ -201,8 +218,6 @@ export const ActiveCallModal: React.FC<{
   const [resettingWebViewMic, setResettingWebViewMic] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const [sessionCallId, setSessionCallId] = useState(config.callId);
-  const [micPermissionReady, setMicPermissionReady] = useState(() => !isNativeAndroidApp());
-  const [callAudioActive, setCallAudioActive] = useState(false);
 
   const { photoURL: resolvedPeerPhoto, loading: peerPhotoLoading } = useLivePeerPhoto(
     config.targetUid,
@@ -221,29 +236,41 @@ export const ActiveCallModal: React.FC<{
   const closedRef = useRef(false);
   const sessionCallIdRef = useRef(sessionCallId);
   const audioUnlockCleanupRef = useRef<(() => void) | null>(null);
+  const configRef = useRef(config);
+  const onEndedRef = useRef(onEnded);
+  const initKeyRef = useRef<string | null>(null);
+  const callAudioLifecycleRef = useRef<CallAudioLifecycleManager | null>(null);
+  if (!callAudioLifecycleRef.current) {
+    callAudioLifecycleRef.current = createCallAudioLifecycleManager({
+      isNativeAndroid: isNativeAndroidApp,
+      enterCallAudioRoute: (speaker) => setAndroidCallAudioRoute(speaker, true),
+      setCallSpeakerRoute: (speaker) => setAndroidCallSpeakerRoute(speaker),
+      exitCallAudioRoute: () => setAndroidCallAudioRoute(false, false),
+      setForegroundService: (active, peerName) => setAndroidCallForegroundService(active, peerName),
+    });
+  }
 
   stageRef.current = stage;
   speakerRef.current = speakerOn;
   sessionCallIdRef.current = sessionCallId;
+  configRef.current = config;
+  onEndedRef.current = onEnded;
 
   useEffect(() => {
     setSessionCallId(config.callId);
   }, [config.callId]);
 
-  const scheduleClose = useCallback(
-    (delayMs: number) => {
-      if (closeTimerRef.current !== null) {
-        window.clearTimeout(closeTimerRef.current);
+  const scheduleClose = useCallback((delayMs: number) => {
+    if (closeTimerRef.current !== null) {
+      window.clearTimeout(closeTimerRef.current);
+    }
+    closeTimerRef.current = window.setTimeout(() => {
+      if (!closedRef.current) {
+        closedRef.current = true;
+        onEndedRef.current();
       }
-      closeTimerRef.current = window.setTimeout(() => {
-        if (!closedRef.current) {
-          closedRef.current = true;
-          onEnded();
-        }
-      }, delayMs);
-    },
-    [onEnded]
-  );
+    }, delayMs);
+  }, []);
 
   const attachRemoteMedia = useCallback((stream: MediaStream) => {
     if (audioUnlockCleanupRef.current) {
@@ -327,35 +354,13 @@ export const ActiveCallModal: React.FC<{
     };
   }, []);
 
-  // Configure Android AudioManager communication mode ONLY after getUserMedia() opens the mic
+  // Safety teardown if call modal unmounts directly without a normal hangup/end event
   useEffect(() => {
-    if (!callAudioActive) {
-      setAndroidCallAudioRoute(false, false);
-      return;
-    }
-    setAndroidCallAudioRoute(speakerOn, true);
     return () => {
-      setAndroidCallAudioRoute(false, false);
+      callAudioLifecycleRef.current?.deactivate();
+      void releaseWindowsCallMicConsent();
     };
-  }, [callAudioActive, speakerOn]);
-
-  // Manage Android microphone ForegroundService only after permission + active mic stream are ready
-  useEffect(() => {
-    if (!isNativeAndroidApp()) return;
-    const activeStage =
-      stage === 'ringing' ||
-      stage === 'connecting' ||
-      stage === 'connected' ||
-      stage === 'reconnecting';
-    if (micPermissionReady && callAudioActive && activeStage) {
-      setAndroidCallForegroundService(true, config.peerName);
-    } else {
-      setAndroidCallForegroundService(false, '');
-    }
-    return () => {
-      setAndroidCallForegroundService(false, '');
-    };
-  }, [micPermissionReady, callAudioActive, stage, config.peerName]);
+  }, []);
 
   // Ensure window/app close doesn't leave peer stuck in calling/ringing state
   useEffect(() => {
@@ -378,6 +383,13 @@ export const ActiveCallModal: React.FC<{
   }, [config.mode]);
 
   useEffect(() => {
+    const nextInitKey = `${sessionCallId}:${config.mode}:${attempt}`;
+    if (!shouldInitCallSession(initKeyRef.current, nextInitKey)) {
+      return;
+    }
+    initKeyRef.current = nextInitKey;
+
+    const cfg = configRef.current;
     dismissIncomingCallAlert(sessionCallId);
     let cancelled = false;
     const abortController = new AbortController();
@@ -428,12 +440,13 @@ export const ActiveCallModal: React.FC<{
         if (
           stageRef.current === 'ended' ||
           stageRef.current === 'declined' ||
-          stageRef.current === 'missed'
+          stageRef.current === 'missed' ||
+          stageRef.current === 'error'
         ) {
           return;
         }
         setStage('reconnecting');
-        if (iceRestartTimerRef.current === null && config.mode === 'outgoing') {
+        if (iceRestartTimerRef.current === null && cfg.mode === 'outgoing') {
           iceRestartTimerRef.current = window.setTimeout(() => {
             void controllerRef.current?.restartIce();
           }, 2500);
@@ -441,12 +454,23 @@ export const ActiveCallModal: React.FC<{
         if (reconnectFailTimerRef.current === null) {
           reconnectFailTimerRef.current = window.setTimeout(() => {
             if (!cancelled && stageRef.current === 'reconnecting') {
+              clearTimers();
+              const cleaned = cleanupFailedCallSession({
+                controller: controllerRef.current,
+                audioLifecycle: callAudioLifecycleRef.current!,
+                releaseConsent: () => void releaseWindowsCallMicConsent(),
+                reason: 'reconnect_timeout',
+              });
+              controllerRef.current = cleaned.nextController;
+              logSanitizedCallDiagnostic({
+                callId: sessionCallId,
+                phase: 'webrtc_ice',
+                err: new Error('ICE reconnection timed out'),
+              });
+              setIsPermissionError(false);
+              setCanResetWebViewMic(false);
               setStage('error');
-              setErrorMsg(
-                controllerRef.current?.hasTurn
-                  ? 'Connection lost due to network interruption.'
-                  : 'Connection dropped across different networks. A TURN relay server may be required for this network.'
-              );
+              setErrorMsg(cleaned.errorMessage);
             }
           }, RECONNECT_FAIL_GRACE_MS);
         }
@@ -457,16 +481,28 @@ export const ActiveCallModal: React.FC<{
         if (
           stageRef.current === 'ended' ||
           stageRef.current === 'declined' ||
-          stageRef.current === 'missed'
+          stageRef.current === 'missed' ||
+          stageRef.current === 'error'
         ) {
           return;
         }
+        clearTimers();
+        const cleaned = cleanupFailedCallSession({
+          controller: controllerRef.current,
+          audioLifecycle: callAudioLifecycleRef.current!,
+          releaseConsent: () => void releaseWindowsCallMicConsent(),
+          reason: 'ice_failed',
+        });
+        controllerRef.current = cleaned.nextController;
+        logSanitizedCallDiagnostic({
+          callId: sessionCallId,
+          phase: 'webrtc_ice',
+          err: new Error(`ICE connection failed (${connState}/${iceState})`),
+        });
+        setIsPermissionError(false);
+        setCanResetWebViewMic(false);
         setStage('error');
-        setErrorMsg(
-          controllerRef.current?.hasTurn
-            ? 'Peer connection failed. Check your internet connection and tap Retry.'
-            : 'Direct connection failed across firewalls/mobile networks. Configure a TURN server in environment settings for relay support.'
-        );
+        setErrorMsg(cleaned.errorMessage);
       }
     };
 
@@ -486,18 +522,46 @@ export const ActiveCallModal: React.FC<{
         clearTimers();
         setStage('declined');
         controllerRef.current?.cleanup(true);
+        controllerRef.current = null;
+        callAudioLifecycleRef.current?.deactivate();
+        void releaseWindowsCallMicConsent();
         scheduleClose(1400);
       } else if (status === 'missed') {
         clearTimers();
         setStage('missed');
         controllerRef.current?.cleanup(true);
+        controllerRef.current = null;
+        callAudioLifecycleRef.current?.deactivate();
+        void releaseWindowsCallMicConsent();
         scheduleClose(1400);
       } else if (status === 'ended') {
         clearTimers();
         setStage('ended');
         controllerRef.current?.cleanup(true);
+        controllerRef.current = null;
+        callAudioLifecycleRef.current?.deactivate();
+        void releaseWindowsCallMicConsent();
         scheduleClose(600);
       }
+    };
+
+    const handleSignalingError = (err: unknown) => {
+      if (cancelled) return;
+      const st = stageRef.current;
+      if (st === 'ended' || st === 'declined' || st === 'missed' || st === 'error') {
+        return;
+      }
+      clearTimers();
+      controllerRef.current?.cleanup(false);
+      controllerRef.current = null;
+      callAudioLifecycleRef.current?.deactivate();
+      void releaseWindowsCallMicConsent();
+      logSanitizedCallDiagnostic({ callId: sessionCallId, phase: 'signaling', err });
+      const mapped = mapNonMicCallError(err, 'signaling');
+      setErrorMsg(mapped.message);
+      setIsPermissionError(false);
+      setCanResetWebViewMic(false);
+      setStage('error');
     };
 
     const handleLocalTrackEnded = () => {
@@ -507,8 +571,17 @@ export const ActiveCallModal: React.FC<{
         return;
       }
       clearTimers();
-      setCallAudioActive(false);
       controllerRef.current?.cleanup(false);
+      controllerRef.current = null;
+      callAudioLifecycleRef.current?.deactivate();
+      void releaseWindowsCallMicConsent();
+      logSanitizedCallDiagnostic({
+        callId: sessionCallId,
+        phase: 'mic_capture',
+        err: new Error('Local microphone track ended unexpectedly'),
+      });
+      setIsPermissionError(false);
+      setCanResetWebViewMic(false);
       setStage('error');
       setErrorMsg('Your microphone disconnected. Tap Retry to reconnect audio.');
     };
@@ -517,15 +590,13 @@ export const ActiveCallModal: React.FC<{
       setErrorMsg(null);
       setIsPermissionError(false);
       setCanResetWebViewMic(false);
-      setCallAudioActive(false);
-      setStage(config.mode === 'outgoing' ? 'initializing' : 'connecting');
+      setStage(cfg.mode === 'outgoing' ? 'initializing' : 'connecting');
 
       try {
         if (isNativeAndroidApp()) {
           const perm = await requestAndroidCallMicPermission();
           if (cancelled) return;
           if (!perm.granted) {
-            setMicPermissionReady(false);
             throw tagCallPhaseError(
               Object.assign(
                 new Error(
@@ -541,58 +612,63 @@ export const ActiveCallModal: React.FC<{
               'mic_permission'
             );
           }
-          setMicPermissionReady(true);
         }
 
-        if (config.mode === 'incoming' && !config.incomingOffer?.sdp) {
+        if (cfg.mode === 'incoming' && !cfg.incomingOffer?.sdp) {
           throw tagCallPhaseError(
             new Error('This call has already ended or was cancelled.'),
             'signaling'
           );
         }
 
+        // Activate Android foreground service & MODE_IN_COMMUNICATION once BEFORE getUserMedia()
+        callAudioLifecycleRef.current?.activateBeforeCapture(speakerRef.current, cfg.peerName);
+
         const ctrl =
-          config.mode === 'outgoing'
+          cfg.mode === 'outgoing'
             ? await startOutgoingCall({
                 callId: sessionCallId,
-                conversationId: config.conversationId,
-                callerId: config.myUid,
-                calleeId: config.targetUid,
-                callerName: config.myName,
-                callerPhotoURL: config.myPhotoURL,
-                calleeName: config.peerName,
+                conversationId: cfg.conversationId,
+                callerId: cfg.myUid,
+                calleeId: cfg.targetUid,
+                callerName: cfg.myName,
+                callerPhotoURL: cfg.myPhotoURL,
+                calleeName: cfg.peerName,
                 signal: abortController.signal,
                 onRemoteStream: attachRemoteMedia,
                 onConnectionState: handleConnectionState,
                 onStatusChange: handleRemoteStatus,
                 onLocalTrackEnded: handleLocalTrackEnded,
+                onSignalingError: handleSignalingError,
               })
             : await answerIncomingCall({
                 callId: sessionCallId,
-                calleeId: config.myUid,
-                offer: config.incomingOffer!,
+                calleeId: cfg.myUid,
+                offer: cfg.incomingOffer!,
                 signal: abortController.signal,
                 onRemoteStream: attachRemoteMedia,
                 onConnectionState: handleConnectionState,
                 onStatusChange: handleRemoteStatus,
                 onLocalTrackEnded: handleLocalTrackEnded,
+                onSignalingError: handleSignalingError,
               });
 
-        if (config.mode === 'outgoing') {
+        if (cfg.mode === 'outgoing') {
           createdDoc = true;
         }
 
         if (cancelled) {
           ctrl.cleanup(false);
+          callAudioLifecycleRef.current?.deactivate();
+          void releaseWindowsCallMicConsent();
           if (createdDoc) {
             void endCallSession(sessionCallId, 'missed', true);
           }
           return;
         }
         controllerRef.current = ctrl;
-        setCallAudioActive(true);
 
-        if (config.mode === 'outgoing') {
+        if (cfg.mode === 'outgoing') {
           setStage((prev) => (prev === 'initializing' ? 'ringing' : prev));
           ringTimeoutRef.current = window.setTimeout(() => {
             if (
@@ -600,14 +676,18 @@ export const ActiveCallModal: React.FC<{
               (stageRef.current === 'ringing' || stageRef.current === 'initializing')
             ) {
               setStage('missed');
-              setCallAudioActive(false);
               ctrl.cleanup(true);
+              controllerRef.current = null;
+              callAudioLifecycleRef.current?.deactivate();
+              void releaseWindowsCallMicConsent();
               void endCallSession(sessionCallId, 'missed', true);
               scheduleClose(1600);
             }
           }, RING_TIMEOUT_MS);
         }
       } catch (err) {
+        callAudioLifecycleRef.current?.deactivate();
+        void releaseWindowsCallMicConsent();
         if (
           cancelled ||
           (err &&
@@ -617,10 +697,9 @@ export const ActiveCallModal: React.FC<{
         ) {
           return;
         }
-        setCallAudioActive(false);
         const phase = getCallErrorPhase(err);
+        logSanitizedCallDiagnostic({ callId: sessionCallId, phase, err });
         if (phase === 'webrtc_setup' || phase === 'signaling') {
-          console.error('[VIBE Call Signaling/WebRTC Error]', { phase, err });
           if (cancelled) return;
           const mapped = mapNonMicCallError(err, phase);
           setErrorMsg(mapped.message);
@@ -636,7 +715,6 @@ export const ActiveCallModal: React.FC<{
             ? 'windows'
             : 'web';
         const diag = await collectMicrophoneDiagnostics(platform, err);
-        console.error('[VIBE Call Audio Error]', diag);
         if (cancelled) return;
         const mapped = mapCallMediaError(err, platform, {
           windowsWebviewBlocked: diag.windowsWebviewBlocked,
@@ -652,15 +730,19 @@ export const ActiveCallModal: React.FC<{
 
     void init();
     return () => {
+      if (initKeyRef.current === nextInitKey) {
+        initKeyRef.current = null;
+      }
       cancelled = true;
       abortController.abort();
       clearTimers();
-      setCallAudioActive(false);
       controllerRef.current?.cleanup(false);
       controllerRef.current = null;
+      callAudioLifecycleRef.current?.deactivate();
+      void releaseWindowsCallMicConsent();
       dismissIncomingCallAlert(sessionCallId);
     };
-  }, [sessionCallId, attempt, attachRemoteMedia, scheduleClose]);
+  }, [sessionCallId, config.mode, attempt]);
 
   const toggleMute = () => {
     const stream = controllerRef.current?.localStream;
@@ -675,15 +757,16 @@ export const ActiveCallModal: React.FC<{
   const toggleSpeaker = () => {
     const next = !speakerOn;
     setSpeakerOn(next);
-    setAndroidCallAudioRoute(next, true);
+    callAudioLifecycleRef.current?.updateSpeakerRoute(next);
   };
 
   const handleRetry = () => {
-    setCallAudioActive(false);
+    controllerRef.current?.cleanup(false);
+    controllerRef.current = null;
+    callAudioLifecycleRef.current?.deactivate();
+    void releaseWindowsCallMicConsent();
     if (config.mode === 'outgoing') {
       const oldCallId = sessionCallIdRef.current;
-      controllerRef.current?.cleanup(false);
-      controllerRef.current = null;
       void endCallSession(oldCallId, 'missed', true);
       setSessionCallId(`call_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`);
     }
@@ -692,19 +775,19 @@ export const ActiveCallModal: React.FC<{
 
   const handleHangup = async () => {
     closedRef.current = true;
-    setCallAudioActive(false);
     const activeId = sessionCallIdRef.current;
     const finalStatus =
       config.mode === 'outgoing' && (stage === 'initializing' || stage === 'ringing')
         ? 'missed'
         : 'ended';
     controllerRef.current?.cleanup(true);
+    controllerRef.current = null;
     dismissIncomingCallAlert(activeId);
-    setAndroidCallForegroundService(false, '');
-    setAndroidCallAudioRoute(false, false);
+    callAudioLifecycleRef.current?.deactivate();
+    void releaseWindowsCallMicConsent();
     setAndroidCallKeepScreenOn(false);
     await endCallSession(activeId, finalStatus, true);
-    onEnded();
+    onEndedRef.current();
   };
 
   const statusText = (() => {

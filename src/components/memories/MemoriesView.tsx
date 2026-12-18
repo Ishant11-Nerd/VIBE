@@ -25,6 +25,11 @@ import {
 import { useVibe } from '../../context/VibeContext';
 import { daysBetween, daysUntilNextOccurrence, formatConversationTime } from '../../lib/dateUtils';
 import { db } from '../../lib/firebase';
+import {
+  trackFirestoreRead,
+  trackListenerCreated,
+  trackListenerRemoved,
+} from '../../lib/firestoreDiagnostics';
 import { useResolvedMediaUrl } from '../../lib/media';
 import { getConversationLoveNickname, unstarMessage, updateMemory } from '../../lib/vibeService';
 import {
@@ -537,8 +542,15 @@ export const MemoriesView: React.FC<MemoriesViewProps> = ({ onOpenChat }) => {
     memories,
     memorySpaces,
     starredMessages,
+    ensureMemoriesLoaded,
+    ensureStarredLoaded,
     notify,
   } = useVibe();
+
+  useEffect(() => {
+    ensureMemoriesLoaded();
+    ensureStarredLoaded();
+  }, [ensureMemoriesLoaded, ensureStarredLoaded]);
 
   const [mainFilter, setMainFilter] = useState<MainFilter>('all');
   const [viewMode, setViewMode] = useState<ViewMode>('timeline');
@@ -592,6 +604,8 @@ export const MemoriesView: React.FC<MemoriesViewProps> = ({ onOpenChat }) => {
       setSpaceActivities([]);
       return;
     }
+    const path = `memorySpaces/${activeSpaceId}/activities`;
+    const listenerId = trackListenerCreated('memory_activities', path);
     const q = query(
       collection(db, 'memorySpaces', activeSpaceId, 'activities'),
       orderBy('createdAt', 'desc'),
@@ -600,13 +614,17 @@ export const MemoriesView: React.FC<MemoriesViewProps> = ({ onOpenChat }) => {
     const unsub = onSnapshot(
       q,
       (snap) => {
+        trackFirestoreRead('memory_activities', snap.size, path);
         setSpaceActivities(
           snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<SpaceActivity, 'id'>) }))
         );
       },
       () => setSpaceActivities([])
     );
-    return () => unsub();
+    return () => {
+      trackListenerRemoved(listenerId);
+      unsub();
+    };
   }, [activeSpaceId]);
 
   const loveChats = useMemo(

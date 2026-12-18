@@ -11,7 +11,7 @@ import {
   Search,
   Trash2,
 } from 'lucide-react';
-import { useVibe } from '../../context/VibeContext';
+import { usePresenceNow, useVibe } from '../../context/VibeContext';
 import { formatConversationTime, isUserActuallyOnline } from '../../lib/dateUtils';
 import { filterAndSortConversations, getArchivedSummary } from '../../lib/messagingUtils';
 import {
@@ -42,9 +42,9 @@ export const ArchivedChatsView: React.FC<ArchivedChatsViewProps> = ({
     memberStates,
     profilesCache,
     missingProfileUids,
-    presenceNow,
     notify,
   } = useVibe();
+  const presenceNow = usePresenceNow();
 
   const [search, setSearch] = useState('');
   const [actionConv, setActionConv] = useState<Conversation | null>(null);

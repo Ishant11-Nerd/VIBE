@@ -252,17 +252,31 @@ function parseFirestoreErrorPayload(rawMsg: string): ParsedFirestoreErr | null {
   return null;
 }
 
+export interface PreservedErrorDetails {
+  name: string;
+  code: string;
+  message: string;
+}
+
+export function extractErrorDetails(err: unknown): PreservedErrorDetails {
+  const name =
+    err && typeof err === 'object' && 'name' in err ? String((err as { name?: unknown }).name || '') : '';
+  const code =
+    err && typeof err === 'object' && 'code' in err ? String((err as { code?: unknown }).code || '') : '';
+  const rawMsg = err instanceof Error ? err.message : String(err || '');
+  const firestorePayload = parseFirestoreErrorPayload(rawMsg);
+  const message = firestorePayload?.error || rawMsg;
+  return { name, code, message };
+}
+
 export function mapNonMicCallError(
   err: unknown,
   phase: CallFailurePhase = 'unknown'
 ): CallErrorMappingResult {
-  const name =
-    err && typeof err === 'object' && 'name' in err ? String((err as { name?: string }).name) : '';
-  const code =
-    err && typeof err === 'object' && 'code' in err ? String((err as { code?: string }).code) : '';
   const rawMsg = err instanceof Error ? err.message : String(err || '');
   const firestorePayload = parseFirestoreErrorPayload(rawMsg);
-  const innerMsg = firestorePayload?.error || rawMsg;
+  const { name, code, message: innerMsg } = extractErrorDetails(err);
+  const lowerCode = code.toLowerCase();
   const lower = innerMsg.toLowerCase();
 
   if (lower.includes('already ended') || lower.includes('cancelled') || lower.includes('no longer valid')) {
@@ -275,8 +289,7 @@ export function mapNonMicCallError(
   }
 
   if (
-    firestorePayload !== null ||
-    code === 'permission-denied' ||
+    lowerCode === 'permission-denied' ||
     lower.includes('insufficient permissions') ||
     lower.includes('permission-denied')
   ) {
@@ -297,15 +310,43 @@ export function mapNonMicCallError(
     };
   }
 
+  if (lowerCode === 'failed-precondition' || lower.includes('requires an index') || lower.includes('failed-precondition')) {
+    return {
+      message:
+        'Call signaling could not initialize because a required database configuration or index is missing (failed-precondition).',
+      isPermissionError: false,
+      canResetWebViewMic: false,
+      errorCategory: 'CallStateError',
+    };
+  }
+
+  if (lowerCode === 'not-found' || lower.includes('no document to update') || lower.includes('not-found')) {
+    return {
+      message: 'This call session was not found or has already ended.',
+      isPermissionError: false,
+      canResetWebViewMic: false,
+      errorCategory: 'CallStateError',
+    };
+  }
+
   if (
-    code === 'unavailable' ||
-    code === 'deadline-exceeded' ||
+    lowerCode === 'unavailable' ||
+    lowerCode === 'deadline-exceeded' ||
     lower.includes('offline') ||
     lower.includes('network') ||
     lower.includes('failed to get document')
   ) {
     return {
       message: 'Could not reach the call server. Check your internet connection and tap Retry.',
+      isPermissionError: false,
+      canResetWebViewMic: false,
+      errorCategory: 'CallStateError',
+    };
+  }
+
+  if (firestorePayload !== null) {
+    return {
+      message: innerMsg || 'Call signaling failed. Please try again.',
       isPermissionError: false,
       canResetWebViewMic: false,
       errorCategory: 'CallStateError',
@@ -354,15 +395,22 @@ export function mapCallMediaError(
     err && typeof err === 'object' && 'code' in err ? String((err as { code?: string }).code) : '';
   const rawMsg = err instanceof Error ? err.message : String(err || '');
   const firestorePayload = parseFirestoreErrorPayload(rawMsg);
+  const lowerCode = code.toLowerCase();
   const lower = rawMsg.toLowerCase();
 
-  // Never misclassify Firestore signaling/rules rejections ("Missing or insufficient permissions.")
-  // as microphone hardware/WebView/OS permissions.
+  // Never misclassify Firestore signaling/rules rejections ("Missing or insufficient permissions.",
+  // failed-precondition, not-found, unavailable) as microphone hardware/WebView/OS permissions.
   if (
     firestorePayload !== null ||
-    code === 'permission-denied' ||
+    lowerCode === 'permission-denied' ||
+    lowerCode === 'failed-precondition' ||
+    lowerCode === 'not-found' ||
+    lowerCode === 'unavailable' ||
+    lowerCode === 'deadline-exceeded' ||
     lower.includes('insufficient permissions') ||
     lower.includes('permission-denied') ||
+    lower.includes('failed-precondition') ||
+    lower.includes('requires an index') ||
     lower.includes('already ended') ||
     lower.includes('cancelled')
   ) {
@@ -483,12 +531,194 @@ export function mapCallMediaError(
   };
 }
 
+export const CALL_RING_TIMEOUT_MS = 60_000;
+
 export function isCallSessionFresh(
   createdAtMs: number | null | undefined,
   nowMs: number = Date.now(),
-  maxAgeMs = 75_000
+  maxAgeMs = CALL_RING_TIMEOUT_MS
 ): boolean {
   if (!createdAtMs || !Number.isFinite(createdAtMs)) return true;
   const age = nowMs - createdAtMs;
   return age >= -15_000 && age <= maxAgeMs;
+}
+
+export interface IncomingCallValidationInput {
+  status?: unknown;
+  kind?: unknown;
+  calleeId?: unknown;
+  offer?: { sdp?: unknown } | null;
+  createdAtMs?: number | null;
+}
+
+export function canAcceptIncomingCallSession(
+  call: IncomingCallValidationInput | null | undefined,
+  myUid: string | null | undefined,
+  nowMs: number = Date.now(),
+  maxAgeMs: number = CALL_RING_TIMEOUT_MS
+): { ok: true } | { ok: false; reason: 'invalid_session' | 'expired' | 'missing_offer' } {
+  if (!call || !myUid) {
+    return { ok: false, reason: 'invalid_session' };
+  }
+  if (call.kind !== 'voice' || call.status !== 'ringing') {
+    return { ok: false, reason: 'invalid_session' };
+  }
+  if (typeof call.calleeId === 'string' && call.calleeId && call.calleeId !== myUid) {
+    return { ok: false, reason: 'invalid_session' };
+  }
+  if (!isCallSessionFresh(call.createdAtMs, nowMs, maxAgeMs)) {
+    return { ok: false, reason: 'expired' };
+  }
+  const sdp = typeof call.offer?.sdp === 'string' ? call.offer.sdp.trim() : '';
+  if (!sdp) {
+    return { ok: false, reason: 'missing_offer' };
+  }
+  return { ok: true };
+}
+
+export function shouldRunAndroidCallFgs(params: {
+  isNativeAndroid: boolean;
+  micPermissionReady: boolean;
+  callAudioActive: boolean;
+  stage: string;
+}): boolean {
+  if (!params.isNativeAndroid || !params.micPermissionReady || !params.callAudioActive) {
+    return false;
+  }
+  return (
+    params.stage === 'ringing' ||
+    params.stage === 'connecting' ||
+    params.stage === 'connected' ||
+    params.stage === 'reconnecting'
+  );
+}
+
+export function shouldInitCallSession(prevInitKey: string | null, nextInitKey: string): boolean {
+  if (!nextInitKey) return false;
+  return prevInitKey !== nextInitKey;
+}
+
+export interface CallAudioLifecycleAdapters {
+  isNativeAndroid: () => boolean;
+  enterCallAudioRoute: (speakerOn: boolean) => void;
+  setCallSpeakerRoute: (speakerOn: boolean) => void;
+  exitCallAudioRoute: () => void;
+  setForegroundService: (active: boolean, peerName: string) => void;
+}
+
+export interface CallAudioLifecycleManager {
+  activateBeforeCapture: (speakerOn: boolean, peerName: string) => void;
+  updateSpeakerRoute: (speakerOn: boolean) => void;
+  deactivate: () => void;
+  isAudioActive: () => boolean;
+  isForegroundServiceActive: () => boolean;
+}
+
+/**
+ * Coordinates call audio mode & foreground service activation once per session,
+ * keeps speaker toggling isolated from mode/focus teardown, and runs cleanup once.
+ */
+export function createCallAudioLifecycleManager(
+  adapters: CallAudioLifecycleAdapters
+): CallAudioLifecycleManager {
+  let audioActive = false;
+  let fgsActive = false;
+
+  return {
+    activateBeforeCapture(speakerOn: boolean, peerName: string) {
+      const nativeAndroid = adapters.isNativeAndroid();
+      if (nativeAndroid && !fgsActive) {
+        try {
+          adapters.setForegroundService(true, peerName);
+          fgsActive = true;
+        } catch {
+          fgsActive = false;
+        }
+      }
+      if (!audioActive) {
+        audioActive = true;
+        if (nativeAndroid) {
+          adapters.enterCallAudioRoute(speakerOn);
+        }
+      }
+    },
+    updateSpeakerRoute(speakerOn: boolean) {
+      if (!audioActive || !adapters.isNativeAndroid()) {
+        return;
+      }
+      adapters.setCallSpeakerRoute(speakerOn);
+    },
+    deactivate() {
+      const nativeAndroid = adapters.isNativeAndroid();
+      if (fgsActive) {
+        fgsActive = false;
+        if (nativeAndroid) {
+          try {
+            adapters.setForegroundService(false, '');
+          } catch {
+            // Ignore service stop error
+          }
+        }
+      }
+      if (audioActive) {
+        audioActive = false;
+        if (nativeAndroid) {
+          try {
+            adapters.exitCallAudioRoute();
+          } catch {
+            // Ignore audio route reset error
+          }
+        }
+      }
+    },
+    isAudioActive: () => audioActive,
+    isForegroundServiceActive: () => fgsActive,
+  };
+}
+
+export interface FailedCallControllerLike {
+  hasTurn?: boolean;
+  cleanup: (deleteRemoteCandidates?: boolean) => void;
+}
+
+export interface FailedCallCleanupParams {
+  controller: FailedCallControllerLike | null;
+  audioLifecycle: Pick<CallAudioLifecycleManager, 'deactivate'>;
+  releaseConsent?: () => void;
+  reason: 'ice_failed' | 'reconnect_timeout';
+}
+
+export function cleanupFailedCallSession(params: FailedCallCleanupParams): {
+  nextController: null;
+  errorMessage: string;
+} {
+  const hasTurn = Boolean(params.controller?.hasTurn);
+  try {
+    params.controller?.cleanup(false);
+  } catch {
+    // Ignore cleanup errors on already-closed peer connection
+  }
+  try {
+    params.audioLifecycle.deactivate();
+  } catch {
+    // Ignore audio lifecycle deactivation errors
+  }
+  try {
+    params.releaseConsent?.();
+  } catch {
+    // Ignore consent reset errors
+  }
+  const errorMessage =
+    params.reason === 'reconnect_timeout'
+      ? hasTurn
+        ? 'Connection lost due to network interruption. Tap Retry to call again.'
+        : 'Connection dropped across different networks. A TURN relay server may be required for this network.'
+      : hasTurn
+        ? 'Peer connection failed. Check your internet connection and tap Retry.'
+        : 'Direct connection failed across firewalls or mobile networks. Configure a TURN server for relay support or tap Retry.';
+
+  return {
+    nextController: null,
+    errorMessage,
+  };
 }

@@ -23,6 +23,7 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import { db, firebaseProjectConfig, handleFirestoreError, OperationType } from './firebase';
+import { trackFirestoreRead, trackPresenceWrite } from './firestoreDiagnostics';
 import {
   buildBlockedUserPayload,
   collectPendingReceiptTargets,
@@ -83,11 +84,18 @@ export function makeFriendshipId(uidA: string, uidB: string): string {
   return uidA < uidB ? `${uidA}_${uidB}` : `${uidB}_${uidA}`;
 }
 
+const confirmedMemberIdsCache = new Map<string, Set<string>>();
+
+export function clearVibeServiceCaches(): void {
+  confirmedMemberIdsCache.clear();
+}
+
 export async function isUsernameAvailable(username: string): Promise<boolean> {
   const clean = sanitizeUsername(username);
   if (!VIBE_PATTERNS.USERNAME.test(clean)) return false;
   try {
     const snap = await getDoc(doc(db, 'usernames', clean));
+    trackFirestoreRead('lookup', snap.exists() ? 1 : 0, `usernames/${clean}`);
     return !snap.exists();
   } catch (err) {
     handleFirestoreError(err, OperationType.GET, `usernames/${clean}`);
@@ -404,6 +412,7 @@ export async function updateUserProfileFields(
 }
 
 export async function updatePresence(uid: string, isOnline: boolean): Promise<void> {
+  trackPresenceWrite(isOnline ? 'heartbeat_or_online' : 'offline');
   try {
     await updateDoc(doc(db, 'users', uid), {
       isOnline,
@@ -417,6 +426,7 @@ export async function updatePresence(uid: string, isOnline: boolean): Promise<vo
 
 export function sendPresenceKeepalive(uid: string, isOnline: boolean, idToken: string | null): void {
   if (!uid || !idToken || typeof fetch === 'undefined') return;
+  trackPresenceWrite(isOnline ? 'keepalive_online' : 'keepalive_offline');
   const projectId = firebaseProjectConfig.projectId;
   const databaseId = firebaseProjectConfig.firestoreDatabaseId || '(default)';
   if (!projectId) return;
@@ -713,15 +723,18 @@ export async function lookupUserByUsername(username: string): Promise<UserProfil
   if (!VIBE_PATTERNS.USERNAME.test(clean)) return null;
   try {
     const idxSnap = await getDoc(doc(db, 'usernames', clean));
+    trackFirestoreRead('lookup', idxSnap.exists() ? 1 : 0, `usernames/${clean}`);
     if (idxSnap.exists()) {
       const targetUid = idxSnap.data().uid as string;
       const userSnap = await getDoc(doc(db, 'users', targetUid));
+      trackFirestoreRead('lookup', userSnap.exists() ? 1 : 0, `users/${targetUid}`);
       if (userSnap.exists()) return userSnap.data() as UserProfile;
     }
     // Fallback query on /users for legacy accounts missing a /usernames index doc
     const fallbackSnap = await getDocs(
       query(collection(db, 'users'), where('username', '==', clean), limit(1))
     );
+    trackFirestoreRead('lookup', fallbackSnap.size, `users:username:${clean}`);
     if (!fallbackSnap.empty) {
       return fallbackSnap.docs[0].data() as UserProfile;
     }
@@ -735,6 +748,7 @@ export async function lookupUserByUsername(username: string): Promise<UserProfil
 export async function getUserProfile(uid: string): Promise<UserProfile | null> {
   try {
     const snap = await getDoc(doc(db, 'users', uid));
+    trackFirestoreRead('profiles_batch', snap.exists() ? 1 : 0, `users/${uid}`);
     return snap.exists() ? (snap.data() as UserProfile) : null;
   } catch (err) {
     handleFirestoreError(err, OperationType.GET, `users/${uid}`, false);
@@ -1334,6 +1348,7 @@ export async function sendMessage(params: {
   effect?: MessageEffect;
   reactionCategory?: QuickReactionCategoryId | null;
   scheduledFor?: Date | null;
+  knownMemberIds?: Iterable<string>;
 }): Promise<string> {
   const msgRef = doc(collection(db, 'conversations', params.conversation.id, 'messages'));
   const now = serverTimestamp();
@@ -1402,63 +1417,90 @@ export async function sendMessage(params: {
     msgData.scheduledFor = Timestamp.fromDate(params.scheduledFor);
   }
 
-  const existingMemberDocIds = new Set<string>();
-  if (!isScheduled && params.conversation.memberIds.some((id) => id !== params.senderId)) {
-    try {
-      const membersSnap = await getDocs(
-        collection(db, 'conversations', params.conversation.id, 'members')
-      );
-      membersSnap.forEach((d) => existingMemberDocIds.add(d.id));
-    } catch {
-      // Fallback: assume memberIds exist unless missing
-      params.conversation.memberIds.forEach((id) => existingMemberDocIds.add(id));
+  const cachedExisting = confirmedMemberIdsCache.get(params.conversation.id);
+  const optimisticKnownSet = new Set<string>(
+    cachedExisting || params.conversation.memberIds
+  );
+  if (params.knownMemberIds) {
+    for (const id of params.knownMemberIds) {
+      if (id) optimisticKnownSet.add(id);
     }
   }
 
-  const batch = writeBatch(db);
-  batch.set(msgRef, msgData);
+  const buildBatch = (existingMemberIds: Set<string>) => {
+    const b = writeBatch(db);
+    b.set(msgRef, msgData);
 
-  if (!isScheduled) {
-    batch.update(doc(db, 'conversations', params.conversation.id), {
-      lastMessageText: previewText.slice(0, VIBE_LIMITS.PREVIEW_TEXT_MAX),
-      lastMessageSenderId: params.senderId,
-      lastMessageType: params.type,
-      lastMessageAt: now,
-      updatedAt: now,
-    });
+    if (!isScheduled) {
+      b.update(doc(db, 'conversations', params.conversation.id), {
+        lastMessageText: previewText.slice(0, VIBE_LIMITS.PREVIEW_TEXT_MAX),
+        lastMessageSenderId: params.senderId,
+        lastMessageType: params.type,
+        lastMessageAt: now,
+        updatedAt: now,
+      });
 
-    for (const memberUid of params.conversation.memberIds) {
-      if (memberUid !== params.senderId) {
-        const targetMemberRef = doc(
-          db,
-          'conversations',
-          params.conversation.id,
-          'members',
-          memberUid
-        );
-        if (existingMemberDocIds.has(memberUid)) {
-          batch.update(targetMemberRef, {
-            unreadCount: increment(1),
-          });
-        } else {
-          batch.set(
-            targetMemberRef,
-            buildDefaultMemberState(
-              memberUid,
-              params.conversation.adminIds?.includes(memberUid) ? 'admin' : 'member',
-              now,
-              { unreadCount: 1 }
-            )
+      for (const memberUid of params.conversation.memberIds) {
+        if (memberUid !== params.senderId) {
+          const targetMemberRef = doc(
+            db,
+            'conversations',
+            params.conversation.id,
+            'members',
+            memberUid
           );
+          if (existingMemberIds.has(memberUid)) {
+            b.update(targetMemberRef, {
+              unreadCount: increment(1),
+            });
+          } else {
+            b.set(
+              targetMemberRef,
+              buildDefaultMemberState(
+                memberUid,
+                params.conversation.adminIds?.includes(memberUid) ? 'admin' : 'member',
+                now,
+                { unreadCount: 1 }
+              )
+            );
+          }
         }
       }
     }
-  }
+    return b;
+  };
 
   try {
-    await batch.commit();
+    await buildBatch(optimisticKnownSet).commit();
+    if (!isScheduled && !cachedExisting) {
+      confirmedMemberIdsCache.set(params.conversation.id, optimisticKnownSet);
+    }
     return msgRef.id;
   } catch (err) {
+    if (!isScheduled && isNotFoundFirestoreError(err)) {
+      try {
+        const membersSnap = await getDocs(
+          collection(db, 'conversations', params.conversation.id, 'members')
+        );
+        trackFirestoreRead(
+          'members',
+          membersSnap.size,
+          `conversations/${params.conversation.id}/members:sendHeal`
+        );
+        const realExisting = new Set<string>();
+        membersSnap.forEach((d) => realExisting.add(d.id));
+        confirmedMemberIdsCache.set(params.conversation.id, realExisting);
+        await buildBatch(realExisting).commit();
+        return msgRef.id;
+      } catch (retryErr) {
+        handleFirestoreError(
+          retryErr,
+          OperationType.CREATE,
+          `conversations/${params.conversation.id}/messages`
+        );
+        return msgRef.id;
+      }
+    }
     handleFirestoreError(err, OperationType.CREATE, `conversations/${params.conversation.id}/messages`);
     return msgRef.id;
   }
@@ -1468,52 +1510,75 @@ export async function dispatchScheduledMessage(
   conversation: Conversation,
   message: Message
 ): Promise<void> {
-  const existingMemberDocIds = new Set<string>();
-  if (conversation.memberIds.some((id) => id !== message.senderId)) {
-    try {
-      const membersSnap = await getDocs(collection(db, 'conversations', conversation.id, 'members'));
-      membersSnap.forEach((d) => existingMemberDocIds.add(d.id));
-    } catch {
-      conversation.memberIds.forEach((id) => existingMemberDocIds.add(id));
-    }
-  }
-
-  const batch = writeBatch(db);
+  const cachedExisting = confirmedMemberIdsCache.get(conversation.id);
+  const optimisticKnownSet = new Set<string>(cachedExisting || conversation.memberIds);
   const now = serverTimestamp();
-  batch.update(doc(db, 'conversations', conversation.id, 'messages', message.id), {
-    status: 'sent',
-    updatedAt: now,
-  });
-  batch.update(doc(db, 'conversations', conversation.id), {
-    lastMessageText: (message.text || 'Scheduled message').slice(0, VIBE_LIMITS.PREVIEW_TEXT_MAX),
-    lastMessageSenderId: message.senderId,
-    lastMessageType: message.type,
-    lastMessageAt: now,
-    updatedAt: now,
-  });
-  for (const memberUid of conversation.memberIds) {
-    if (memberUid !== message.senderId) {
-      const targetMemberRef = doc(db, 'conversations', conversation.id, 'members', memberUid);
-      if (existingMemberDocIds.has(memberUid)) {
-        batch.update(targetMemberRef, {
-          unreadCount: increment(1),
-        });
-      } else {
-        batch.set(
-          targetMemberRef,
-          buildDefaultMemberState(
-            memberUid,
-            conversation.adminIds?.includes(memberUid) ? 'admin' : 'member',
-            now,
-            { unreadCount: 1 }
-          )
-        );
+
+  const buildBatch = (existingMemberIds: Set<string>) => {
+    const b = writeBatch(db);
+    b.update(doc(db, 'conversations', conversation.id, 'messages', message.id), {
+      status: 'sent',
+      updatedAt: now,
+    });
+    b.update(doc(db, 'conversations', conversation.id), {
+      lastMessageText: (message.text || 'Scheduled message').slice(0, VIBE_LIMITS.PREVIEW_TEXT_MAX),
+      lastMessageSenderId: message.senderId,
+      lastMessageType: message.type,
+      lastMessageAt: now,
+      updatedAt: now,
+    });
+    for (const memberUid of conversation.memberIds) {
+      if (memberUid !== message.senderId) {
+        const targetMemberRef = doc(db, 'conversations', conversation.id, 'members', memberUid);
+        if (existingMemberIds.has(memberUid)) {
+          b.update(targetMemberRef, {
+            unreadCount: increment(1),
+          });
+        } else {
+          b.set(
+            targetMemberRef,
+            buildDefaultMemberState(
+              memberUid,
+              conversation.adminIds?.includes(memberUid) ? 'admin' : 'member',
+              now,
+              { unreadCount: 1 }
+            )
+          );
+        }
       }
     }
-  }
+    return b;
+  };
+
   try {
-    await batch.commit();
+    await buildBatch(optimisticKnownSet).commit();
+    if (!cachedExisting) {
+      confirmedMemberIdsCache.set(conversation.id, optimisticKnownSet);
+    }
   } catch (err) {
+    if (isNotFoundFirestoreError(err)) {
+      try {
+        const membersSnap = await getDocs(collection(db, 'conversations', conversation.id, 'members'));
+        trackFirestoreRead(
+          'members',
+          membersSnap.size,
+          `conversations/${conversation.id}/members:scheduledHeal`
+        );
+        const realExisting = new Set<string>();
+        membersSnap.forEach((d) => realExisting.add(d.id));
+        confirmedMemberIdsCache.set(conversation.id, realExisting);
+        await buildBatch(realExisting).commit();
+        return;
+      } catch (retryErr) {
+        handleFirestoreError(
+          retryErr,
+          OperationType.UPDATE,
+          `conversations/${conversation.id}/messages/${message.id}`,
+          false
+        );
+        return;
+      }
+    }
     handleFirestoreError(
       err,
       OperationType.UPDATE,
@@ -1694,17 +1759,24 @@ export async function markMessagesReadByUser(
  */
 export async function acknowledgeConversationDelivery(
   conversationId: string,
-  uid: string
+  uid: string,
+  options?: { limitCount?: number }
 ): Promise<boolean> {
   if (!conversationId || !uid) return false;
   if (typeof navigator !== 'undefined' && navigator.onLine === false) return false;
+  const limitCount = Math.max(1, Math.min(40, options?.limitCount ?? 15));
   try {
     const snap = await getDocs(
       query(
         collection(db, 'conversations', conversationId, 'messages'),
         orderBy('createdAt', 'desc'),
-        limit(40)
+        limit(limitCount)
       )
+    );
+    trackFirestoreRead(
+      'delivery_ack',
+      snap.size,
+      `conversations/${conversationId}/messages:ack`
     );
     const recentMsgs = snap.docs
       .filter((d) => !d.metadata.hasPendingWrites)
@@ -1735,6 +1807,7 @@ export async function loadOlderMessages(
       limit(pageSize)
     );
     const snap = await getDocs(q);
+    trackFirestoreRead('messages', snap.size, `conversations/${conversationId}/messages:older`);
     const messages = snap.docs
       .map((d) => ({ id: d.id, ...(d.data() as Omit<Message, 'id'>) }))
       .reverse();
@@ -2318,6 +2391,7 @@ export async function fetchUserProfilesWithStatus(uids: string[]): Promise<{
       chunk.map(async (targetUid) => {
         try {
           const snap = await getDoc(doc(db, 'users', targetUid));
+          trackFirestoreRead('profiles_batch', snap.exists() ? 1 : 0, `users/${targetUid}`);
           if (snap.exists()) {
             profiles[targetUid] = snap.data() as UserProfile;
           } else {

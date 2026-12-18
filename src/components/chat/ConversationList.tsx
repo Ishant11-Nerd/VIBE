@@ -12,7 +12,7 @@ import {
   Trash2,
   Users,
 } from 'lucide-react';
-import { useVibe } from '../../context/VibeContext';
+import { usePresenceNow, useVibe } from '../../context/VibeContext';
 import { formatConversationTime, isUserActuallyOnline } from '../../lib/dateUtils';
 import { filterAndSortConversations, getArchivedSummary } from '../../lib/messagingUtils';
 import { GroupedAuthorStatuses, groupStatusesByAuthor } from '../../lib/statusUtils';
@@ -51,13 +51,13 @@ export const ConversationList: React.FC<ConversationListProps> = ({
     memberStates,
     profilesCache,
     missingProfileUids,
-    presenceNow,
     statuses,
     seenStatusIds,
     activeThemeId,
     colorMode,
     notify,
   } = useVibe();
+  const presenceNow = usePresenceNow();
 
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState<FilterMode>('all');

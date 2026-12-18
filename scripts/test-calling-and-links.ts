@@ -3,7 +3,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {
   buildIceServers,
+  CALL_RING_TIMEOUT_MS,
+  canAcceptIncomingCallSession,
+  cleanupFailedCallSession,
+  createCallAudioLifecycleManager,
   detectMissingMicrophone,
+  extractErrorDetails,
   formatCallDuration,
   getCallErrorPhase,
   isCallSessionFresh,
@@ -11,15 +16,22 @@ import {
   mapNonMicCallError,
   sanitizeCallAvatarUrl,
   serializeIceCandidate,
+  shouldInitCallSession,
+  shouldRunAndroidCallFgs,
   tagCallPhaseError,
 } from '../src/lib/callUtils';
+import { OperationType } from '../src/lib/firebase';
 import {
   classifyExternalLink,
   extractLinksFromText,
   normalizeSafeExternalUrl,
   splitTextWithLinks,
 } from '../src/lib/links';
-import { runWithMediaAcquisitionMutex, stopMediaStreamSafely } from '../src/lib/webrtc';
+import {
+  preserveFirestoreCallError,
+  runWithMediaAcquisitionMutex,
+  stopMediaStreamSafely,
+} from '../src/lib/webrtc';
 
 const rootDir = process.cwd();
 
@@ -198,10 +210,50 @@ function testIceCandidateSerializationAndHelpers() {
 
   assert.equal(typeof detectMissingMicrophone, 'function');
 
+  assert.equal(CALL_RING_TIMEOUT_MS, 60_000, 'Unified call ring timeout must be 60s');
   const now = 1_700_000_000_000;
   assert.equal(isCallSessionFresh(now - 10_000, now), true);
-  assert.equal(isCallSessionFresh(now - 90_000, now), false, 'Stale ringing calls > 75s must be ignored');
+  assert.equal(isCallSessionFresh(now - 61_000, now), false, 'Stale ringing calls > 60s must be ignored');
   assert.equal(isCallSessionFresh(undefined, now), true);
+
+  // Calling lifecycle helpers: Android FGS & session initialization dedup
+  for (const activeStage of ['ringing', 'connecting', 'connected', 'reconnecting']) {
+    assert.equal(
+      shouldRunAndroidCallFgs({
+        isNativeAndroid: true,
+        micPermissionReady: true,
+        callAudioActive: true,
+        stage: activeStage,
+      }),
+      true,
+      `Android FGS must stay active across stage ${activeStage}`
+    );
+  }
+  for (const inactiveStage of ['initializing', 'declined', 'missed', 'ended', 'error']) {
+    assert.equal(
+      shouldRunAndroidCallFgs({
+        isNativeAndroid: true,
+        micPermissionReady: true,
+        callAudioActive: true,
+        stage: inactiveStage,
+      }),
+      false,
+      `Android FGS must stop on stage ${inactiveStage}`
+    );
+  }
+  assert.equal(
+    shouldRunAndroidCallFgs({
+      isNativeAndroid: true,
+      micPermissionReady: true,
+      callAudioActive: false,
+      stage: 'connected',
+    }),
+    false
+  );
+  assert.equal(shouldInitCallSession(null, 'c1:outgoing:0'), true);
+  assert.equal(shouldInitCallSession('c1:outgoing:0', 'c1:outgoing:0'), false);
+  assert.equal(shouldInitCallSession('c1:outgoing:0', 'c1:outgoing:1'), true);
+  assert.equal(shouldInitCallSession('c1:incoming:0', 'c2:incoming:0'), true);
 }
 
 async function testMediaMutexAndStreamCleanup() {
@@ -390,16 +442,52 @@ function testNativeBridgeWiring() {
     webrtcSrc.includes('runWithMediaAcquisitionMutex') && webrtcSrc.includes('runMicrophoneDiagnosticTest'),
     'webrtc.ts must serialize mic acquisition and expose runMicrophoneDiagnosticTest'
   );
+  assert.ok(
+    webrtcSrc.includes('preserveFirestoreCallError') &&
+      webrtcSrc.includes('logSanitizedCallDiagnostic') &&
+      webrtcSrc.includes('releaseWindowsCallMicConsent') &&
+      webrtcSrc.includes('onSignalingError') &&
+      webrtcSrc.includes('closePendingNotificationChimes'),
+    'webrtc.ts must preserve Firestore errors, close chimes before capture, and reset Windows consent'
+  );
+  assert.ok(
+    androidScript.includes('setCallSpeakerRoute') &&
+      androidScript.includes('runOnUiThreadSync') &&
+      androidScript.includes('applyCallSpeakerRouteOnly') &&
+      androidScript.includes('isInCallAudioMode') &&
+      androidScript.includes('onTaskRemoved'),
+    'Android native bridge must separate speaker routing from call audio mode and guarantee FGS cleanup'
+  );
 
   const callOverlaySrc = fs.readFileSync(
     path.join(rootDir, 'src', 'components', 'calls', 'CallOverlay.tsx'),
     'utf8'
   );
+  const activateIdx = callOverlaySrc.indexOf('callAudioLifecycleRef.current?.activateBeforeCapture');
+  const outgoingIdx = callOverlaySrc.indexOf('await startOutgoingCall(');
+  const incomingIdx = callOverlaySrc.indexOf('await answerIncomingCall(');
   assert.ok(
-    callOverlaySrc.includes('callAudioActive') &&
-      callOverlaySrc.includes('if (!callAudioActive)') &&
-      callOverlaySrc.includes('micPermissionReady && callAudioActive && activeStage'),
-    'CallOverlay.tsx must defer Android AudioManager routing and FGS until after getUserMedia succeeds'
+    activateIdx !== -1 &&
+      outgoingIdx !== -1 &&
+      incomingIdx !== -1 &&
+      activateIdx < outgoingIdx &&
+      activateIdx < incomingIdx,
+    'CallOverlay.tsx must activate Android call audio & FGS BEFORE capture/signaling'
+  );
+  assert.ok(
+    callOverlaySrc.includes('createCallAudioLifecycleManager') &&
+      callOverlaySrc.includes('updateSpeakerRoute') &&
+      callOverlaySrc.includes('cleanupFailedCallSession') &&
+      callOverlaySrc.includes('onSignalingError: handleSignalingError') &&
+      callOverlaySrc.includes('closePendingNotificationChimes') &&
+      callOverlaySrc.includes('releaseWindowsCallMicConsent'),
+    'CallOverlay.tsx must isolate speaker toggling, handle signaling errors, clean up failed ICE, and release Windows consent'
+  );
+  assert.ok(
+    callOverlaySrc.includes('shouldInitCallSession') &&
+      callOverlaySrc.includes('initKeyRef') &&
+      callOverlaySrc.includes('[sessionCallId, config.mode, attempt]'),
+    'CallOverlay.tsx must initialize strictly once per (sessionCallId, config.mode, attempt)'
   );
   assert.ok(
     callOverlaySrc.includes('resetWindowsWebviewMicPermission'),
@@ -421,9 +509,21 @@ function testNativeBridgeWiring() {
 
   const appSrc = fs.readFileSync(path.join(rootDir, 'src', 'App.tsx'), 'utf8');
   assert.ok(appSrc.includes("action === 'accept' || action === 'open'"), 'App.tsx must handle open action from call notification');
+  assert.ok(
+    appSrc.includes('handleActiveCallEnded') &&
+      appSrc.includes('profilesCacheRef') &&
+      appSrc.includes('canAcceptIncomingCallSession') &&
+      appSrc.includes('CALL_RING_TIMEOUT_MS'),
+    'App.tsx must validate incoming calls uniformly and pass stable callbacks'
+  );
 
   const vibeCtxSrc = fs.readFileSync(path.join(rootDir, 'src', 'context', 'VibeContext.tsx'), 'utf8');
-  assert.ok(vibeCtxSrc.includes('isCallSessionFresh(createdMs, nowMs, 75_000)'), 'VibeContext must use clock-skew adjusted freshness check');
+  assert.ok(
+    vibeCtxSrc.includes('isCallSessionFresh(createdMs, nowMs, CALL_RING_TIMEOUT_MS)') &&
+      vibeCtxSrc.includes('lastCallListenerErrorRef') &&
+      vibeCtxSrc.includes('failed-precondition'),
+    'VibeContext must use unified ring timeout and surface incoming call listener errors'
+  );
 
   const rules = fs.readFileSync(path.join(rootDir, 'firestore.rules'), 'utf8');
   assert.ok(rules.includes('match /calls/{callId}'), 'Missing /calls/{callId} rules');
@@ -452,6 +552,219 @@ function testNativeBridgeWiring() {
   );
 }
 
+function testAudioLifecycleAndSpeakerIsolation() {
+  const events: string[] = [];
+  const lifecycle = createCallAudioLifecycleManager({
+    isNativeAndroid: () => true,
+    enterCallAudioRoute: (speakerOn) => events.push(`audio:enter:${speakerOn}`),
+    setCallSpeakerRoute: (speakerOn) => events.push(`audio:speaker:${speakerOn}`),
+    exitCallAudioRoute: () => events.push('audio:exit'),
+    setForegroundService: (active, peerName) =>
+      events.push(active ? `fgs:start:${peerName}` : 'fgs:stop'),
+  });
+
+  // Speaker updates while inactive must be ignored
+  lifecycle.updateSpeakerRoute(true);
+  assert.deepEqual(events, []);
+
+  // Activate before capture: FGS then enterCallAudioRoute, both idempotent
+  lifecycle.activateBeforeCapture(false, 'Alex');
+  lifecycle.activateBeforeCapture(true, 'Alex');
+  assert.equal(lifecycle.isAudioActive(), true);
+  assert.equal(lifecycle.isForegroundServiceActive(), true);
+  assert.deepEqual(events, ['fgs:start:Alex', 'audio:enter:false']);
+
+  // Speaker toggling must NEVER exit audio mode, stop FGS, or re-enter call mode
+  lifecycle.updateSpeakerRoute(true);
+  lifecycle.updateSpeakerRoute(false);
+  lifecycle.updateSpeakerRoute(true);
+  assert.deepEqual(events, [
+    'fgs:start:Alex',
+    'audio:enter:false',
+    'audio:speaker:true',
+    'audio:speaker:false',
+    'audio:speaker:true',
+  ]);
+  assert.equal(lifecycle.isAudioActive(), true);
+  assert.equal(lifecycle.isForegroundServiceActive(), true);
+
+  // Deactivate runs cleanup strictly once
+  lifecycle.deactivate();
+  lifecycle.deactivate();
+  assert.equal(lifecycle.isAudioActive(), false);
+  assert.equal(lifecycle.isForegroundServiceActive(), false);
+  assert.deepEqual(events, [
+    'fgs:start:Alex',
+    'audio:enter:false',
+    'audio:speaker:true',
+    'audio:speaker:false',
+    'audio:speaker:true',
+    'fgs:stop',
+    'audio:exit',
+  ]);
+
+  // Resilient when Android FGS throws (e.g. background start restriction)
+  const fgsFailEvents: string[] = [];
+  const resilientLifecycle = createCallAudioLifecycleManager({
+    isNativeAndroid: () => true,
+    enterCallAudioRoute: (speakerOn) => fgsFailEvents.push(`enter:${speakerOn}`),
+    setCallSpeakerRoute: () => {},
+    exitCallAudioRoute: () => fgsFailEvents.push('exit'),
+    setForegroundService: (active) => {
+      if (active) throw new Error('ForegroundServiceStartNotAllowedException');
+      fgsFailEvents.push('fgs:stop');
+    },
+  });
+  resilientLifecycle.activateBeforeCapture(false, 'Peer');
+  assert.equal(resilientLifecycle.isForegroundServiceActive(), false);
+  assert.equal(resilientLifecycle.isAudioActive(), true);
+  resilientLifecycle.deactivate();
+  assert.deepEqual(fgsFailEvents, ['enter:false', 'exit']);
+}
+
+function testFirestoreErrorPreservationAndDistinction() {
+  const cases: Array<{
+    code: string;
+    message: string;
+    expectedMatch: RegExp;
+  }> = [
+    {
+      code: 'permission-denied',
+      message: 'Missing or insufficient permissions.',
+      expectedMatch: /signaling was rejected/i,
+    },
+    {
+      code: 'failed-precondition',
+      message: 'The query requires an index.',
+      expectedMatch: /failed-precondition|index/i,
+    },
+    {
+      code: 'not-found',
+      message: 'No document to update.',
+      expectedMatch: /not found|already ended/i,
+    },
+    {
+      code: 'unavailable',
+      message: 'Failed to get document because the client is offline.',
+      expectedMatch: /internet connection|call server/i,
+    },
+  ];
+
+  for (const c of cases) {
+    const raw = Object.assign(new Error(c.message), {
+      name: 'FirebaseError',
+      code: c.code,
+    });
+    const preserved = preserveFirestoreCallError(raw, OperationType.GET, 'calls/test_call');
+    assert.equal((preserved as { code?: string }).code, c.code, `Must preserve Firestore code ${c.code}`);
+    assert.equal(preserved.name, 'FirebaseError', 'Must preserve FirebaseError name');
+
+    const details = extractErrorDetails(preserved);
+    assert.equal(details.code, c.code);
+    assert.equal(details.message, c.message);
+
+    const mapped = mapNonMicCallError(preserved, 'signaling');
+    assert.equal(mapped.isPermissionError, false, `${c.code} must never trigger mic permission UI`);
+    assert.doesNotMatch(mapped.message, /microphone/i);
+    assert.match(mapped.message, c.expectedMatch);
+
+    // Even un-tagged call through mapCallMediaError must classify as signaling, not microphone
+    const viaMediaMapper = mapCallMediaError(preserved, 'android');
+    assert.equal(viaMediaMapper.isPermissionError, false);
+    assert.doesNotMatch(viaMediaMapper.message, /microphone/i);
+    assert.match(viaMediaMapper.message, c.expectedMatch);
+  }
+}
+
+function testUnifiedCallTimeoutAndAcceptance() {
+  const now = 1_700_000_000_000;
+  const validCall = {
+    status: 'ringing',
+    kind: 'voice',
+    calleeId: 'callee_uid',
+    offer: { sdp: 'v=0\r\no=- 123 2 IN IP4 127.0.0.1\r\n' },
+    createdAtMs: now - 30_000,
+  };
+  assert.deepEqual(
+    canAcceptIncomingCallSession(validCall, 'callee_uid', now, CALL_RING_TIMEOUT_MS),
+    { ok: true }
+  );
+
+  // Expired past unified 60s window
+  assert.deepEqual(
+    canAcceptIncomingCallSession(
+      { ...validCall, createdAtMs: now - (CALL_RING_TIMEOUT_MS + 1000) },
+      'callee_uid',
+      now,
+      CALL_RING_TIMEOUT_MS
+    ),
+    { ok: false, reason: 'expired' }
+  );
+
+  // Missing or empty SDP offer
+  assert.deepEqual(
+    canAcceptIncomingCallSession({ ...validCall, offer: null }, 'callee_uid', now),
+    { ok: false, reason: 'missing_offer' }
+  );
+  assert.deepEqual(
+    canAcceptIncomingCallSession({ ...validCall, offer: { sdp: '   ' } }, 'callee_uid', now),
+    { ok: false, reason: 'missing_offer' }
+  );
+
+  // Wrong callee or non-ringing status
+  assert.deepEqual(
+    canAcceptIncomingCallSession(validCall, 'someone_else', now),
+    { ok: false, reason: 'invalid_session' }
+  );
+  assert.deepEqual(
+    canAcceptIncomingCallSession({ ...validCall, status: 'ended' }, 'callee_uid', now),
+    { ok: false, reason: 'invalid_session' }
+  );
+}
+
+function testFailedIceCleanup() {
+  let controllerCleanupArg: boolean | null = null;
+  let audioDeactivated = false;
+  let consentReleased = false;
+
+  const res = cleanupFailedCallSession({
+    controller: {
+      hasTurn: false,
+      cleanup: (deleteRemote) => {
+        controllerCleanupArg = Boolean(deleteRemote);
+      },
+    },
+    audioLifecycle: {
+      deactivate: () => {
+        audioDeactivated = true;
+      },
+    },
+    releaseConsent: () => {
+      consentReleased = true;
+    },
+    reason: 'ice_failed',
+  });
+
+  assert.equal(res.nextController, null);
+  assert.equal(controllerCleanupArg, false);
+  assert.equal(audioDeactivated, true);
+  assert.equal(consentReleased, true);
+  assert.match(res.errorMessage, /Direct connection failed/i);
+
+  const withTurn = cleanupFailedCallSession({
+    controller: {
+      hasTurn: true,
+      cleanup: () => {
+        throw new Error('already closed');
+      },
+    },
+    audioLifecycle: { deactivate: () => {} },
+    reason: 'reconnect_timeout',
+  });
+  assert.equal(withTurn.nextController, null);
+  assert.match(withTurn.errorMessage, /Connection lost due to network interruption/i);
+}
+
 async function main() {
   testIceServerConfig();
   testIceCandidateSerializationAndHelpers();
@@ -459,7 +772,11 @@ async function main() {
   testExternalUrlSanitization();
   testLinkDetectionAndClassification();
   testNativeBridgeWiring();
-  console.log('✓ All calling, WebRTC mic mutex/error diagnostics, ICE/TURN, link preview, and native bridge tests passed.');
+  testAudioLifecycleAndSpeakerIsolation();
+  testFirestoreErrorPreservationAndDistinction();
+  testUnifiedCallTimeoutAndAcceptance();
+  testFailedIceCleanup();
+  console.log('✓ All calling, WebRTC mic mutex/error diagnostics, audio lifecycle, ICE/TURN, link preview, and native bridge tests passed.');
 }
 
 void main();

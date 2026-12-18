@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { addDoc, collection, doc, getDoc, serverTimestamp } from 'firebase/firestore';
 import { deleteObject, getDownloadURL, ref, uploadBytesResumable } from 'firebase/storage';
 import { auth, db, storage } from './firebase';
+import { trackFirestoreRead } from './firestoreDiagnostics';
 
 export const VIBE_MEDIA_PREFIX = 'vibe-media://';
 
@@ -525,6 +526,7 @@ export async function resolveMediaUrl(url: string): Promise<string> {
 
   const promise = getDoc(doc(db, 'media', mediaId))
     .then((snap) => {
+      trackFirestoreRead('media', snap.exists() ? 1 : 0, `media/${mediaId}`);
       const data = snap.data() as { dataUrl?: string } | undefined;
       const dataUrl = typeof data?.dataUrl === 'string' ? data.dataUrl : '';
       if (dataUrl) {
@@ -579,6 +581,25 @@ export function useResolvedMediaUrl(url?: string | null): string {
   return resolved;
 }
 
+let activeChimeCtx: AudioContext | null = null;
+let activeChimeCloseTimer: ReturnType<typeof setTimeout> | null = null;
+
+export async function closePendingNotificationChimes(): Promise<void> {
+  if (activeChimeCloseTimer !== null) {
+    clearTimeout(activeChimeCloseTimer);
+    activeChimeCloseTimer = null;
+  }
+  const ctx = activeChimeCtx;
+  activeChimeCtx = null;
+  if (ctx && ctx.state !== 'closed') {
+    try {
+      await ctx.close();
+    } catch {
+      // Ignore audio context close failure
+    }
+  }
+}
+
 /**
  * Generates subtle, pleasant notification chimes via Web Audio API without external audio files.
  */
@@ -588,7 +609,19 @@ export function playNotificationChime(kind: 'message' | 'love' | 'call' = 'messa
       window.AudioContext ||
       (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
     if (!AudioCtx) return;
+
+    if (activeChimeCloseTimer !== null) {
+      clearTimeout(activeChimeCloseTimer);
+      activeChimeCloseTimer = null;
+    }
+    if (activeChimeCtx && activeChimeCtx.state !== 'closed') {
+      const stale = activeChimeCtx;
+      activeChimeCtx = null;
+      void stale.close().catch(() => {});
+    }
+
     const ctx = new AudioCtx();
+    activeChimeCtx = ctx;
     const now = ctx.currentTime;
 
     const playTone = (freq: number, startOffset: number, duration: number, peakGain: number) => {
@@ -618,8 +651,14 @@ export function playNotificationChime(kind: 'message' | 'love' | 'call' = 'messa
       playTone(880, 0.08, 0.18, 0.07);
     }
 
-    setTimeout(() => {
-      void ctx.close();
+    activeChimeCloseTimer = setTimeout(() => {
+      activeChimeCloseTimer = null;
+      if (activeChimeCtx === ctx) {
+        activeChimeCtx = null;
+      }
+      if (ctx.state !== 'closed') {
+        void ctx.close().catch(() => {});
+      }
     }, 900);
   } catch {
     // Ignore autoplay-blocked audio

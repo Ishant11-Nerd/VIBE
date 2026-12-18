@@ -338,4 +338,168 @@ export function filterAndSortConversations<T extends Pick<Conversation, 'id' | '
     });
 }
 
+const ACK_STORAGE_PREFIX = 'vibe_acked_conv_keys_';
+const MAX_PERSISTED_ACK_CONVS = 60;
+
+export function loadPersistedAckKeys(uid: string): Record<string, string> {
+  if (!uid || typeof localStorage === 'undefined') return {};
+  try {
+    const raw = localStorage.getItem(`${ACK_STORAGE_PREFIX}${uid}`);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const out: Record<string, string> = {};
+    for (const [k, v] of Object.entries(parsed)) {
+      if (typeof k === 'string' && typeof v === 'string' && k && v) {
+        out[k] = v;
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+export function savePersistedAckKey(uid: string, convId: string, dedupeKey: string): void {
+  if (!uid || !convId || !dedupeKey || typeof localStorage === 'undefined') return;
+  try {
+    const existing = loadPersistedAckKeys(uid);
+    // Delete & re-insert so recently updated conversations stay at the tail
+    delete existing[convId];
+    existing[convId] = dedupeKey;
+    const entries = Object.entries(existing);
+    const trimmed =
+      entries.length > MAX_PERSISTED_ACK_CONVS
+        ? Object.fromEntries(entries.slice(entries.length - MAX_PERSISTED_ACK_CONVS))
+        : existing;
+    localStorage.setItem(`${ACK_STORAGE_PREFIX}${uid}`, JSON.stringify(trimmed));
+  } catch {
+    // Ignore storage quota or private browsing errors
+  }
+}
+
+export function clearPersistedAckKeys(uid?: string | null): void {
+  if (!uid || typeof localStorage === 'undefined') return;
+  try {
+    localStorage.removeItem(`${ACK_STORAGE_PREFIX}${uid}`);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function shouldScheduleDeliveryAck(params: {
+  msgMs: number;
+  senderId?: string | null;
+  myUid: string;
+  isBlocked: boolean;
+  isSelfChat: boolean;
+  hasPendingWrites: boolean;
+  isViewingThisChat: boolean;
+  dedupeKey: string;
+  lastAckedKey?: string;
+  persistedAckKey?: string;
+  isInFlight: boolean;
+  memberUnreadCount?: number;
+  memberLastReadMs?: number;
+}): boolean {
+  const {
+    msgMs,
+    senderId,
+    myUid,
+    isBlocked,
+    isSelfChat,
+    hasPendingWrites,
+    isViewingThisChat,
+    dedupeKey,
+    lastAckedKey,
+    persistedAckKey,
+    isInFlight,
+    memberUnreadCount,
+    memberLastReadMs = 0,
+  } = params;
+
+  if (
+    msgMs <= 0 ||
+    !senderId ||
+    senderId === myUid ||
+    isBlocked ||
+    isSelfChat ||
+    hasPendingWrites ||
+    isViewingThisChat ||
+    isInFlight
+  ) {
+    return false;
+  }
+
+  if (lastAckedKey === dedupeKey || persistedAckKey === dedupeKey) {
+    return false;
+  }
+
+  // If the member doc explicitly shows the user already read up to or past this message and unreadCount is 0,
+  // historical delivery does not need to be re-scanned.
+  if (typeof memberUnreadCount === 'number' && memberUnreadCount === 0 && memberLastReadMs >= msgMs) {
+    return false;
+  }
+
+  return true;
+}
+
+export function diffSubscriptionKeys(
+  prevKeys: Iterable<string>,
+  nextKeys: Iterable<string>
+): { toAdd: string[]; toRemove: string[] } {
+  const prevSet = new Set<string>();
+  for (const k of prevKeys) {
+    if (k) prevSet.add(k);
+  }
+  const nextSet = new Set<string>();
+  for (const k of nextKeys) {
+    if (k) nextSet.add(k);
+  }
+
+  const toAdd: string[] = [];
+  const toRemove: string[] = [];
+
+  for (const k of nextSet) {
+    if (!prevSet.has(k)) toAdd.push(k);
+  }
+  for (const k of prevSet) {
+    if (!nextSet.has(k)) toRemove.push(k);
+  }
+
+  return { toAdd, toRemove };
+}
+
+export function shouldMarkConversationReadOnOpen(params: {
+  memberUnreadCount?: number;
+  memberLastReadMs?: number;
+  convLastMessageMs?: number;
+  lastMessageSenderId?: string | null;
+  myUid?: string | null;
+  alreadyClearedInSession?: boolean;
+}): boolean {
+  const {
+    memberUnreadCount,
+    memberLastReadMs = 0,
+    convLastMessageMs = 0,
+    lastMessageSenderId,
+    myUid,
+    alreadyClearedInSession = false,
+  } = params;
+
+  if (alreadyClearedInSession) return false;
+  if (typeof memberUnreadCount === 'number' && memberUnreadCount > 0) return true;
+  if (
+    convLastMessageMs > 0 &&
+    lastMessageSenderId &&
+    myUid &&
+    lastMessageSenderId !== myUid &&
+    memberLastReadMs < convLastMessageMs
+  ) {
+    return true;
+  }
+  return false;
+}
+
+
 
