@@ -3112,8 +3112,20 @@ function patchBuildGradle() {
     );
   }
 
-  if (!gradle.includes('com.google.gms.google-services')) {
-    gradle += `\n// Apply Google Services automatically when google-services.json is provided\nif (file("google-services.json").exists()) {\n    apply plugin: 'com.google.gms.google-services'\n}\n`;
+  // Strip Capacitor's silent try/catch block and any legacy conditional wrapper so
+  // missing/invalid google-services.json or plugin errors fail Gradle immediately.
+  const silentGoogleServicesTryBlock =
+    /\ntry\s*\{\s*def\s+servicesJSON\s*=\s*file\(['"]google-services\.json['"]\)\s*if\s*\(\s*servicesJSON\.text\s*\)\s*\{\s*apply\s+plugin:\s*['"]com\.google\.gms\.google-services['"]\s*\}\s*\}\s*catch\s*\([^)]*\)\s*\{[^}]*\}\s*/g;
+  gradle = gradle.replace(silentGoogleServicesTryBlock, '\n');
+
+  const legacyConditionalGoogleServicesBlock =
+    /\n(?:\/\/[^\n]*google[\s-]services[^\n]*\n)?if\s*\(\s*file\(['"]google-services\.json['"]\)\.exists\(\)\s*\)\s*\{\s*apply\s+plugin:\s*['"]com\.google\.gms\.google-services['"]\s*\}\s*/gi;
+  gradle = gradle.replace(legacyConditionalGoogleServicesBlock, '\n');
+
+  if (!/^\s*apply\s+plugin:\s*['"]com\.google\.gms\.google-services['"]\s*$/m.test(gradle)) {
+    gradle =
+      gradle.trimEnd() +
+      `\n\n// Apply Google Services unconditionally so FirebaseInitProvider resources are always generated\napply plugin: 'com.google.gms.google-services'\n`;
   }
 
   fs.writeFileSync(buildGradlePath, gradle, 'utf8');
@@ -3122,15 +3134,18 @@ function patchBuildGradle() {
   if (fs.existsSync(rootBuildGradlePath)) {
     let rootGradle = fs.readFileSync(rootBuildGradlePath, 'utf8');
     if (!rootGradle.includes('com.google.gms:google-services')) {
-      rootGradle = rootGradle.replace(
-        /dependencies\s*\{/,
-        `dependencies {\n        classpath 'com.google.gms:google-services:4.4.2'`
+      const updatedRootGradle = rootGradle.replace(
+        /(buildscript\s*\{[\s\S]*?dependencies\s*\{)/,
+        `$1\n        classpath 'com.google.gms:google-services:4.4.2'`
       );
-      fs.writeFileSync(rootBuildGradlePath, rootGradle, 'utf8');
+      if (updatedRootGradle === rootGradle) {
+        throw new Error('Could not find buildscript dependencies block in android/build.gradle');
+      }
+      fs.writeFileSync(rootBuildGradlePath, updatedRootGradle, 'utf8');
     }
   }
 
-  console.log(`✓ Configured android/app/build.gradle (v${versionName}, code ${versionCode}, firebase-messaging)`);
+  console.log(`✓ Configured android/app/build.gradle (v${versionName}, code ${versionCode}, firebase-messaging, google-services)`);
 }
 
 patchManifest();

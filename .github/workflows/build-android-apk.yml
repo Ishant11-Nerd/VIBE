@@ -170,15 +170,194 @@ jobs:
         env:
           DEBUG_KEYSTORE_B64: ${{ secrets.ANDROID_DEBUG_KEYSTORE_BASE64 }}
         run: |
+          set -euo pipefail
           if [ -n "$DEBUG_KEYSTORE_B64" ]; then
             mkdir -p ~/.android
             echo "$DEBUG_KEYSTORE_B64" | base64 --decode > ~/.android/debug.keystore
             echo "✓ Installed persistent debug keystore from repository secret"
           fi
           cd android
-          ./gradlew assembleDebug --no-daemon --stacktrace
+          ./gradlew assembleDebug --no-daemon --stacktrace 2>&1 | tee "${{ runner.temp }}/gradle-debug.log"
           mkdir -p ../artifacts
           cp app/build/outputs/apk/debug/app-debug.apk "../artifacts/${VIBE_RELEASE_LABEL}.apk"
+
+      - name: Verify Firebase Android build configuration
+        env:
+          GRADLE_LOG: ${{ runner.temp }}/gradle-debug.log
+        run: |
+          set -euo pipefail
+          node -e '
+            const fs = require("fs");
+            const path = require("path");
+
+            const errors = [];
+            const rootGradlePath = "android/build.gradle";
+            const appGradlePath = "android/app/build.gradle";
+            const gradleLogPath = process.env.GRADLE_LOG || "";
+
+            // 1. Verify Google Services plugin is on the Gradle classpath
+            if (!fs.existsSync(rootGradlePath)) {
+              errors.push("Missing android/build.gradle");
+            } else {
+              const rootGradle = fs.readFileSync(rootGradlePath, "utf8");
+              if (!/classpath\s+["\x27]com\.google\.gms:google-services:[^"\x27]+["\x27]/.test(rootGradle)) {
+                errors.push("android/build.gradle is missing com.google.gms:google-services classpath");
+              }
+            }
+
+            // 2. Verify Google Services plugin is applied unconditionally (not inside try/catch or if)
+            if (!fs.existsSync(appGradlePath)) {
+              errors.push("Missing android/app/build.gradle");
+            } else {
+              const appGradle = fs.readFileSync(appGradlePath, "utf8");
+              if (!/applicationId\s+["\x27]com\.vibe\.messaging["\x27]/.test(appGradle)) {
+                errors.push("android/app/build.gradle applicationId is not com.vibe.messaging");
+              }
+              if (!/namespace\s+["\x27]com\.vibe\.messaging["\x27]/.test(appGradle)) {
+                errors.push("android/app/build.gradle namespace is not com.vibe.messaging");
+              }
+
+              // Strip comments and check brace depth of apply plugin statement
+              const lines = appGradle.split(/\r?\n/);
+              let depth = 0;
+              let inBlockComment = false;
+              let foundTopLevelApply = false;
+              let foundGuardedApply = false;
+
+              for (const rawLine of lines) {
+                let line = rawLine;
+                if (inBlockComment) {
+                  const endIdx = line.indexOf("*/");
+                  if (endIdx === -1) continue;
+                  line = line.slice(endIdx + 2);
+                  inBlockComment = false;
+                }
+                line = line.replace(/\/\*[\s\S]*?\*\//g, "");
+                const blockStart = line.indexOf("/*");
+                if (blockStart !== -1) {
+                  line = line.slice(0, blockStart);
+                  inBlockComment = true;
+                }
+                line = line.replace(/\/\/.*$/, "");
+
+                if (/apply\s+plugin:\s*["\x27]com\.google\.gms\.google-services["\x27]/.test(line)) {
+                  if (depth === 0) {
+                    foundTopLevelApply = true;
+                  } else {
+                    foundGuardedApply = true;
+                  }
+                }
+                for (const ch of line) {
+                  if (ch === "{") depth++;
+                  else if (ch === "}") depth = Math.max(0, depth - 1);
+                }
+              }
+
+              if (!foundTopLevelApply) {
+                errors.push("com.google.gms.google-services is not applied at top level in android/app/build.gradle");
+              }
+              if (foundGuardedApply) {
+                errors.push("com.google.gms.google-services still appears inside a conditional or try/catch block in android/app/build.gradle");
+              }
+            }
+
+            // 3. Verify :app:processDebugGoogleServices executed successfully
+            if (!gradleLogPath || !fs.existsSync(gradleLogPath)) {
+              errors.push("Missing Gradle debug build log for task verification");
+            } else {
+              const logText = fs.readFileSync(gradleLogPath, "utf8");
+              const taskMatches = logText.match(/^> Task :app:processDebugGoogleServices.*$/gm) || [];
+              if (taskMatches.length === 0) {
+                errors.push("Task :app:processDebugGoogleServices did not run during assembleDebug");
+              } else {
+                const ok = taskMatches.some((line) =>
+                  /^> Task :app:processDebugGoogleServices(?:\s+(?:UP-TO-DATE|FROM-CACHE))?\s*$/.test(line)
+                );
+                if (!ok) {
+                  errors.push("Task :app:processDebugGoogleServices did not complete successfully: " + taskMatches.join(" | "));
+                }
+              }
+            }
+
+            // 4. Verify generated Firebase resources exist (never print resource values)
+            const findFiles = (dir, fileName, out = []) => {
+              if (!fs.existsSync(dir)) return out;
+              for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+                const full = path.join(dir, entry.name);
+                if (entry.isDirectory()) findFiles(full, fileName, out);
+                else if (entry.name === fileName) out.push(full);
+              }
+              return out;
+            };
+
+            const resValuesFiles = findFiles("android/app/build/generated/res", "values.xml");
+            const requiredResources = ["google_app_id", "project_id", "gcm_defaultSenderId"];
+            const foundResources = new Set();
+            let projectIdMatches = false;
+            let senderIdMatches = false;
+
+            for (const file of resValuesFiles) {
+              const xml = fs.readFileSync(file, "utf8");
+              for (const name of requiredResources) {
+                const m = xml.match(new RegExp("<string\\s+[^>]*name=\"" + name + "\"[^>]*>([^<]+)<\\/string>"));
+                if (m && m[1].trim().length > 0) {
+                  foundResources.add(name);
+                  if (name === "project_id" && m[1].trim() === "deep-collective-b6t0w") {
+                    projectIdMatches = true;
+                  }
+                  if (name === "gcm_defaultSenderId" && m[1].trim() === "734344454875") {
+                    senderIdMatches = true;
+                  }
+                }
+              }
+            }
+
+            for (const name of requiredResources) {
+              if (!foundResources.has(name)) {
+                errors.push("Missing generated Firebase string resource: " + name);
+              }
+            }
+            if (foundResources.has("project_id") && !projectIdMatches) {
+              errors.push("Generated project_id resource does not match deep-collective-b6t0w");
+            }
+            if (foundResources.has("gcm_defaultSenderId") && !senderIdMatches) {
+              errors.push("Generated gcm_defaultSenderId resource does not match 734344454875");
+            }
+
+            // 5. Verify FirebaseInitProvider and package name in merged debug AndroidManifest.xml
+            const manifestCandidates = [
+              ...findFiles("android/app/build/intermediates/merged_manifest/debug", "AndroidManifest.xml"),
+              ...findFiles("android/app/build/intermediates/merged_manifests/debug", "AndroidManifest.xml"),
+            ];
+            if (manifestCandidates.length === 0) {
+              errors.push("Merged debug AndroidManifest.xml not found");
+            } else {
+              const hasProvider = manifestCandidates.some((mPath) =>
+                fs.readFileSync(mPath, "utf8").includes("com.google.firebase.provider.FirebaseInitProvider")
+              );
+              const hasPackage = manifestCandidates.some((mPath) =>
+                /package="com\.vibe\.messaging"/.test(fs.readFileSync(mPath, "utf8"))
+              );
+              if (!hasProvider) {
+                errors.push("FirebaseInitProvider is missing from merged debug AndroidManifest.xml");
+              }
+              if (!hasPackage) {
+                errors.push("Merged debug AndroidManifest.xml package is not com.vibe.messaging");
+              }
+            }
+
+            if (errors.length > 0) {
+              for (const err of errors) {
+                console.error("::error::" + err);
+              }
+              process.exit(1);
+            }
+
+            console.log("✓ Verified Google Services classpath & unconditional plugin application");
+            console.log("✓ Verified :app:processDebugGoogleServices executed successfully");
+            console.log("✓ Verified generated Firebase resources present (google_app_id, project_id, gcm_defaultSenderId)");
+            console.log("✓ Verified FirebaseInitProvider & package com.vibe.messaging in merged debug manifest");
+          '
 
       - name: Build Signed Release APK (optional)
         env:
