@@ -251,6 +251,7 @@ import android.os.Bundle;
 import android.os.Looper;
 import android.os.PowerManager;
 import android.provider.Settings;
+import android.util.Log;
 import android.view.WindowManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.PermissionRequest;
@@ -307,6 +308,7 @@ public class MainActivity extends BridgeActivity {
     private static final String KEY_MIC_ASKED = "mic_permission_asked";
     private static final String KEY_ACTIVE_LOGO = "active_chevron_logo_id";
     static final String KEY_FCM_TOKEN = "vibe_fcm_token";
+    private static final String FCM_LOG_TAG = "VibeFCM";
     static final String KEY_PRESENCE_PROJECT_ID = "presence_project_id";
     static final String KEY_PRESENCE_DATABASE_ID = "presence_database_id";
     static final String KEY_PRESENCE_UID = "presence_uid";
@@ -355,6 +357,7 @@ ${aliasMapInit}
     private final Map<String, String> pendingTextFetchResults = new ConcurrentHashMap<>();
 
     private final AtomicInteger notificationIdSeq = new AtomicInteger(1000);
+    private final AtomicBoolean fcmTokenFetchInFlight = new AtomicBoolean(false);
     private final ExecutorService ioExecutor = Executors.newCachedThreadPool();
 
     private volatile String presenceProjectId = null;
@@ -1834,6 +1837,9 @@ ${aliasMapInit}
     }
 
     private void fetchFcmTokenAsync() {
+        if (!fcmTokenFetchInFlight.compareAndSet(false, true)) {
+            return;
+        }
         try {
             FirebaseMessaging.getInstance().getToken()
                 .addOnSuccessListener(token -> {
@@ -1843,14 +1849,21 @@ ${aliasMapInit}
                             .edit()
                             .putString(KEY_FCM_TOKEN, clean)
                             .apply();
+                        Log.i(FCM_LOG_TAG, "FCM token generated successfully");
                         dispatchFcmTokenToWebView(clean);
+                    } else {
+                        Log.w(FCM_LOG_TAG, "FCM token generation returned empty token");
                     }
                 })
                 .addOnFailureListener(e -> {
-                    // Non-fatal if Play Services or google-services.json is unavailable
+                    Log.e(FCM_LOG_TAG, "FCM token generation failed", e);
+                })
+                .addOnCompleteListener(task -> {
+                    fcmTokenFetchInFlight.set(false);
                 });
-        } catch (Throwable ignored) {
-            // Non-fatal if FirebaseApp default instance is not configured
+        } catch (Throwable t) {
+            fcmTokenFetchInFlight.set(false);
+            Log.e(FCM_LOG_TAG, "FCM token generation failed", t);
         }
     }
 
@@ -2238,6 +2251,10 @@ ${aliasMapInit}
         }
         if (hasPendingSharedText()) {
             dispatchJsEvent("vibe-shared-text");
+        }
+        String cachedFcmToken = getSharedPreferences(PREFS_NAME, MODE_PRIVATE).getString(KEY_FCM_TOKEN, "");
+        if (cachedFcmToken == null || cachedFcmToken.trim().isEmpty()) {
+            fetchFcmTokenAsync();
         }
     }
 

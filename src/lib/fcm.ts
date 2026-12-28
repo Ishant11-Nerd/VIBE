@@ -13,16 +13,18 @@ export async function syncAndroidPushToken(
   explicitToken?: string
 ): Promise<string | null> {
   if (!uid || !isNativeAndroidApp()) return null;
-  const token = (explicitToken || getNativeAndroidFcmToken()).trim();
+  const rawBridgeToken = explicitToken || getNativeAndroidFcmToken();
+  const token = rawBridgeToken.trim();
+  console.info('[VibeFCM] Android token bridge returned token:', Boolean(token));
   if (!token) return null;
   try {
     const info = getInstalledAppInfo();
-    await registerUserDeviceToken(uid, {
+    const saved = await registerUserDeviceToken(uid, {
       token,
       platform: 'android',
       appVersion: info.versionName,
     });
-    return token;
+    return saved ? token : null;
   } catch {
     return null;
   }
@@ -52,12 +54,12 @@ export async function syncWebPushToken(uid: string): Promise<string | null> {
     });
     if (token) {
       const info = getInstalledAppInfo();
-      await registerUserDeviceToken(uid, {
+      const saved = await registerUserDeviceToken(uid, {
         token,
         platform: isTauriDesktopApp() ? 'windows' : 'web',
         appVersion: info.versionName,
       });
-      return token;
+      return saved ? token : null;
     }
     return null;
   } catch {

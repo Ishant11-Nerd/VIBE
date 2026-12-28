@@ -863,10 +863,17 @@ export const VibeProvider: React.FC<{ children: React.ReactNode }> = ({ children
         attemptSync();
       }
     };
+    const onLifecycleSync = (ev: Event) => {
+      const state = (ev as CustomEvent<string>).detail;
+      if (state === 'active' && fcmSyncedUidRef.current !== uid) {
+        attemptSync();
+      }
+    };
 
     window.addEventListener('vibe-notif-perm', onPermEvent as EventListener);
     window.addEventListener('vibe-fcm-token', onFcmTokenEvent as EventListener);
     window.addEventListener('focus', onFocusSync);
+    window.addEventListener('vibe-app-lifecycle', onLifecycleSync as EventListener);
 
     let cancelled = false;
     let unsubFg = () => {};
@@ -883,6 +890,7 @@ export const VibeProvider: React.FC<{ children: React.ReactNode }> = ({ children
       window.removeEventListener('vibe-notif-perm', onPermEvent as EventListener);
       window.removeEventListener('vibe-fcm-token', onFcmTokenEvent as EventListener);
       window.removeEventListener('focus', onFocusSync);
+      window.removeEventListener('vibe-app-lifecycle', onLifecycleSync as EventListener);
       unsubFg();
     };
   }, [uid, !!profile, settings?.notificationsEnabled]);

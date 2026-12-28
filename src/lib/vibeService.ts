@@ -527,13 +527,13 @@ export async function registerUserDeviceToken(
     platform: 'android' | 'windows' | 'web';
     appVersion?: string;
   }
-): Promise<void> {
+): Promise<boolean> {
   const cleanToken = params.token.trim().slice(0, 512);
-  if (!uid || !cleanToken) return;
+  if (!uid || !cleanToken) return false;
   const deviceId = (params.deviceId || getOrCreateLocalDeviceId())
     .replace(/[^a-zA-Z0-9_-]/g, '')
     .slice(0, 64);
-  if (deviceId.length < 3) return;
+  if (deviceId.length < 3) return false;
 
   const now = serverTimestamp();
   const payload: Record<string, unknown> = {
@@ -546,11 +546,28 @@ export async function registerUserDeviceToken(
     payload.appVersion = params.appVersion.slice(0, 40);
   }
 
+  console.info('[VibeFCM] Starting Firestore device registration', {
+    platform: params.platform,
+  });
+
   try {
     await setDoc(doc(db, 'users', uid, 'devices', deviceId), payload);
     lastRegisteredDeviceTokens.set(`${uid}:${deviceId}`, cleanToken);
+    console.info('[VibeFCM] Firestore device registration succeeded');
   } catch (err) {
-    handleFirestoreError(err, OperationType.WRITE, `users/${uid}/devices/${deviceId}`, false);
+    const code =
+      err && typeof err === 'object' && 'code' in err && typeof err.code === 'string'
+        ? err.code
+        : 'unknown';
+    const message =
+      err instanceof Error
+        ? err.message.slice(0, 200)
+        : String(err).slice(0, 200);
+    console.error('[VibeFCM] Firestore device registration failed', {
+      code,
+      message,
+    });
+    return false;
   }
 
   try {
@@ -561,6 +578,7 @@ export async function registerUserDeviceToken(
   } catch {
     // Best-effort legacy fcmToken sync
   }
+  return true;
 }
 
 export async function unregisterUserDeviceToken(
