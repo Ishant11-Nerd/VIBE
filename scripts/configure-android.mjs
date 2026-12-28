@@ -316,6 +316,7 @@ public class MainActivity extends BridgeActivity {
     private static final String DEFAULT_LOGO_ID = "chevron-neon";
     static final String CHANNEL_MESSAGES = "vibe_messages";
     static final String CHANNEL_UPDATES = "vibe_updates";
+    static final String CHANNEL_FRIEND_REQUESTS = "vibe_friend_requests";
     static final String CHANNEL_CALLS = "vibe_calls";
     static final String EXTRA_CALL_ID = "vibe_call_id";
     static final String EXTRA_CALL_ACTION = "vibe_call_action";
@@ -1539,11 +1540,22 @@ ${aliasMapInit}
             "Messages",
             NotificationManager.IMPORTANCE_HIGH
         );
-        msgChannel.setDescription("New chat messages and friend requests on VIBE");
+        msgChannel.setDescription("New chat messages on VIBE");
         msgChannel.enableVibration(true);
         msgChannel.setShowBadge(true);
         msgChannel.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
         manager.createNotificationChannel(msgChannel);
+
+        NotificationChannel friendReqChannel = new NotificationChannel(
+            CHANNEL_FRIEND_REQUESTS,
+            "Friend Requests",
+            NotificationManager.IMPORTANCE_HIGH
+        );
+        friendReqChannel.setDescription("New friend requests on VIBE");
+        friendReqChannel.enableVibration(true);
+        friendReqChannel.setShowBadge(true);
+        friendReqChannel.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
+        manager.createNotificationChannel(friendReqChannel);
 
         NotificationChannel updateChannel = new NotificationChannel(
             CHANNEL_UPDATES,
@@ -1716,13 +1728,29 @@ ${aliasMapInit}
 
         final String safeTitle = (title != null && !title.trim().isEmpty()) ? title.trim() : "VIBE";
         final String safeBody = (body != null && !body.trim().isEmpty()) ? body.trim() : "New activity on VIBE";
-        final String channelId = "update".equals(channelType) ? CHANNEL_UPDATES : CHANNEL_MESSAGES;
+        final String channelId;
+        final String category;
+        if ("friend".equals(channelType) || "friend_request".equals(channelType)) {
+            channelId = CHANNEL_FRIEND_REQUESTS;
+            category = NotificationCompat.CATEGORY_SOCIAL;
+        } else if ("update".equals(channelType) || "status".equals(channelType)) {
+            channelId = CHANNEL_UPDATES;
+            category = NotificationCompat.CATEGORY_SOCIAL;
+        } else {
+            channelId = CHANNEL_MESSAGES;
+            category = NotificationCompat.CATEGORY_MESSAGE;
+        }
         final String safeConvId = conversationId != null ? conversationId.trim() : "";
         final String safeTag = (tag != null && !tag.trim().isEmpty())
             ? tag.trim()
             : (!safeConvId.isEmpty() ? "msg_" + safeConvId : "");
 
         Intent launchIntent = new Intent(context, MainActivity.class);
+        launchIntent.setAction(
+            !safeConvId.isEmpty()
+                ? "com.vibe.messaging.OPEN_CONVERSATION"
+                : Intent.ACTION_MAIN
+        );
         launchIntent.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_NEW_TASK);
         if (!safeConvId.isEmpty()) {
             launchIntent.putExtra(EXTRA_CONVERSATION_ID, safeConvId);
@@ -1739,13 +1767,17 @@ ${aliasMapInit}
             .setContentTitle(safeTitle)
             .setContentText(safeBody)
             .setStyle(new NotificationCompat.BigTextStyle().bigText(safeBody))
-            .setCategory("update".equals(channelType) ? NotificationCompat.CATEGORY_SOCIAL : NotificationCompat.CATEGORY_MESSAGE)
+            .setCategory(category)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setDefaults(NotificationCompat.DEFAULT_ALL)
             .setAutoCancel(true)
             .setOnlyAlertOnce(false)
             .setContentIntent(contentIntent);
+
+        if (!safeConvId.isEmpty()) {
+            builder.setGroup("vibe_" + safeConvId);
+        }
 
         final int notifId = !safeTag.isEmpty()
             ? (20000 + (safeTag.hashCode() & 0x7ffff))
@@ -2402,20 +2434,28 @@ public class VibeFirebaseMessagingService extends FirebaseMessagingService {
             return;
         }
 
-        // Strict State 2: Record recipient device delivery ONLY when VIBE actually wakes up and receives the push
-        if ("message".equals(type) && myUid != null && conversationId != null && messageId != null) {
-            acknowledgeMessageDeliveredRest(prefs, conversationId, messageId, myUid);
-        }
-
         if ("call_ended".equals(type)) {
             String callId = sanitizeId(data.get("callId"));
             MainActivity.cancelIncomingCallNotification(this, callId);
             return;
         }
 
-        // When UI is actively running in foreground, live Firestore listeners handle sounds, banners & notifications
+        // When UI is actively running in foreground, live Firestore listeners handle sounds, banners,
+        // notifications AND delivery acknowledgements — return early to prevent duplicate writes & alerts.
         if (MainActivity.isAppInForeground) {
             return;
+        }
+
+        // Suppress duplicate notification if the user is already viewing this exact conversation
+        // (e.g. during transient split-screen or activity focus transitions).
+        String activeConv = safeStr(MainActivity.activeConversationId);
+        if ("message".equals(type) && conversationId != null && !activeConv.isEmpty() && activeConv.equals(conversationId)) {
+            return;
+        }
+
+        // Strict State 2: Record recipient device delivery ONLY when VIBE wakes in background via FCM
+        if ("message".equals(type) && myUid != null && conversationId != null && messageId != null) {
+            acknowledgeMessageDeliveredRest(prefs, conversationId, messageId, myUid);
         }
 
         if ("call".equals(type)) {
@@ -2452,7 +2492,14 @@ public class VibeFirebaseMessagingService extends FirebaseMessagingService {
         String title = safeStr(data.get("title"));
         String body = safeStr(data.get("body"));
         String tag = safeStr(data.get("tag"));
-        String channelType = "status".equals(type) ? "update" : "message";
+        String channelType;
+        if ("friend_request".equals(type) || "friend".equals(type)) {
+            channelType = "friend";
+        } else if ("status".equals(type) || "update".equals(type)) {
+            channelType = "update";
+        } else {
+            channelType = "message";
+        }
 
         MainActivity.showNotificationFromContext(
             this,

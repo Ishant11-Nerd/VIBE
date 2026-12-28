@@ -22,13 +22,14 @@ import {
   where,
   writeBatch,
 } from 'firebase/firestore';
-import { db, firebaseProjectConfig, handleFirestoreError, OperationType } from './firebase';
+import { auth, db, firebaseProjectConfig, handleFirestoreError, OperationType } from './firebase';
 import { trackFirestoreRead, trackPresenceWrite } from './firestoreDiagnostics';
 import {
   buildBlockedUserPayload,
   collectPendingReceiptTargets,
   formatReplyPreviewText,
 } from './messagingUtils';
+import { notifyPushRelay, shouldClearLegacyFcmToken } from './pushUtils';
 import { getQuickReactionCategory, QuickReactionCategoryId } from './quickReactions';
 import { DEFAULT_CUSTOM_THEME } from './themes';
 import {
@@ -506,6 +507,18 @@ export function getOrCreateLocalDeviceId(): string {
   return inMemoryDeviceId;
 }
 
+const lastRegisteredDeviceTokens = new Map<string, string>();
+
+function triggerPushRelayBestEffort(
+  input: Parameters<typeof notifyPushRelay>[0]
+): void {
+  void notifyPushRelay(input, {
+    getIdToken: () => auth.currentUser?.getIdToken() ?? Promise.resolve(null),
+  }).catch(() => {
+    // Best-effort only: push relay failures must never affect messaging or trigger retries
+  });
+}
+
 export async function registerUserDeviceToken(
   uid: string,
   params: {
@@ -535,6 +548,7 @@ export async function registerUserDeviceToken(
 
   try {
     await setDoc(doc(db, 'users', uid, 'devices', deviceId), payload);
+    lastRegisteredDeviceTokens.set(`${uid}:${deviceId}`, cleanToken);
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, `users/${uid}/devices/${deviceId}`, false);
   }
@@ -549,16 +563,62 @@ export async function registerUserDeviceToken(
   }
 }
 
-export async function unregisterUserDeviceToken(uid: string, deviceId?: string): Promise<void> {
+export async function unregisterUserDeviceToken(
+  uid: string,
+  deviceId?: string,
+  options?: {
+    clearLegacyToken?: boolean;
+    token?: string;
+  }
+): Promise<void> {
   if (!uid) return;
   const cleanId = (deviceId || getOrCreateLocalDeviceId())
     .replace(/[^a-zA-Z0-9_-]/g, '')
     .slice(0, 64);
   if (cleanId.length < 3) return;
+
+  const cacheKey = `${uid}:${cleanId}`;
+  const knownToken = (options?.token || lastRegisteredDeviceTokens.get(cacheKey) || '').trim();
+  lastRegisteredDeviceTokens.delete(cacheKey);
+
   try {
     await deleteDoc(doc(db, 'users', uid, 'devices', cleanId));
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, `users/${uid}/devices/${cleanId}`, false);
+  }
+
+  // Clear legacy `users/{uid}/private/settings.fcmToken` when notifications are globally disabled,
+  // or when the stored legacy token matches this device's unregistered token (so other devices keep theirs).
+  let shouldClear = shouldClearLegacyFcmToken({
+    clearLegacyToken: options?.clearLegacyToken,
+  });
+
+  if (!shouldClear && knownToken) {
+    try {
+      const settingsSnap = await getDoc(doc(db, 'users', uid, 'private', 'settings'));
+      trackFirestoreRead('settings', 1, `users/${uid}/private/settings:fcmCleanup`);
+      const storedLegacyToken =
+        settingsSnap.exists() && typeof settingsSnap.data()?.fcmToken === 'string'
+          ? String(settingsSnap.data()?.fcmToken).trim()
+          : '';
+      shouldClear = shouldClearLegacyFcmToken({
+        storedLegacyToken,
+        unregisteredToken: knownToken,
+      });
+    } catch {
+      // Non-fatal; proceed without wiping another device's legacy token
+    }
+  }
+
+  if (shouldClear) {
+    try {
+      await updateDoc(doc(db, 'users', uid, 'private', 'settings'), {
+        fcmToken: '',
+        updatedAt: serverTimestamp(),
+      });
+    } catch {
+      // Best-effort legacy token cleanup
+    }
   }
 }
 
@@ -821,6 +881,7 @@ export async function sendFriendRequest(
       createdAt: now,
       updatedAt: now,
     });
+    triggerPushRelayBestEffort({ type: 'friend_request', requestId: reqId });
     return 'sent';
   } catch (err) {
     handleFirestoreError(err, OperationType.CREATE, `friendRequests/${reqId}`);
@@ -1475,6 +1536,13 @@ export async function sendMessage(params: {
     if (!isScheduled && !cachedExisting) {
       confirmedMemberIdsCache.set(params.conversation.id, optimisticKnownSet);
     }
+    if (!isScheduled && params.type !== 'system' && params.conversation.type !== 'self') {
+      triggerPushRelayBestEffort({
+        type: 'message',
+        conversationId: params.conversation.id,
+        messageId: msgRef.id,
+      });
+    }
     return msgRef.id;
   } catch (err) {
     if (!isScheduled && isNotFoundFirestoreError(err)) {
@@ -1491,6 +1559,13 @@ export async function sendMessage(params: {
         membersSnap.forEach((d) => realExisting.add(d.id));
         confirmedMemberIdsCache.set(params.conversation.id, realExisting);
         await buildBatch(realExisting).commit();
+        if (params.type !== 'system' && params.conversation.type !== 'self') {
+          triggerPushRelayBestEffort({
+            type: 'message',
+            conversationId: params.conversation.id,
+            messageId: msgRef.id,
+          });
+        }
         return msgRef.id;
       } catch (retryErr) {
         handleFirestoreError(
@@ -1555,6 +1630,13 @@ export async function dispatchScheduledMessage(
     if (!cachedExisting) {
       confirmedMemberIdsCache.set(conversation.id, optimisticKnownSet);
     }
+    if (conversation.type !== 'self' && message.type !== 'system') {
+      triggerPushRelayBestEffort({
+        type: 'message',
+        conversationId: conversation.id,
+        messageId: message.id,
+      });
+    }
   } catch (err) {
     if (isNotFoundFirestoreError(err)) {
       try {
@@ -1568,6 +1650,13 @@ export async function dispatchScheduledMessage(
         membersSnap.forEach((d) => realExisting.add(d.id));
         confirmedMemberIdsCache.set(conversation.id, realExisting);
         await buildBatch(realExisting).commit();
+        if (conversation.type !== 'self' && message.type !== 'system') {
+          triggerPushRelayBestEffort({
+            type: 'message',
+            conversationId: conversation.id,
+            messageId: message.id,
+          });
+        }
         return;
       } catch (retryErr) {
         handleFirestoreError(

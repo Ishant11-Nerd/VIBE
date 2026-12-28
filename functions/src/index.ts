@@ -54,9 +54,12 @@ async function resolveRecipientTokens(
     return { tokens: [], showPreview: true };
   }
 
-  const [blockSnap, settingsSnap, devicesSnap, memberSnap] = await Promise.all([
+  const [blockSnap, reverseBlockSnap, settingsSnap, devicesSnap, memberSnap] = await Promise.all([
     senderId
       ? db.doc(`users/${recipientUid}/blocked/${senderId}`).get()
+      : Promise.resolve(null),
+    senderId
+      ? db.doc(`users/${senderId}/blocked/${recipientUid}`).get()
       : Promise.resolve(null),
     db.doc(`users/${recipientUid}/private/settings`).get(),
     db.collection(`users/${recipientUid}/devices`).limit(20).get(),
@@ -65,7 +68,7 @@ async function resolveRecipientTokens(
       : Promise.resolve(null),
   ]);
 
-  if (blockSnap?.exists) {
+  if (blockSnap?.exists || reverseBlockSnap?.exists) {
     return { tokens: [], showPreview: false };
   }
 

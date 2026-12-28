@@ -45,6 +45,7 @@ import {
   shouldTriggerConversationAlert,
 } from '../lib/messagingUtils';
 import {
+  getNativeAndroidFcmToken,
   isNativeAndroidApp,
   setAndroidActiveConversation,
   setAndroidPushAuthCredentials,
@@ -826,7 +827,7 @@ export const VibeProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (!notificationsAllowed) {
       if (prevAllowed === true || fcmSyncedUidRef.current === uid) {
         fcmSyncedUidRef.current = null;
-        void unregisterUserDeviceToken(uid);
+        void unregisterUserDeviceToken(uid, undefined, { clearLegacyToken: true });
       }
       return;
     }
@@ -1891,7 +1892,10 @@ export const VibeProvider: React.FC<{ children: React.ReactNode }> = ({ children
       // Ignore bridge errors
     }
     if (uid) {
-      await unregisterUserDeviceToken(uid).catch(() => {});
+      const nativeToken = getNativeAndroidFcmToken();
+      await unregisterUserDeviceToken(uid, undefined, {
+        token: nativeToken || undefined,
+      }).catch(() => {});
       sendPresenceKeepalive(uid, false, presenceTokenRef.current);
       try {
         await updatePresence(uid, false);

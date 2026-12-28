@@ -20,7 +20,8 @@
     "test:v11": "npx tsx scripts/test-vibe-11.ts",
     "test:bugfixes": "npx tsx scripts/test-bugfixes.ts",
     "test:features111": "npx tsx scripts/test-features-111.ts",
-    "test:reads": "npx tsx scripts/test-read-optimization.ts"
+    "test:reads": "npx tsx scripts/test-read-optimization.ts",
+    "test:push": "npx tsx scripts/test-push-notifications.ts"
   },
   "dependencies": {
     "@capacitor/android": "7",

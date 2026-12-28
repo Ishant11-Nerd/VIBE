@@ -1,0 +1,14 @@
+# Copy to wrangler.toml (or configure directly in Cloudflare Dashboard) — NEVER commit secrets!
+name = "vibe-push-relay"
+main = "src/index.ts"
+compatibility_date = "2025-01-01"
+
+[vars]
+FIREBASE_PROJECT_ID = "deep-collective-b6t0w"
+FIRESTORE_DATABASE_ID = "ai-studio-b076d984-df4b-4677-aafa-529e1d2be6a4"
+# Comma-separated exact allowed origins (never use '*')
+ALLOWED_ORIGINS = "https://localhost,capacitor://localhost,http://localhost:3000"
+RATE_LIMIT_PER_MINUTE = "30"
+
+# Set FIREBASE_SERVICE_ACCOUNT_JSON ONLY as an encrypted Worker secret:
+#   npx wrangler secret put FIREBASE_SERVICE_ACCOUNT_JSON

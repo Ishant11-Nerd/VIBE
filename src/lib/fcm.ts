@@ -103,3 +103,16 @@ export async function subscribeForegroundWebPush(uid: string): Promise<() => voi
     return () => {};
   }
 }
+
+export {
+  buildPushRelayDedupeKey,
+  buildPushRelayPayload,
+  notifyPushRelay,
+  resolveNotificationChannelId,
+  sanitizeRelayUrl,
+  shouldClearLegacyFcmToken,
+  type PushRelayEventType,
+  type PushRelayRequestInput,
+  type PushRelayResult,
+} from './pushUtils';
+
