@@ -103,18 +103,68 @@ jobs:
         run: npm run build
 
       - name: Prepare Capacitor Android project
-        env:
-          GOOGLE_SERVICES_B64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
         run: |
           rm -rf android
           npx cap add android
           npx cap sync android
-          if [ -n "$GOOGLE_SERVICES_B64" ]; then
-            echo "$GOOGLE_SERVICES_B64" | base64 --decode > android/app/google-services.json
-            echo "✓ Installed google-services.json from repository secret"
-          fi
           node scripts/configure-android.mjs
           chmod +x android/gradlew
+
+      - name: Configure Firebase for Android
+        env:
+          GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
+        run: |
+          set -euo pipefail
+          TARGET="android/app/google-services.json"
+
+          if [ -z "${GOOGLE_SERVICES_JSON_BASE64:-}" ]; then
+            echo "::error::Missing repository secret GOOGLE_SERVICES_JSON_BASE64."
+            exit 1
+          fi
+
+          if ! printf '%s' "$GOOGLE_SERVICES_JSON_BASE64" | tr -d '[:space:]' | base64 --decode > "$TARGET" 2>/dev/null || [ ! -s "$TARGET" ]; then
+            rm -f "$TARGET"
+            echo "::error::Failed to base64-decode GOOGLE_SERVICES_JSON_BASE64 into android/app/google-services.json."
+            exit 1
+          fi
+
+          if ! node -e '
+            const fs = require("fs");
+            const target = "android/app/google-services.json";
+            let data;
+            try {
+              data = JSON.parse(fs.readFileSync(target, "utf8"));
+            } catch {
+              console.error("::error::Decoded google-services.json is not valid JSON.");
+              process.exit(1);
+            }
+            const projectId = data && data.project_info ? data.project_info.project_id : undefined;
+            const projectNumber = data && data.project_info ? String(data.project_info.project_number ?? "") : "";
+            const clients = Array.isArray(data && data.client) ? data.client : [];
+            const hasPackage = clients.some(
+              (c) => c && c.client_info && c.client_info.android_client_info &&
+                c.client_info.android_client_info.package_name === "com.vibe.messaging"
+            );
+            const errors = [];
+            if (projectId !== "deep-collective-b6t0w") {
+              errors.push("project_id does not match deep-collective-b6t0w");
+            }
+            if (projectNumber !== "734344454875") {
+              errors.push("project_number does not match 734344454875");
+            }
+            if (!hasPackage) {
+              errors.push("no Android client entry matches package com.vibe.messaging");
+            }
+            if (errors.length > 0) {
+              console.error("::error::Invalid google-services.json: " + errors.join("; "));
+              process.exit(1);
+            }
+          '; then
+            rm -f "$TARGET"
+            exit 1
+          fi
+
+          echo "✓ Configured and validated android/app/google-services.json (deep-collective-b6t0w / 734344454875 / com.vibe.messaging)"
 
       - name: Build Debug APK
         env:
